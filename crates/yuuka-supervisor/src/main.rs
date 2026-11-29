@@ -404,7 +404,7 @@ async fn run() -> Result<(), String> {
         Arc::new(yuuka_webhook::RealWebhookProcessor::new(
             db.clone(),
             crypto.clone(),
-            Arc::new(MessengerWebhookNotifier::new(messenger.clone())),
+            Arc::new(MessengerWebhookNotifier::new(db.clone(), messenger.clone())),
             aux_text.clone(),
         )),
     );
