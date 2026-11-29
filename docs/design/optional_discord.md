@@ -92,7 +92,7 @@ CREATE UNIQUE INDEX idx_users_oidc ON users(oidc_issuer, oidc_sub) WHERE oidc_su
 
 - `SessionUser.discord_id` を `user_id`（利用者 ID）に改名する（§8-3）。
 - **送受信の名前は当面 `discordId` のまま据え置く。** Redis に残っているセッション値と、配布済みのデスクトップクライアント（`clients/desktop` の `UserInfo` が `discordId` を必須で読む）を壊さないため。中身は不透明な利用者 ID で、Discord 未連携の利用者では UUID になる。クライアントは識別子として扱うだけなので、これで動く。
-- Discord 連携の状態は、`SessionUser` ではなく `GET /api/me` の `MeData` に `discordLinked`（と連携中の Discord ID）として足す（§8-6）。`userId` への改名は、配布済みクライアントが両方を読めるようになってから別途行う。
+- Discord 連携の状態は、`SessionUser` ではなく別の API（`GET /api/me/discord`・§5）で返す。`userId` への改名は、配布済みクライアントが両方を読めるようになってから別途行う。
 - `desktop_tokens` などの SQLite 側は、すでに `users` を JOIN しているので、列名を直すだけで済む。
 
 ## 5. Discord 連携（後付け）
