@@ -50,7 +50,7 @@ pub use calendar_sync::{CalendarSyncRunner, NullCalendarSyncRunner};
 pub use context::ServiceContext;
 pub use delivery::NotifierDeliveryRunner;
 pub use metrics::MetricsRegistry;
-pub use notifier::{Notification, Notifier, NotifyTarget, NullNotifier};
+pub use notifier::{user_target_notifier, Notification, Notifier, NotifyTarget, NullNotifier};
 pub use schedule::{run_cron, CronService, Schedule};
 pub use turn::{NullPlaybookRunner, PlaybookRunner};
 

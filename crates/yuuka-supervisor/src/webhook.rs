@@ -8,25 +8,29 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use yuuka_core::secrets::wrap_secret;
-use yuuka_core::{BotId, UserId};
+use yuuka_core::{BotId, EmbedPart, UserId};
 use yuuka_crypto::SystemCrypto;
-use yuuka_discord::{DeliverTarget, DiscordMessenger, Notifier, RichEmbed, TurnReply};
+use yuuka_discord::DiscordMessenger;
 use yuuka_gemini::{Content, GeminiClient};
+use yuuka_services::{Notification, NotifyTarget};
 use yuuka_web::Db;
 use yuuka_webhook::{AuxTextGenerator, WebhookNotice, WebhookNotifier, WebhookTarget};
 
-/// Webhook 通知を [`DiscordMessenger`] で Embed として届ける（Node `sendToUser`）。
+/// Webhook 通知を Embed として届ける（Node `sendToUser`）。
 ///
-/// 通知は、生成する ToDo/リマインドと同じユーザー所有 Bot から送る。
+/// 通知は、生成する ToDo/リマインドと同じユーザー所有 Bot から送る。配信は利用者の通知先設定に従う
+/// （[`yuuka_services::user_target_notifier`] で包む。通知先が Web の利用者には受信箱へ届く）。
 pub struct MessengerWebhookNotifier {
-    messenger: Arc<DiscordMessenger>,
+    notifier: Arc<dyn yuuka_services::Notifier>,
 }
 
 impl MessengerWebhookNotifier {
     /// messenger を注入して構築する。
     #[must_use]
-    pub fn new(messenger: Arc<DiscordMessenger>) -> Self {
-        Self { messenger }
+    pub fn new(db: Db, messenger: Arc<DiscordMessenger>) -> Self {
+        Self {
+            notifier: yuuka_services::user_target_notifier(db, messenger),
+        }
     }
 }
 
@@ -34,27 +38,19 @@ impl MessengerWebhookNotifier {
 impl WebhookNotifier for MessengerWebhookNotifier {
     async fn notify(&self, user_id: &str, bot_id: &str, notice: WebhookNotice) -> bool {
         let target = match notice.target {
-            WebhookTarget::Dm => DeliverTarget::Dm,
-            WebhookTarget::Channel(id) => DeliverTarget::Channel(id),
+            WebhookTarget::Dm => NotifyTarget::Dm,
+            WebhookTarget::Channel(id) => NotifyTarget::Channel(id),
         };
-        let reply = TurnReply {
-            embeds: vec![RichEmbed {
-                title: Some(notice.title),
-                description: Some(notice.description),
-                color: Some(notice.color),
-                fields: Vec::new(),
-                footer: Some(notice.footer),
-            }],
-            ..TurnReply::default()
+        let embed = EmbedPart {
+            title: Some(notice.title),
+            description: Some(notice.description),
+            color: notice.color,
+            fields: Vec::new(),
+            footer: Some(notice.footer),
         };
-        Notifier::send_to_user(
-            self.messenger.as_ref(),
-            &UserId::new(user_id),
-            reply,
-            target,
-            &BotId::new(bot_id),
-        )
-        .await
+        let notification = Notification::embed(UserId::new(user_id), BotId::new(bot_id), embed)
+            .with_target(target);
+        self.notifier.send(notification).await
     }
 }
 

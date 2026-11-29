@@ -147,6 +147,15 @@ impl Notifier for DefaultTargetNotifier {
     }
 }
 
+/// 利用者の通知先設定（`users.notify_target_*`・Web の受信箱を含む）に従って配信する notifier を作る。
+///
+/// [`crate::context::ServiceContext`] を通らない配信（Webhook の通知など）も、これで包めば通知先が Web の
+/// 利用者へ受信箱で届く（docs/design/optional_discord.md §6.1）。
+#[must_use]
+pub fn user_target_notifier(db: Db, inner: Arc<dyn Notifier>) -> Arc<dyn Notifier> {
+    Arc::new(DefaultTargetNotifier::new(db, inner))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1306,6 +1306,30 @@ async fn discord_link_is_unavailable_without_oauth_settings() {
 }
 
 #[tokio::test]
+async fn new_account_with_discord_of_an_unlinked_legacy_user_gets_a_uuid() {
+    let provider = start_provider().await;
+    let t = app_with(&provider, Vec::new());
+    // Discord 連携を解除した旧来の利用者（id = 旧 Discord ID・discord_id は NULL）。
+    rusqlite::Connection::open(&t.db_path)
+        .expect("open")
+        .execute(
+            "INSERT INTO users (id, discord_id, username, salt, role, sk_account_id) \
+             VALUES ('900', NULL, 'legacy', '00', 'user', 'acc-legacy')",
+            [],
+        )
+        .expect("seed legacy user");
+
+    // 同じ Discord ID を持つ別の OIDC アカウントは、id の重複で 500 にならず、UUID の利用者として作られる。
+    login_session(&t, &provider, account("acc-new", "900", "New")).await;
+    let (id, discord, _) = user_by_subject(&t.db_path, "acc-new").expect("new user");
+    assert_eq!(id.len(), 36, "{id}");
+    assert_eq!(discord.as_deref(), Some("900"));
+    let (legacy_id, legacy_discord, _) = user_by_subject(&t.db_path, "acc-legacy").expect("legacy");
+    assert_eq!(legacy_id, "900");
+    assert_eq!(legacy_discord, None);
+}
+
+#[tokio::test]
 async fn callback_rejects_response_from_another_issuer() {
     let provider = start_provider().await;
     let t = app_with(&provider, Vec::new());

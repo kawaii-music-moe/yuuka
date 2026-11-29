@@ -313,7 +313,25 @@ pub async fn upsert_from_oidc(
                 }
             };
             let role = if is_admin { Role::Admin } else { Role::User };
-            let user_id = discord_id.clone().unwrap_or(new_id);
+            // Discord ID をそのまま利用者 ID にする。ただし、Discord 連携を解除した旧来の利用者（id = 旧 Discord ID）が
+            // その値を使っていれば、重複しないよう UUIDv7 にする（連携は新しい利用者に付く）。
+            let user_id = match discord_id.as_deref() {
+                Some(claim) => {
+                    let id_in_use: bool = tx
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1)",
+                            params![claim],
+                            |r| r.get(0),
+                        )
+                        .map_err(map_sqlite)?;
+                    if id_in_use {
+                        new_id
+                    } else {
+                        claim.to_owned()
+                    }
+                }
+                None => new_id,
+            };
             tx.execute(
                 // Discord 未連携の利用者は、通知を Web の受信箱へ届ける（§6.1）。
                 "INSERT INTO users (id, discord_id, discord_linked_at, notify_target_type, username, salt, role, sk_account_id) \
