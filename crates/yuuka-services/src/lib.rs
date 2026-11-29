@@ -34,6 +34,7 @@ pub mod turn;
 mod birthday;
 mod clipboard;
 mod delivery;
+mod inbox;
 mod payment_recurrence;
 mod periodic_report;
 mod planned_payment;
@@ -49,7 +50,7 @@ pub use calendar_sync::{CalendarSyncRunner, NullCalendarSyncRunner};
 pub use context::ServiceContext;
 pub use delivery::NotifierDeliveryRunner;
 pub use metrics::MetricsRegistry;
-pub use notifier::{Notification, Notifier, NotifyTarget, NullNotifier};
+pub use notifier::{user_target_notifier, Notification, Notifier, NotifyTarget, NullNotifier};
 pub use schedule::{run_cron, CronService, Schedule};
 pub use turn::{NullPlaybookRunner, PlaybookRunner};
 
