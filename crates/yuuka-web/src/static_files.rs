@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
@@ -341,6 +341,8 @@ const PWA_SHELL_ROUTES: [&str; 8] = [
 ///   ネットワーク優先 SW と整合）
 /// - **ハッシュ資産**: `/assets/*` → [`is_hashed_asset`] 判定で `immutable` 長期キャッシュ、
 ///   それ以外・未存在は `no-cache`/404
+/// - **Android アプリ**: `/android/agent-desk.apk`・`/android/version.json`（`pwa_dist/android/` 配下。
+///   本番デプロイ（`deploy/prod/deploy-develop.sh`）が生成。無ければ 404。PWA の設定画面からダウンロードする）
 ///
 /// 本関数は**明示 `route`/`nest_service` のみ**を積み、[`mount_static`]（admin SPA・
 /// `fallback_service` ベース）とは独立に同一ルータへ組み合わせられる: axum は明示ルートを
@@ -376,6 +378,7 @@ where
     // `nest_service("/assets", ..)` はプレフィックスを剥がして渡す（例: `/assets/app-x.js` →
     // `/app-x.js`）ため、配信ルートは `dist` 直下ではなく `dist/assets` にする必要がある。
     let assets_dist = dist.join("assets");
+    let android_dist = dist.join("android");
     router
         .route(
             "/manifest.webmanifest",
@@ -406,6 +409,13 @@ where
             service_fn(move |req: Request| {
                 let dist = assets_dist.clone();
                 async move { Ok::<Response, Infallible>(serve_pwa_assets(&dist, req).await) }
+            }),
+        )
+        .nest_service(
+            "/android",
+            service_fn(move |req: Request| {
+                let dist = android_dist.clone();
+                async move { Ok::<Response, Infallible>(serve_android(&dist, req).await) }
             }),
         )
 }
@@ -497,6 +507,46 @@ async fn serve_tts_models(dir: &Path, req: Request) -> Response {
     };
     resp.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+    resp
+}
+
+/// Android アプリの APK ファイル名。PWA の設定画面のダウンロードボタンが指す。
+const ANDROID_APK: &str = "agent-desk.apk";
+/// APK のメタデータ（`versionName`・`versionCode`・`size`）。PWA はこれの有無でボタンを出し分ける。
+const ANDROID_VERSION_JSON: &str = "version.json";
+
+/// `/android/*` を配信する。許可するのは [`ANDROID_APK`] と [`ANDROID_VERSION_JSON`] の 2 ファイルのみ
+/// （それ以外・未ビルドは 404）。APK は `ServeDir` 経由で Range（再開ダウンロード）に対応し、
+/// ブラウザがインストーラとして扱えるよう MIME と `Content-Disposition: attachment` を明示する。
+/// 再ビルドで中身が変わるため常に `no-cache`。
+async fn serve_android(dist: &Path, req: Request) -> Response {
+    let name = req.uri().path().trim_start_matches('/').to_owned();
+    let content_type = match name.as_str() {
+        ANDROID_APK => "application/vnd.android.package-archive",
+        ANDROID_VERSION_JSON => "application/json; charset=utf-8",
+        _ => {
+            let mut resp = Response::new(Body::from("404 Not Found"));
+            *resp.status_mut() = StatusCode::NOT_FOUND;
+            return resp;
+        }
+    };
+    let served = match ServeDir::new(dist).oneshot(req).await {
+        Ok(resp) => resp.into_response(),
+        Err(never) => match never {},
+    };
+    let mut resp = served;
+    if resp.status().is_success() {
+        resp.headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+        if name == ANDROID_APK {
+            resp.headers_mut().insert(
+                CONTENT_DISPOSITION,
+                HeaderValue::from_static("attachment; filename=\"agent-desk.apk\""),
+            );
+        }
+    }
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static(NO_CACHE));
     resp
 }
 
@@ -961,6 +1011,58 @@ mod pwa_tests {
             cache_control(&missing).as_deref(),
             Some("no-cache, no-store, must-revalidate")
         );
+    }
+
+    #[tokio::test]
+    async fn android_apk_and_version_are_served_as_downloads() {
+        let pwa = pwa_dist();
+        let admin = admin_dist();
+        fs::create_dir_all(pwa.path().join("android")).expect("android dir");
+        fs::write(pwa.path().join("android/agent-desk.apk"), "PK-APK").expect("apk");
+        fs::write(
+            pwa.path().join("android/version.json"),
+            r#"{"versionName":"0.1.0"}"#,
+        )
+        .expect("version");
+        fs::write(pwa.path().join("android/secret.txt"), "nope").expect("other");
+
+        let apk = get_resp(pwa.path(), admin.path(), "/android/agent-desk.apk").await;
+        assert_eq!(apk.status(), StatusCode::OK);
+        assert_eq!(
+            apk.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/vnd.android.package-archive")
+        );
+        assert_eq!(
+            apk.headers()
+                .get("content-disposition")
+                .and_then(|v| v.to_str().ok()),
+            Some("attachment; filename=\"agent-desk.apk\"")
+        );
+        assert_eq!(
+            cache_control(&apk).as_deref(),
+            Some("no-cache, no-store, must-revalidate")
+        );
+        assert_eq!(body_text(apk).await, "PK-APK");
+
+        let version = get_resp(pwa.path(), admin.path(), "/android/version.json").await;
+        assert_eq!(version.status(), StatusCode::OK);
+        assert!(body_text(version).await.contains("0.1.0"));
+
+        // 許可リスト外のファイルは存在しても配信しない。
+        let other = get_resp(pwa.path(), admin.path(), "/android/secret.txt").await;
+        assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn android_apk_missing_is_404() {
+        let pwa = pwa_dist();
+        let admin = admin_dist();
+        for uri in ["/android/agent-desk.apk", "/android/version.json"] {
+            let resp = get_resp(pwa.path(), admin.path(), uri).await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "uri={uri}");
+        }
     }
 
     #[tokio::test]

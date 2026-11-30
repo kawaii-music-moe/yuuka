@@ -80,6 +80,10 @@ VITE_API_TARGET=http://localhost:8787 VITE_PWA_DEV_SERVER=http://localhost:5173 
 
 repo ルートで `pnpm build:pwa` を実行すると、`clients/pwa` をビルド（依存が無ければ `npm ci` を先に実行）し、出力を `dist/public/pwa` へ配置します。バックエンドは `dist/public/pwa` があれば PWA を `/` で配信します（`crates/yuuka-supervisor/src/main.rs`）。本番は `deploy/prod/deploy-develop.sh` が同じ場所へ配置します。
 
+## Android アプリ
+
+同じ機能のネイティブ Android アプリが [`clients/android`](../../clients/android) にあります。設定画面の「Android アプリ」から APK（`/android/agent-desk.apk`）をダウンロードできます（本番デプロイ時に `deploy/prod/deploy-develop.sh` が生成。無ければその旨を表示）。`src/api/contracts.ts`・`models.ts` を変更したら Android 側の `data/Contracts.kt`・`data/Models.kt` も揃えてください。
+
 ## Git 運用
 
 ブランチ運用はリポジトリ共通（[CONTRIBUTING.md](../../CONTRIBUTING.md)）に従います。日常の変更は `develop` から切った作業ブランチにコミットし、`develop` 向けに PR を出します。`main` はリリース時にのみ `develop` からマージします。機能単位で `develop` からブランチを切り、1 機能 1 コミットを目安にします。

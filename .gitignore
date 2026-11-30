@@ -32,3 +32,6 @@ node_modules
 /deploy/prod/backups/
 /deploy/prod/deployed-revision
 /deploy/prod/deployed-frontend-revision
+# Android アプリ（APK）の署名鍵とそのパスワード（deploy-develop.sh が初回に作る）。無くすと上書き更新できなくなる。
+/deploy/prod/android-release.jks
+/deploy/prod/android-keystore.env

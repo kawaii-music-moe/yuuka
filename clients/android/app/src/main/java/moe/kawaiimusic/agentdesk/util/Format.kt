@@ -1,0 +1,59 @@
+package moe.kawaiimusic.agentdesk.util
+
+import java.text.NumberFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Currency
+import java.util.Locale
+
+// client/pwa/src/utils/format.ts と同じ表示形式（ja-JP）。日付キーは必ず端末のローカル日付で作る
+// （UTC 基準だと JST の 00:00〜08:59 に 1 日ずれる・PWA issue #43 と同じ注意点）。
+
+private val JA = Locale.JAPAN
+
+private val yenFormat: NumberFormat = NumberFormat.getCurrencyInstance(JA).apply {
+    currency = Currency.getInstance("JPY")
+    maximumFractionDigits = 0
+}
+
+/** `￥1,234`。 */
+fun yen(value: Long): String = synchronized(yenFormat) { yenFormat.format(value) }
+
+/** ISO 8601 の日時、または `YYYY-MM-DD` の日付を端末のタイムゾーンで解釈する。 */
+fun parseDateTime(value: String, zone: ZoneId = ZoneId.systemDefault()): ZonedDateTime =
+    runCatching { OffsetDateTime.parse(value).atZoneSameInstant(zone) }
+        .recoverCatching { Instant.parse(value).atZone(zone) }
+        .recoverCatching { java.time.LocalDateTime.parse(value).atZone(zone) }
+        // `new Date('2026-09-24')` は UTC 0 時として解釈される（JS の仕様）。PWA と同じ結果にする。
+        .getOrElse { LocalDate.parse(value.take(10)).atStartOfDay(java.time.ZoneOffset.UTC).withZoneSameInstant(zone) }
+
+/** `9/24(水)`（PWA の `date()`）。 */
+fun shortDate(value: String, zone: ZoneId = ZoneId.systemDefault()): String {
+    val d = parseDateTime(value, zone)
+    return "${d.monthValue}/${d.dayOfMonth}(${d.dayOfWeek.getDisplayName(TextStyle.SHORT, JA)})"
+}
+
+private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", JA)
+
+/** `09:05`（PWA の `time()`）。 */
+fun time(value: String, zone: ZoneId = ZoneId.systemDefault()): String = parseDateTime(value, zone).format(timeFormatter)
+
+private val fullDateFormatter = DateTimeFormatter.ofPattern("yyyy/M/d", JA)
+
+/** `2026/9/24`（`toLocaleDateString('ja-JP')`）。 */
+fun fullDate(value: String, zone: ZoneId = ZoneId.systemDefault()): String = parseDateTime(value, zone).format(fullDateFormatter)
+
+/** ローカル基準の `YYYY-MM-DD`。 */
+fun localDateKey(date: LocalDate): String = date.toString()
+
+/** ローカル基準の `YYYY-MM`。 */
+fun localMonthKey(month: YearMonth): String = month.toString()
+
+/** `2026年9月`。 */
+fun monthLabel(month: YearMonth): String = "${month.year}年${month.monthValue}月"

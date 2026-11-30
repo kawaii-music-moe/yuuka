@@ -13,6 +13,7 @@
 | PWA クライアント（`/`） | `clients/pwa/` | Vue + Vite（npm・pnpm workspace の外） |
 | 音声生成サーバー（GPU の無い端末向け） | `clients/pwa/server/tts/` | Node + onnxruntime-node（`yuuka-tts.service`） |
 | デスクトップクライアント | `clients/desktop/` | Rust / egui（開発中） |
+| Android クライアント（PWA と同じ機能のネイティブアプリ。APK は PWA の設定画面から DL） | `clients/android/` | Kotlin / Jetpack Compose |
 
 - データは SQLite（`data/yuuka.db`）。Redis はセッションとキャッシュだけに使います。
 - ログインは OIDC です。標準の認証サーバーは sk-account です。
