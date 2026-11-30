@@ -12,7 +12,7 @@ class NavigationTest {
     fun referenceHrefsResolveToScreens() {
         assertEquals(Screen.Todo, Screen.fromHref("/todo"))
         assertEquals(Screen.Calendar, Screen.fromHref("/calendar?month=2026-08#d15"))
-        assertEquals(Screen.Home, Screen.fromHref("/"))
+        assertEquals(Screen.Chat, Screen.fromHref("/"))
         assertEquals(Screen.Notes, Screen.fromHref("/notes/"))
         assertNull(Screen.fromHref("/admin/"))
     }

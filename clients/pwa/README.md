@@ -1,4 +1,4 @@
-# Agent Desk PWA
+# Yuuka PWA
 
 Discord エージェント基盤（Yuuka）向けの Web コントロールパネルです。Vue 3 + TypeScript + Vite を使用し、PWA としてインストールできます。Yuuka のバックエンド（Rust・`crates/`）が `/` で配信し、`/api/client/*`（`crates/yuuka-client-api`）を利用します。
 

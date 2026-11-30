@@ -34,7 +34,6 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,10 +59,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import moe.kawaiimusic.agentdesk.data.Agent
 import moe.kawaiimusic.agentdesk.data.ChatMessage
 import moe.kawaiimusic.agentdesk.data.ChatReference
 import moe.kawaiimusic.agentdesk.data.ChatRole
 import moe.kawaiimusic.agentdesk.ui.Screen
+import moe.kawaiimusic.agentdesk.ui.components.AgentAvatar
 import moe.kawaiimusic.agentdesk.ui.components.ChatRichContent
 import moe.kawaiimusic.agentdesk.ui.components.Divider
 import moe.kawaiimusic.agentdesk.ui.components.MarkdownContent
@@ -80,6 +81,7 @@ import moe.kawaiimusic.agentdesk.util.time
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
+    agent: Agent?,
     navigate: (Screen, Boolean) -> Unit,
     resolveUrl: (String) -> String,
     token: () -> String?,
@@ -113,7 +115,7 @@ fun ChatScreen(
         ) {
             if (!viewModel.loading) {
                 items(viewModel.messages, key = { it.id }) { message ->
-                    MessageRow(message, openReference, resolveUrl, token)
+                    MessageRow(message, agent, openReference, resolveUrl, token)
                 }
                 if (viewModel.sending) item(key = "typing") { Typing(viewModel.slow) }
             }
@@ -125,6 +127,7 @@ fun ChatScreen(
 @Composable
 private fun MessageRow(
     message: ChatMessage,
+    agent: Agent?,
     openReference: (ChatReference) -> Unit,
     resolveUrl: (String) -> String,
     token: () -> String?,
@@ -134,14 +137,14 @@ private fun MessageRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp, if (isAgent) Alignment.Start else Alignment.End),
     ) {
-        if (isAgent) Avatar(true)
+        if (isAgent) AgentAvatar(agent?.avatarUrl, size = 30.dp)
         Column(Modifier.weight(1f, fill = false).widthIn(max = 720.dp)) {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, if (isAgent) Alignment.Start else Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(if (isAgent) "Agent Desk" else "あなた", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(if (isAgent) agent?.name ?: "エージェント" else "あなた", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Text(runCatching { time(message.createdAt) }.getOrDefault(""), fontSize = 11.sp, color = AgentColors.TextMedium)
             }
             Row(Modifier.height(IntrinsicSize.Min).background(if (isAgent) Color.Transparent else AgentColors.PrimarySoft)) {
@@ -153,27 +156,28 @@ private fun MessageRow(
                 }
             }
         }
-        if (!isAgent) Avatar(false)
+        if (!isAgent) UserAvatar()
     }
 }
 
 @Composable
-private fun Avatar(agent: Boolean) {
+private fun UserAvatar() {
     Box(
         Modifier
             .size(30.dp)
-            .background(if (agent) AgentColors.PrimarySoft else AgentColors.Surface2, RoundedCornerShape(2.dp))
-            .border(1.dp, if (agent) AgentColors.PrimaryBorder else AgentColors.Field, RoundedCornerShape(2.dp)),
+            .background(AgentColors.Surface2, CircleShape)
+            .border(1.dp, AgentColors.Line, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            if (agent) Icons.Outlined.SmartToy else Icons.Outlined.Person,
-            contentDescription = null,
-            tint = if (agent) MaterialTheme.colorScheme.primary else AgentColors.TextMedium,
-            modifier = Modifier.size(20.dp),
-        )
+        Icon(Icons.Outlined.Person, contentDescription = null, tint = AgentColors.TextMedium, modifier = Modifier.size(20.dp))
     }
 }
+
+/**
+ * 入力欄（TextField の最小高 56dp）と 48dp のボタンを下揃えにすると、1 行のときボタンが 4dp 下にずれる。
+ * ボタンを持ち上げて 1 行の入力欄と中心を揃える（複数行では下端に揃ったまま）。
+ */
+private val ButtonLift = 4.dp
 
 @Composable
 private fun Typing(slow: Boolean) {
@@ -211,7 +215,7 @@ private fun Composer(viewModel: ChatViewModel) {
             Text(viewModel.composerError, color = AgentColors.Error, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
         }
         Row(verticalAlignment = Alignment.Bottom) {
-            IconButton(onClick = { picker.launch(CHAT_ATTACHMENT_MIME_TYPES) }, enabled = !viewModel.sending) {
+            IconButton(onClick = { picker.launch(CHAT_ATTACHMENT_MIME_TYPES) }, enabled = !viewModel.sending, modifier = Modifier.padding(bottom = ButtonLift)) {
                 Icon(Icons.Outlined.AddCircle, contentDescription = "ファイルを添付", tint = AgentColors.TextMedium)
             }
             TextField(
@@ -241,7 +245,7 @@ private fun Composer(viewModel: ChatViewModel) {
                     },
             )
             if (viewModel.canSend) {
-                IconButton(onClick = viewModel::send, enabled = !viewModel.sending) {
+                IconButton(onClick = viewModel::send, enabled = !viewModel.sending, modifier = Modifier.padding(bottom = ButtonLift)) {
                     Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "送信", tint = MaterialTheme.colorScheme.primary)
                 }
             }

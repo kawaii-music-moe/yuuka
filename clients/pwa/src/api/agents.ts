@@ -1,9 +1,9 @@
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { readStorage, removeStorage, writeStorage } from "../utils/storage";
 import { request } from "./http";
 
-/** 切り替え先のエージェント（サーバーの Bot）。 */
-export type Agent = { id: string; name: string };
+/** 切り替え先のエージェント（サーバーの Bot）。`avatarUrl` は Discord 連携で取得したアイコン（無ければ null）。 */
+export type Agent = { id: string; name: string; avatarUrl: string | null };
 
 /**
  * システム Bot。Yuuka の使い方・設定の案内役で個人データを持たないため、PWA では扱わない
@@ -33,13 +33,19 @@ export function withSelectedAgent(path: string): string {
 	return `${path}${path.includes("?") ? "&" : "?"}botId=${encodeURIComponent(selectedAgentId.value)}`;
 }
 
-type BotsResponse = { bots: { id: string; name: string }[] };
+type BotsResponse = {
+	bots: { id: string; name: string; discord_avatar_url?: string | null }[];
+};
 
 /** `/api/bots` の一覧（自分の Bot・共有された Bot・システム Bot）から、PWA で扱うエージェントだけを残す。 */
 export function toAgents(bots: BotsResponse["bots"]): Agent[] {
 	return bots
 		.filter((bot) => bot.id !== SYSTEM_AGENT_ID)
-		.map((bot) => ({ id: bot.id, name: bot.name }));
+		.map((bot) => ({
+			id: bot.id,
+			name: bot.name,
+			avatarUrl: bot.discord_avatar_url || null,
+		}));
 }
 
 /** 切り替えられるエージェント。サイドバーと設定画面で共有し、どちらで取り直しても両方に反映する。 */
@@ -58,3 +64,8 @@ export async function refreshAgents(): Promise<Agent[]> {
 		selectAgent(list[0]?.id ?? "");
 	return list;
 }
+
+/** 選択中のエージェント（一覧を取る前・未選択は undefined）。 */
+export const selectedAgent = computed(() =>
+	agents.value.find((agent) => agent.id === selectedAgentId.value),
+);
