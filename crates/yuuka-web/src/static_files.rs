@@ -89,6 +89,8 @@ where
     router
         .route("/login", get(legacy_login_redirect))
         .route("/login/", get(legacy_login_redirect))
+        .route("/device", get(legacy_device_redirect))
+        .route("/device/", get(legacy_device_redirect))
         .nest_service(ADMIN_PREFIX, admin_service)
         .fallback_service(service_fn(move |req: Request| {
             let dist = dist_for_fallback.clone();
@@ -102,9 +104,15 @@ where
 /// 管理画面 SPA が `returnTo` ごとに行う）。移動先は常に固定の `/admin/login` で始まり、`Host` や
 /// リクエスト由来の値をパス側へ持ち込まないため、オープンリダイレクトにならない。
 fn legacy_login_target(uri: &Uri) -> String {
+    admin_target("login", uri)
+}
+
+/// 管理画面 SPA 内の `page`（`login`・`device`）へ、クエリをそのまま付けた移動先。
+/// パスは固定で、リクエスト由来の値はクエリにしか入らない（オープンリダイレクトにならない）。
+fn admin_target(page: &str, uri: &Uri) -> String {
     match uri.query() {
-        Some(query) => format!("{ADMIN_PREFIX}/login?{query}"),
-        None => format!("{ADMIN_PREFIX}/login"),
+        Some(query) => format!("{ADMIN_PREFIX}/{page}?{query}"),
+        None => format!("{ADMIN_PREFIX}/{page}"),
     }
 }
 
@@ -112,6 +120,13 @@ fn legacy_login_target(uri: &Uri) -> String {
 /// ブラウザにキャッシュされ、将来ログインの居場所が変わったときに戻せない）。
 async fn legacy_login_redirect(uri: Uri) -> Redirect {
     Redirect::temporary(&legacy_login_target(&uri))
+}
+
+/// `GET /device`・`/device/` → `/admin/device`（クエリ保持・307）。端末承認画面は管理画面の
+/// `/admin` 移設で `/admin/device` に移った。移設前のサーバーが返した承認 URL（`?code=` 付き）を
+/// 開いた場合や、ブックマークから来た場合のための互換。
+async fn legacy_device_redirect(uri: Uri) -> Redirect {
+    Redirect::temporary(&admin_target("device", &uri))
 }
 
 /// `/admin` にマッチしなかった全リクエストの最終フォールバック（`"/"` を含む ── PWA が未配線
@@ -731,6 +746,25 @@ mod tests {
             (
                 "/login?returnTo=%2Fchat%3Ffrom%3Dchat%23latest&x=1",
                 "/admin/login?returnTo=%2Fchat%3Ffrom%3Dchat%23latest&x=1",
+            ),
+        ] {
+            let resp = get_resp(dir.path(), uri).await;
+            assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT, "uri={uri}");
+            assert_eq!(location(&resp).as_deref(), Some(expected), "uri={uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_device_redirects_to_admin_device_preserving_code() {
+        // 端末承認画面は `/admin/device`。旧 URL `/device?code=…` はクエリごと転送する。
+        let dir = dist();
+        for (uri, expected) in [
+            ("/device", "/admin/device"),
+            ("/device/", "/admin/device"),
+            ("/device?code=WDJB-MJHT", "/admin/device?code=WDJB-MJHT"),
+            (
+                "/device?code=//evil.example",
+                "/admin/device?code=//evil.example",
             ),
         ] {
             let resp = get_resp(dir.path(), uri).await;

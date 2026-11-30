@@ -232,11 +232,12 @@ impl DeviceAuthStore {
 
         let base = &self.verification_base;
         // user_code は [0-9A-Z-] のみで URL セーフ＝encodeURIComponent は恒等。
+        // 承認画面は管理画面 SPA の `/admin/device`（`/device` は互換リダイレクトのみ）。
         Ok(json!({
             "device_code": device_code,
             "user_code": user_code,
-            "verification_uri": format!("{base}/device"),
-            "verification_uri_complete": format!("{base}/device?code={user_code}"),
+            "verification_uri": format!("{base}/admin/device"),
+            "verification_uri_complete": format!("{base}/admin/device?code={user_code}"),
             "interval": POLL_INTERVAL_SECS,
             "expires_in": self.device_code_ttl_secs,
         }))
@@ -818,11 +819,11 @@ mod tests {
         assert_eq!(j["expires_in"], serde_json::json!(600));
         assert_eq!(
             j["verification_uri"],
-            serde_json::json!("https://ex.test/device")
+            serde_json::json!("https://ex.test/admin/device")
         );
         assert_eq!(
             j["verification_uri_complete"],
-            serde_json::json!(format!("https://ex.test/device?code={user_code}"))
+            serde_json::json!(format!("https://ex.test/admin/device?code={user_code}"))
         );
         // user_code は XXXX-XXXX。
         assert_eq!(user_code.len(), 9);
