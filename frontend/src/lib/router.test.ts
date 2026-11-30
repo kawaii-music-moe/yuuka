@@ -124,6 +124,7 @@ describe("isAllowedReturnPath (open-redirect 対策・#34 症状4)", () => {
 // ── BASE_PATH（"/admin"）依存の関数 ─────────────────────────────────────────
 describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", () => {
 	let withBasePath: (path: string) => string;
+	let ADMIN_ROUTE: string;
 	let resolveRoute: (input: URL | string) => {
 		view: string;
 		tab?: string;
@@ -141,6 +142,7 @@ describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", (
 		// "/admin" として再計算される）。
 		const mod = await import("./router");
 		withBasePath = mod.withBasePath;
+		ADMIN_ROUTE = mod.ADMIN_ROUTE;
 		resolveRoute = mod.resolveRoute;
 		resolveReturnTarget = mod.resolveReturnTarget;
 	});
@@ -155,17 +157,14 @@ describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", (
 			expect(withBasePath("/")).toBe("/admin/");
 		});
 
-		it("maps the in-app admin route to BASE_PATH + /admin (no collision)", () => {
-			// アプリ相対パス "/admin"（AdminOverlay）と配信プレフィックス "/admin" は別物。
-			// withBasePath は物理 URL "/admin/admin" を返す。
-			expect(withBasePath("/admin")).toBe("/admin/admin");
+		it("maps the admin settings route to /admin/manage (not /admin/admin)", () => {
+			expect(withBasePath(ADMIN_ROUTE)).toBe("/admin/manage");
 		});
 
 		it("prefixes admin section paths, including queries and fragments", () => {
-			expect(withBasePath("/admin/users?sort=name#list")).toBe(
-				"/admin/admin/users?sort=name#list",
+			expect(withBasePath(`${ADMIN_ROUTE}/users?sort=name#list`)).toBe(
+				"/admin/manage/users?sort=name#list",
 			);
-			expect(withBasePath("/admin/")).toBe("/admin/admin/");
 		});
 	});
 
@@ -182,21 +181,26 @@ describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", (
 		)("keeps the admin view when navigating to $key and after reloading", ({
 			key,
 		}) => {
-			const path = withBasePath(`/admin/${key}`);
-			expect(path).toBe(`/admin/admin/${key}`);
+			const path = withBasePath(`${ADMIN_ROUTE}/${key}`);
+			expect(path).toBe(`/admin/manage/${key}`);
 			expect(resolveRoute(toUrl(path))).toEqual({
 				view: "admin",
 				params: { section: key },
 			});
 			const target = resolveReturnTarget(path);
-			expect(target).toEqual({ kind: "app", path: `/admin/${key}` });
+			expect(target).toEqual({ kind: "app", path: `/manage/${key}` });
 			if (target.kind === "app") {
 				expect(withBasePath(target.path)).toBe(path);
 			}
 		});
 
-		it("resolves the physical /admin/admin path to the admin view (no collision with BASE_PATH)", () => {
+		it("still resolves legacy /admin/admin URLs to the admin view", () => {
 			expect(resolveRoute(toUrl("/admin/admin")).view).toBe("admin");
+			expect(resolveRoute(toUrl("/admin/admin/users"))).toEqual({
+				view: "admin",
+				params: { section: "users" },
+			});
+			expect(resolveRoute(toUrl("/admin/administrator")).view).toBe("notfound");
 		});
 
 		it("resolves public pages under the admin prefix", () => {
@@ -267,10 +271,18 @@ describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", (
 				kind: "app",
 				path: "/",
 			});
-			// 物理 `/admin/admin` は AdminOverlay（アプリ相対 `/admin`）。BASE_PATH と衝突しない。
+			expect(resolveReturnTarget("/admin/manage/users")).toEqual({
+				kind: "app",
+				path: "/manage/users",
+			});
+			// 旧 URL `/admin/admin...` は現行の `/manage...` へ読み替える。
 			expect(resolveReturnTarget("/admin/admin")).toEqual({
 				kind: "app",
-				path: "/admin",
+				path: "/manage",
+			});
+			expect(resolveReturnTarget("/admin/admin/invites?x=1")).toEqual({
+				kind: "app",
+				path: "/manage/invites?x=1",
 			});
 			expect(resolveReturnTarget("/admin/device?code=WDJB-MJHT#x")).toEqual({
 				kind: "app",
