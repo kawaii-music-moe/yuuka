@@ -14,7 +14,7 @@
 | ルート | `POST /api/auth/device/code` | none |
 | ルート | `POST /api/auth/device/token` | none（device_code で認可） |
 | ルート | `POST /api/auth/device/approve` | user（ブラウザのセッション） |
-| Web | `GET /device`（承認ページ・SPA 内） | user |
+| Web | `GET /admin/device`（承認ページ・管理画面 SPA 内。旧 `/device` は転送） | user |
 | ルート | `GET /api/devices` / `POST /api/devices/revoke` | user（端末管理） |
 | WS | `GET /ws/chat`（HTTP upgrade） | Bearer（desktop token） |
 | サーバ基盤 | `node:http` の `upgrade` イベント処理 | — |
@@ -41,8 +41,8 @@
 {
   "device_code": "<不透明・推測不能・サーバ保持>",
   "user_code": "WDJB-MJHT",                 // 人間可読・短い（ブラウザ確認用）
-  "verification_uri": "https://yuuka.kawaii-music.moe/device",
-  "verification_uri_complete": "https://yuuka.kawaii-music.moe/device?code=WDJB-MJHT",
+  "verification_uri": "https://yuuka.kawaii-music.moe/admin/device",
+  "verification_uri_complete": "https://yuuka.kawaii-music.moe/admin/device?code=WDJB-MJHT",
   "interval": 5,                            // ポーリング最小間隔(秒)
   "expires_in": 600                         // 10分で失効
 }
