@@ -9,7 +9,7 @@ if [[ "$cmd" =~ ^(\./)?(scripts/run-build\.sh|\.claude/hooks/run-build\.sh)[[:sp
   exit 0
 fi
 # パッケージやスクリプト経由の間接ビルドも保守的に検出する。
-if ! grep -qE '(^|[;&|(` /])(cargo|rustc|rustup|xtask|npm|npx|pnpm|yarn|bun|vite|vitest|tsc|vue-tsc|svelte-check|make|cmake|ninja|just)([[:space:]]|$)|(^|[[:space:]/])[^[:space:]]*build[^[:space:]]*|(^|[;&|(` ])(bash|sh|node) +[^;&|]*(scripts/|deploy/)' <<<"$cmd"; then
+if ! grep -qE '(^|[;&|(` /])(cargo|rustc|rustup|xtask|npm|npx|pnpm|yarn|bun|vite|vitest|tsc|vue-tsc|svelte-check|make|cmake|ninja|just|gradle|gradlew)([[:space:]]|$)|(^|[[:space:]/])[^[:space:]]*build[^[:space:]]*|(^|[;&|(` ])(bash|sh|node) +[^;&|]*(scripts/|deploy/)' <<<"$cmd"; then
   exit 0
 fi
 if [[ "$cmd" =~ ^cargo[[:space:]]+(fmt|--version|-V)[[:space:]]*$ ]]; then

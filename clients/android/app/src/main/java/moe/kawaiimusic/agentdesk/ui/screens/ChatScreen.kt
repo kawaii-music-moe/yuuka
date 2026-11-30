@@ -1,0 +1,292 @@
+package moe.kawaiimusic.agentdesk.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.AddCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import moe.kawaiimusic.agentdesk.data.ChatMessage
+import moe.kawaiimusic.agentdesk.data.ChatReference
+import moe.kawaiimusic.agentdesk.data.ChatRole
+import moe.kawaiimusic.agentdesk.ui.Screen
+import moe.kawaiimusic.agentdesk.ui.components.ChatRichContent
+import moe.kawaiimusic.agentdesk.ui.components.Divider
+import moe.kawaiimusic.agentdesk.ui.components.MarkdownContent
+import moe.kawaiimusic.agentdesk.ui.components.PageState
+import moe.kawaiimusic.agentdesk.ui.components.ReferenceCard
+import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
+import moe.kawaiimusic.agentdesk.util.CHAT_ATTACHMENT_MIME_TYPES
+import moe.kawaiimusic.agentdesk.util.LocalFile
+import moe.kawaiimusic.agentdesk.util.MediaKind
+import moe.kawaiimusic.agentdesk.util.describeLocalFile
+import moe.kawaiimusic.agentdesk.util.mediaKind
+import moe.kawaiimusic.agentdesk.util.time
+
+@Composable
+fun ChatScreen(
+    viewModel: ChatViewModel,
+    navigate: (Screen, Boolean) -> Unit,
+    resolveUrl: (String) -> String,
+    token: () -> String?,
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(viewModel.scrollSignal, viewModel.sending) {
+        val count = viewModel.messages.size + if (viewModel.sending) 1 else 0
+        if (count > 0) listState.animateScrollToItem(count - 1)
+    }
+    val openReference: (ChatReference) -> Unit = { ref -> Screen.fromHref(ref.href)?.let { navigate(it, true) } }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Text(
+                "共有ノート",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable { navigate(Screen.Notes, false) },
+            )
+        }
+        Divider()
+        Box(Modifier.padding(horizontal = 16.dp)) { PageState(viewModel.loading, viewModel.error) }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(15.dp),
+        ) {
+            if (!viewModel.loading) {
+                items(viewModel.messages, key = { it.id }) { message ->
+                    MessageRow(message, openReference, resolveUrl, token)
+                }
+                if (viewModel.sending) item(key = "typing") { Typing(viewModel.slow) }
+            }
+        }
+        Composer(viewModel)
+    }
+}
+
+@Composable
+private fun MessageRow(
+    message: ChatMessage,
+    openReference: (ChatReference) -> Unit,
+    resolveUrl: (String) -> String,
+    token: () -> String?,
+) {
+    val isAgent = message.role == ChatRole.Agent
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, if (isAgent) Alignment.Start else Alignment.End),
+    ) {
+        if (isAgent) Avatar(true)
+        Column(Modifier.weight(1f, fill = false).widthIn(max = 720.dp)) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, if (isAgent) Alignment.Start else Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (isAgent) "Agent Desk" else "あなた", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(runCatching { time(message.createdAt) }.getOrDefault(""), fontSize = 11.sp, color = AgentColors.TextMedium)
+            }
+            Row(Modifier.height(IntrinsicSize.Min).background(if (isAgent) Color.Transparent else AgentColors.PrimarySoft)) {
+                Box(Modifier.width(if (isAgent) 2.dp else 3.dp).fillMaxHeight().background(if (isAgent) AgentColors.Line else MaterialTheme.colorScheme.primary))
+                Column(Modifier.padding(start = 12.dp, end = if (isAgent) 0.dp else 12.dp, top = if (isAgent) 3.dp else 10.dp, bottom = if (isAgent) 3.dp else 10.dp)) {
+                    MarkdownContent(message.content)
+                    ChatRichContent(message.embeds, message.files, resolveUrl, token)
+                    message.references?.forEach { ReferenceCard(it, openReference) }
+                }
+            }
+        }
+        if (!isAgent) Avatar(false)
+    }
+}
+
+@Composable
+private fun Avatar(agent: Boolean) {
+    Box(
+        Modifier
+            .size(30.dp)
+            .background(if (agent) AgentColors.PrimarySoft else AgentColors.Surface2, RoundedCornerShape(2.dp))
+            .border(1.dp, if (agent) AgentColors.PrimaryBorder else AgentColors.Field, RoundedCornerShape(2.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (agent) Icons.Outlined.SmartToy else Icons.Outlined.Person,
+            contentDescription = null,
+            tint = if (agent) MaterialTheme.colorScheme.primary else AgentColors.TextMedium,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun Typing(slow: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        repeat(3) { Box(Modifier.size(5.dp).background(AgentColors.TextMedium, CircleShape)) }
+        Text(" エージェントが入力中", fontSize = 12.sp, color = AgentColors.TextMedium)
+        if (slow) Text("（時間がかかっています。しばらくお待ちください）", fontSize = 12.sp, color = AgentColors.TextMedium)
+    }
+}
+
+/** Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。 */
+@Composable
+private fun Composer(viewModel: ChatViewModel) {
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        viewModel.addFiles(uris.map { describeLocalFile(context.contentResolver, it) })
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .background(AgentColors.Surface2, RoundedCornerShape(12.dp))
+            .border(1.dp, AgentColors.Line, RoundedCornerShape(12.dp))
+            .padding(6.dp),
+    ) {
+        if (viewModel.pendingFiles.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(6.dp)) {
+                items(viewModel.pendingFiles.size) { index ->
+                    val file = viewModel.pendingFiles[index]
+                    PendingFile(file) { viewModel.removeFile(file) }
+                }
+            }
+        }
+        if (viewModel.composerError.isNotEmpty()) {
+            Text(viewModel.composerError, color = AgentColors.Error, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            IconButton(onClick = { picker.launch(CHAT_ATTACHMENT_MIME_TYPES) }, enabled = !viewModel.sending) {
+                Icon(Icons.Outlined.AddCircle, contentDescription = "ファイルを添付", tint = AgentColors.TextMedium)
+            }
+            TextField(
+                value = viewModel.draft,
+                onValueChange = { viewModel.draft = it },
+                enabled = !viewModel.sending,
+                placeholder = { Text("メッセージを入力") },
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp, max = 200.dp)
+                    .onPreviewKeyEvent { event ->
+                        // ハードウェアキーボード: Enter で送信、Shift + Enter で改行（PWA と同じ操作）。
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && !event.isShiftPressed) {
+                            viewModel.send()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+            )
+            if (viewModel.canSend) {
+                IconButton(onClick = viewModel::send, enabled = !viewModel.sending) {
+                    Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "送信", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}
+
+/** 送信待ちの添付（画像はサムネイル、それ以外は種類のアイコンと名前）。 */
+@Composable
+private fun PendingFile(file: LocalFile, onRemove: () -> Unit) {
+    Box(Modifier.size(72.dp)) {
+        if (mediaKind(file.mimeType) == MediaKind.Image) {
+            AsyncImage(
+                model = file.uri,
+                contentDescription = file.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().border(1.dp, AgentColors.Line, RoundedCornerShape(6.dp)),
+            )
+        } else {
+            Column(
+                Modifier.fillMaxSize().background(AgentColors.Surface1, RoundedCornerShape(6.dp)).border(1.dp, AgentColors.Line, RoundedCornerShape(6.dp)).padding(4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    when (mediaKind(file.mimeType)) {
+                        MediaKind.Audio -> Icons.Outlined.MusicNote
+                        MediaKind.Video -> Icons.Outlined.Movie
+                        else -> Icons.Outlined.Description
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(file.name, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            }
+        }
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .size(22.dp)
+                .background(Color.Black.copy(alpha = 0.7f), CircleShape)
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Close, contentDescription = "${file.name} を外す", tint = Color.White, modifier = Modifier.size(14.dp))
+        }
+    }
+}

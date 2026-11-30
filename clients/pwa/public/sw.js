@@ -48,9 +48,11 @@ self.addEventListener("fetch", (event) => {
 	if (url.origin !== self.location.origin) return;
 	const { pathname } = url;
 	// 音声モデル（/tts-models/・1 ファイル数百 MB）は Cache Storage に入れない。ページ側が OPFS に保存する。
+	// Android アプリ（/android/・APK と version.json）も大きく、デプロイで中身が変わるため常にネットワークから取る。
 	if (
 		pathname.startsWith("/api/") ||
 		pathname.startsWith("/tts-models/") ||
+		pathname.startsWith("/android/") ||
 		isAdminPath(pathname)
 	)
 		return;

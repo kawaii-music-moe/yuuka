@@ -21,6 +21,7 @@
 		"test:front": "vitest run --config frontend/vitest.config.ts",
 		"dev:client:mock": "node scripts/dev-client-mock.mjs",
 		"build:pwa": "node scripts/build-pwa.mjs",
+		"build:android": "node scripts/build-android.mjs",
 		"deploy": "deploy/prod/deploy-develop.sh",
 		"deploy:verify": "deploy/prod/deploy-develop.sh verify",
 		"deploy:rollback": "deploy/prod/deploy-develop.sh rollback",

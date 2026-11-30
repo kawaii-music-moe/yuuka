@@ -2,6 +2,12 @@
 import { onMounted, ref } from "vue";
 import { type AgentSettings, agentGateway } from "@/api";
 import { agents, selectAgent, selectedAgentId } from "@/api/agents";
+import {
+	ANDROID_APK_URL,
+	type AndroidAppInfo,
+	formatBytes,
+	getAndroidAppInfo,
+} from "@/api/androidApp";
 import { GEMINI_MODELS } from "@/api/models";
 import ContentSection from "@/components/ContentSection.vue";
 import FormField from "@/components/FormField.vue";
@@ -15,6 +21,16 @@ const settings = ref<AgentSettings>();
 const { loading, error, run } = useAsyncState();
 const { visible: saved, show: showSaved } = useSavedNotice();
 const saveError = ref("");
+// Android アプリ（APK）の配布情報。未配置なら null（案内だけ出す）。取得の失敗は設定画面の他の機能に影響させない。
+const androidApp = ref<AndroidAppInfo | null>();
+const serverOrigin = window.location.origin;
+onMounted(async () => {
+	try {
+		androidApp.value = await getAndroidAppInfo();
+	} catch {
+		androidApp.value = null;
+	}
+});
 onMounted(async () => {
 	settings.value = await run(
 		() => agentGateway.getSettings(),
@@ -84,6 +100,16 @@ async function authorize() {
           </FormField>
         </div>
         <p class="hint">切り替えるとすぐに反映され、チャットや Todo などはそのエージェントのデータになります。選択はこの端末（ブラウザ）だけに保存されます。</p>
+      </ContentSection>
+      <ContentSection title="Android アプリ">
+        <div class="integration">
+          <div>
+            <strong>{{ androidApp ? `バージョン ${androidApp.versionName}（${formatBytes(androidApp.size)}）` : '配信されていません' }}</strong>
+            <p v-if="androidApp">インストール後、ログイン画面の「サーバー」に {{ serverOrigin }} を入力してください。</p>
+            <p v-else-if="androidApp === null">このサーバーには APK が置かれていません（本番のデプロイ時に JDK と Android SDK があればビルドされます）。</p>
+          </div>
+          <UiButton v-if="androidApp" variant="secondary" icon="download" :href="ANDROID_APK_URL">ダウンロード</UiButton>
+        </div>
       </ContentSection>
     </form>
   </section>

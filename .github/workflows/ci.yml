@@ -80,6 +80,14 @@ jobs:
         run: scripts/run-build.sh npm --prefix clients/pwa run check
       - name: PWA tests
         run: scripts/run-build.sh npm --prefix clients/pwa test
+      # Android ネイティブクライアント（clients/android）。ubuntu-24.04 には Android SDK（ANDROID_HOME）が入っている。
+      # Rust のビルドより前に置き、Android の失敗を早く返す（ステップは直列なのでメモリ制約は変わらない）。
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Android tests and debug build
+        run: scripts/run-build.sh clients/android/gradlew -p clients/android --no-daemon --console=plain :app:testDebugUnitTest :app:assembleDebug --stacktrace
       # Management UI build clears dist/public, so PWA must follow it.
       - name: Build management UI
         run: scripts/run-build.sh pnpm build:front

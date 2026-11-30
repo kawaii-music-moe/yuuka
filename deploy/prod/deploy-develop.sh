@@ -28,6 +28,40 @@ cd "$ROOT"
 log() { printf '\033[1m== %s\033[0m\n' "$*"; }
 die() { printf '❌ %s\n' "$*" >&2; exit 1; }
 
+# Android アプリ（clients/android）の APK を作り、$1（PWA の配信元の android/）へ置く。バックエンドが
+# /android/agent-desk.apk・/android/version.json で配信し、PWA の設定画面からダウンロードできる。
+# 任意: JDK 17 と Android SDK（ANDROID_HOME か clients/android/local.properties）が無い、またはビルドに
+# 失敗したときは警告だけ出して APK なしで続ける（本番のデプロイは止めない）。
+#   - 署名鍵は初回に deploy/prod/android-release.jks を作り、以後同じ鍵で署名する（端末で上書き更新できる）。
+#     鍵とパスワード（android-keystore.env）は git 管理外。無くすと既存のインストールを更新できなくなる。
+#   - ログイン画面のサーバー欄の初期値は config.yaml の BASE_URL、versionCode は develop のコミット数。
+build_android() {
+  local out="$1" keystore="$PROD/android-release.jks" keyenv="$PROD/android-keystore.env" base dist
+  if ! command -v java >/dev/null || ! command -v keytool >/dev/null \
+    || { [ -z "${ANDROID_HOME:-}" ] && [ ! -f "$ROOT/clients/android/local.properties" ]; }; then
+    echo "  ⚠ JDK か Android SDK が無いため Android アプリ（APK）は作りません（PWA の設定画面は「配信されていません」になります）"
+    return 0
+  fi
+  if [ ! -f "$keystore" ]; then
+    local pass
+    pass="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+    ( umask 077
+      keytool -genkeypair -keystore "$keystore" -storetype PKCS12 -alias agentdesk -keyalg RSA -keysize 4096 \
+        -validity 10000 -storepass "$pass" -keypass "$pass" -dname "CN=Agent Desk" >/dev/null
+      printf 'export ANDROID_KEYSTORE_PASSWORD=%s\nexport ANDROID_KEY_ALIAS=agentdesk\n' "$pass" > "$keyenv" )
+    echo "  Android の署名鍵を作りました: $keystore（$keyenv と一緒に別の場所へも保管してください）"
+  fi
+  base="$(sed -nE 's/^BASE_URL:[[:space:]]*"?([^"#[:space:]]*)"?.*/\1/p' "$PROD/config.yaml" | head -1)"
+  dist="$ROOT/clients/android/app/build/dist"
+  if ( set -a; . "$keyenv"; set +a
+       ANDROID_KEYSTORE_FILE="$keystore" YUUKA_API_BASE="$base" ANDROID_VERSION_CODE="$(git rev-list --count HEAD)" \
+         "$ROOT/clients/android/gradlew" -p "$ROOT/clients/android" --no-daemon --console=plain -q :app:exportApk ); then
+    mkdir -p "$out" && cp "$dist/agent-desk.apk" "$dist/version.json" "$out/"
+  else
+    echo "  ⚠ Android アプリ（APK）のビルドに失敗しました。APK なしでデプロイを続けます"
+  fi
+}
+
 # 今の本番の状態（バイナリ・画面・DB・設定・記録）を $1 へ退避する。DB はサービス停止中に呼ぶこと。
 snapshot() {
   local dest="$1"
@@ -134,7 +168,7 @@ deploy() {
   echo "  $prev → $rev"
   git log --oneline "${prev}..${rev}" 2>/dev/null | head -20 || true
 
-  log 'ビルド（Rust・管理画面・PWA）'
+  log 'ビルド（Rust・管理画面・PWA・Android）'
   pnpm install --frozen-lockfile --silent
   # dev の Vite も同じ node_modules を使っているので、消さずに lock に合わせる（ci は消してから入れ直す）。
   npm --prefix clients/pwa install --no-audit --no-fund --silent
@@ -145,6 +179,7 @@ deploy() {
   pnpm exec vite build --config frontend/vite.config.ts --outDir "$stage/public" --emptyOutDir --logLevel warn
   npm --prefix clients/pwa run build --silent
   cp -a "$ROOT/clients/pwa/dist" "$stage/public/pwa"
+  build_android "$stage/public/pwa/android"
   install -m 755 "${CARGO_TARGET_DIR:-$ROOT/target}/release/yuuka" "$stage/yuuka"
   [ -f "$stage/public/index.html" ] && [ -f "$stage/public/pwa/index.html" ] || die '画面のビルド結果が足りません'
 

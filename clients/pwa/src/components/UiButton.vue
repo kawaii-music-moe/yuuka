@@ -2,10 +2,12 @@
 import { RouterLink } from "vue-router";
 import AppIcon from "./AppIcon.vue";
 
+// `href` は静的ファイル（APK など）へのダウンロードリンク。`to` はアプリ内の遷移。
 withDefaults(
 	defineProps<{
 		variant?: "primary" | "secondary" | "text";
 		to?: string;
+		href?: string;
 		icon?: string;
 		type?: "button" | "submit";
 		disabled?: boolean;
@@ -14,7 +16,7 @@ withDefaults(
 );
 </script>
 <template>
-  <component :is="to ? RouterLink : 'button'" :to="to" :type="type" :disabled="disabled" class="ui-button" :class="`ui-button--${variant}`">
+  <component :is="to ? RouterLink : href ? 'a' : 'button'" :to="to" :href="href" :download="href ? '' : undefined" :type="to || href ? undefined : type" :disabled="disabled" class="ui-button" :class="`ui-button--${variant}`">
     <AppIcon v-if="icon" :name="icon" />
     <slot />
   </component>

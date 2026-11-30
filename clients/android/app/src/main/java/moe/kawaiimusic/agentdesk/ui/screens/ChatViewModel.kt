@@ -1,0 +1,186 @@
+package moe.kawaiimusic.agentdesk.ui.screens
+
+import android.content.ContentResolver
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import moe.kawaiimusic.agentdesk.data.AgentGateway
+import moe.kawaiimusic.agentdesk.data.ApiException
+import moe.kawaiimusic.agentdesk.data.ChatFile
+import moe.kawaiimusic.agentdesk.data.ChatMessage
+import moe.kawaiimusic.agentdesk.data.ChatPollTick
+import moe.kawaiimusic.agentdesk.data.ChatReplyTimeoutException
+import moe.kawaiimusic.agentdesk.data.ChatRole
+import moe.kawaiimusic.agentdesk.util.LocalFile
+import moe.kawaiimusic.agentdesk.util.chatAttachmentError
+import moe.kawaiimusic.agentdesk.util.prepareChatAttachment
+import java.time.Instant
+
+/** この時間を超えても応答が届かなければ「時間がかかっています」を表示する。 */
+const val SLOW_HINT_AFTER_MS = 20_000L
+
+/** サーバーの案内文をそのまま出す、同期的な拒否（キー未設定 400 / 処理中 409 / レート制限 429）。 */
+private val REJECT_STATUSES = setOf(400, 409, 429)
+
+/** 送信が同期的に拒否された（サーバーに保存されていない）ので、発言を取り消して入力欄へ戻す状態。 */
+private val RESTORE_STATUSES = setOf(400, 409, 413, 429)
+
+/**
+ * チャット画面（clients/pwa/src/pages/ChatPage.vue・ChatComposer.vue）のロジック。画面回転や画面遷移をまたいでも
+ * 応答待ちを継続できるよう ViewModel に置く。本文か添付のどちらかがあれば送信できる。
+ */
+class ChatViewModel(private val gateway: AgentGateway, private val resolver: ContentResolver) : ViewModel() {
+    val messages = mutableStateListOf<ChatMessage>()
+    var draft by mutableStateOf("")
+
+    /** 送信待ちの添付（入力欄の上にサムネイルで並べる）。 */
+    val pendingFiles = mutableStateListOf<LocalFile>()
+
+    /** 添付を追加できなかったときの案内（入力欄の上に出す）。 */
+    var composerError by mutableStateOf("")
+        private set
+    var loading by mutableStateOf(true)
+        private set
+    var sending by mutableStateOf(false)
+        private set
+    var slow by mutableStateOf(false)
+        private set
+    var error by mutableStateOf("")
+        private set
+
+    /** スクロールを最新へ合わせる合図（値が変わるたびに UI がスクロールする）。 */
+    var scrollSignal by mutableIntStateOf(0)
+        private set
+
+    val canSend: Boolean get() = draft.isNotBlank() || pendingFiles.isNotEmpty()
+
+    private var pending: Job? = null
+
+    init {
+        load()
+    }
+
+    private fun load() {
+        viewModelScope.launch {
+            try {
+                messages.clear()
+                messages.addAll(gateway.listChatMessages())
+                scrollSignal++
+                // 直近が自分の発言のままなら、応答待ち（サーバーはバックグラウンドで生成中）の可能性がある。
+                // アプリを開き直しても待ちを再開する。
+                val last = messages.lastOrNull()
+                if (last?.role == ChatRole.User) {
+                    pending = viewModelScope.launch {
+                        runCatching { awaitReply { tick -> gateway.waitForChatReply(last.id, tick) } }
+                            .onFailure { if (it is CancellationException) throw it }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "チャット履歴を取得できません。"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    /** 添付を加える（形式・件数・合計サイズを確かめる）。 */
+    fun addFiles(files: List<LocalFile>) {
+        if (files.isEmpty()) return
+        val message = chatAttachmentError(pendingFiles, files)
+        if (message != null) {
+            composerError = message
+            return
+        }
+        composerError = ""
+        pendingFiles.addAll(files)
+    }
+
+    fun removeFile(file: LocalFile) {
+        pendingFiles.remove(file)
+        composerError = ""
+    }
+
+    /** 応答待ちの共通処理（送信直後・再開の両方）。待機中は入力を無効化しタイピング表示を出す。 */
+    private suspend fun awaitReply(wait: suspend (ChatPollTick) -> ChatMessage) {
+        sending = true
+        slow = false
+        try {
+            val reply = wait { _, elapsedMs -> slow = elapsedMs >= SLOW_HINT_AFTER_MS }
+            messages.add(reply)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = describeError(e)
+            throw e
+        } finally {
+            sending = false
+            slow = false
+            scrollSignal++
+        }
+    }
+
+    fun send() {
+        val content = draft.trim()
+        val files = pendingFiles.toList()
+        if ((content.isEmpty() && files.isEmpty()) || sending) return
+        draft = ""
+        pendingFiles.clear()
+        composerError = ""
+        error = ""
+        // 送信中の自分の発言は、添付をこの端末のファイルのまま表示しておく。
+        val local = ChatMessage(
+            id = "local-${System.currentTimeMillis()}",
+            role = ChatRole.User,
+            content = content,
+            createdAt = Instant.now().toString(),
+            files = files.mapIndexed { index, file -> ChatFile("local-$index", file.name, file.mimeType, file.uri.toString()) },
+        )
+        messages.add(local)
+        scrollSignal++
+        pending?.cancel()
+        pending = viewModelScope.launch {
+            try {
+                val attachments = withContext(Dispatchers.IO) { files.map { prepareChatAttachment(resolver, it) } }
+                awaitReply { tick -> gateway.sendChatMessage(content, attachments, tick) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 同期的に拒否された（サーバーに保存されていない）発言・読み込めなかった添付は、取り消して入力欄へ戻し、
+                // そのまま再送できるようにする。
+                val unreadable = e !is ApiException && e !is ChatReplyTimeoutException
+                if (unreadable || (e is ApiException && e.status in RESTORE_STATUSES)) {
+                    messages.remove(local)
+                    draft = content
+                    pendingFiles.clear()
+                    pendingFiles.addAll(files)
+                    if (unreadable) {
+                        error = "添付ファイルを読み込めませんでした。"
+                    } else if (e is ApiException && e.status == 413) {
+                        error = "添付ファイルが大きすぎます。"
+                    }
+                }
+            }
+        }
+    }
+
+    companion object {
+        fun describeError(cause: Throwable): String = when {
+            // 同期的な事前チェックの拒否（キー未設定 400 / 処理中 409 / レート制限 429）はサーバーの案内文をそのまま出す。
+            cause is ApiException && cause.serverMessage != null && cause.status in REJECT_STATUSES -> cause.serverMessage
+            cause is ChatReplyTimeoutException -> "エージェントの応答を待ちきれませんでした。しばらくしてから、画面を開き直して履歴を確認してください。"
+            cause is ApiException && cause.status == 401 -> "ログインの有効期限が切れました。ログインし直してください。"
+            else -> "メッセージを送信できませんでした。"
+        }
+    }
+}
