@@ -132,14 +132,14 @@
 [data-theme="light"] .urgent-item:hover {
 	color: var(--color-primary);
 }
+[data-theme="light"] .bot-list {
+	background: var(--surface-1dp);
+}
 [data-theme="light"] .bot-item-card:hover {
-	border-color: var(--color-primary);
+	background: rgba(0, 0, 0, 0.03);
 }
 [data-theme="light"] .bot-item-card.default-bot {
-	border-color: rgba(98, 0, 238, 0.3);
-}
-[data-theme="light"] .bot-item-card {
-	background: var(--surface-1dp);
+	box-shadow: inset 3px 0 0 rgba(98, 0, 238, 0.35);
 }
 [data-theme="light"] .sidebar {
 	box-shadow: none;
@@ -189,9 +189,6 @@
 }
 
 /* ホーム（views/home.css） */
-[data-theme="light"] .home-stat-card {
-	background: var(--surface-1dp);
-}
 [data-theme="light"] .home-dashboard {
 	background: transparent;
 }

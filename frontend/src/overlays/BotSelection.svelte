@@ -4,7 +4,7 @@
 // 旧 index.html #bot-selection-overlay + app.js の fetchBotList / renderBotList /
 // selectBot / createBotForm / btn-open-* 配線を移植。
 //
-// - 一覧取得は botApi.list()（scope:'user'）。統計カードは connected/running で集計。
+// - 一覧取得は botApi.list()（scope:'user'）。Bot は 1 行ずつのリストで並べる。
 // - Bot 選択は activeBot ストア（selectBot）へ委譲 → /bot/dashboard へ遷移。
 // - 作成は共通 Modal。プリセット表示名は botApi.presets() で上書き。
 // - 起動・停止（オーナー本人の Bot のみ。旧 統合管理 › Bot ヘルスから移した）/ Discord 同期 /
@@ -62,14 +62,6 @@ onMount(() => {
 	void loadBots();
 	void loadPresets();
 });
-
-// ── 統計（旧 renderBotList の home-stats） ──
-const total = $derived(bots.length);
-const online = $derived(bots.filter((b) => b.connected).length);
-const connecting = $derived(
-	bots.filter((b) => b.running && !b.connected).length,
-);
-const stopped = $derived(bots.filter((b) => !b.running).length);
 
 // ── プリセット表示名（作成 select 用ラベル。旧 refreshPresetOptions） ──
 function presetLabel(preset: string, fallback: string): string {
@@ -192,30 +184,12 @@ let sidebarOpen = $state(false);
 
 		<div class="home-dashboard">
 
-		<!-- グリーティング + サマリー -->
+		<!-- グリーティング -->
 		<div class="home-hero">
 			<div class="home-greeting">
 				<h1 class="home-greeting-title">
 					おかえりなさい、{$currentUser?.username ?? "—"}
 				</h1>
-			</div>
-			<div class="home-stats">
-				<div class="home-stat-card">
-					<div class="home-stat-label">TOTAL BOTS</div>
-					<div class="home-stat-value">{total}</div>
-				</div>
-				<div class="home-stat-card stat-online">
-					<div class="home-stat-label">ONLINE</div>
-					<div class="home-stat-value">{online}</div>
-				</div>
-				<div class="home-stat-card" class:stat-warning={connecting > 0}>
-					<div class="home-stat-label">CONNECTING</div>
-					<div class="home-stat-value">{connecting}</div>
-				</div>
-				<div class="home-stat-card">
-					<div class="home-stat-label">STOPPED</div>
-					<div class="home-stat-value">{stopped}</div>
-				</div>
 			</div>
 		</div>
 
@@ -231,7 +205,7 @@ let sidebarOpen = $state(false);
 				</button>
 			</div>
 
-			<div class="bot-cards-grid">
+			<div class="bot-list">
 				{#each bots as bot (bot.id)}
 					{@const st = statusOf(bot)}
 					<div
@@ -309,6 +283,8 @@ let sidebarOpen = $state(false);
 							</div>
 						</div>
 					</div>
+				{:else}
+					<p class="bot-list-empty">{loading ? "読み込み中…" : "Bot はまだありません。"}</p>
 				{/each}
 			</div>
 		</div>

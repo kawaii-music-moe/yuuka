@@ -1,6 +1,9 @@
 <script lang="ts">
 // ? アイコンのヘルプ。ホバーで説明を出し、クリックで開いたままにできる。
+// 吹き出しは body 直下へ出して position: fixed で重ねる（カードの overflow / transform や
+// サイドバーの重なり順に負けて後ろへ回らないようにするため）。
 import type { Snippet } from "svelte";
+import { portal } from "$lib/actions/portal";
 
 interface Props {
 	id: string;
@@ -8,7 +11,7 @@ interface Props {
 	text?: string;
 	children?: Snippet;
 	label?: string;
-	/** 吹き出しの寄せ方（右端に置くときは "end" で画面外へはみ出さないようにする） */
+	/** 吹き出しの寄せ方（右端に置くときは "end"）。画面端では自動で内側へ収める */
 	align?: "center" | "end";
 }
 let {
@@ -19,23 +22,69 @@ let {
 	children,
 }: Props = $props();
 
-let open = $state(false);
+const GAP = 6;
+const MARGIN = 8;
+
+let pinned = $state(false);
+let hovered = $state(false);
+let button = $state<HTMLButtonElement>();
+let tip = $state<HTMLSpanElement>();
+let tipStyle = $state("");
+const visible = $derived(pinned || hovered);
+
+// 開くたびにトリガーの位置から置き直す。上に入らなければ下へ、左右は画面内へ収める。
+function place(): void {
+	if (!button || !tip) return;
+	const rect = button.getBoundingClientRect();
+	const w = tip.offsetWidth;
+	const h = tip.offsetHeight;
+	let left =
+		align === "end" ? rect.right - w : rect.left + rect.width / 2 - w / 2;
+	left = Math.max(MARGIN, Math.min(left, window.innerWidth - w - MARGIN));
+	let top = rect.top - h - GAP;
+	if (top < MARGIN) top = rect.bottom + GAP;
+	tipStyle = `top: ${top}px; left: ${left}px;`;
+}
+
+$effect(() => {
+	if (!visible) return;
+	place();
+	const update = () => place();
+	window.addEventListener("scroll", update, true);
+	window.addEventListener("resize", update);
+	return () => {
+		window.removeEventListener("scroll", update, true);
+		window.removeEventListener("resize", update);
+	};
+});
 </script>
 
-<span class="help">
+<span
+	class="help"
+	role="presentation"
+	onmouseenter={() => (hovered = true)}
+	onmouseleave={() => (hovered = false)}
+>
 	<button
 		type="button"
 		class="help-button"
 		aria-label={label}
 		aria-describedby={id}
-		aria-expanded={open}
-		onclick={() => (open = !open)}
-		onblur={() => (open = false)}
+		aria-expanded={pinned}
+		bind:this={button}
+		onclick={() => (pinned = !pinned)}
+		onblur={() => (pinned = false)}
 	>
 		<span class="material-symbols-outlined" aria-hidden="true">help</span>
 	</button>
-	<span {id} role="tooltip" class="help-tip" class:open class:end={align === "end"}
-		>{#if children}{@render children()}{:else}{text}{/if}</span
+	<span
+		{id}
+		role="tooltip"
+		class="help-tip"
+		class:open={visible}
+		style={tipStyle}
+		bind:this={tip}
+		use:portal>{#if children}{@render children()}{:else}{text}{/if}</span
 	>
 </span>
 
@@ -57,14 +106,14 @@ let open = $state(false);
 		font-size: 20px;
 		line-height: 1;
 	}
+	/* body 直下。位置は place() が style で与える。モーダル（z-index: 10000）より上に出す */
 	.help-tip {
-		position: absolute;
-		left: 50%;
-		bottom: calc(100% + 6px);
-		transform: translateX(-50%);
-		z-index: 20;
+		position: fixed;
+		top: 0;
+		left: 0;
+		z-index: 10002;
 		width: max-content;
-		max-width: min(320px, 80vw);
+		max-width: min(320px, calc(100vw - 16px));
 		padding: 6px 10px;
 		font-size: 0.8rem;
 		font-weight: 400;
@@ -79,12 +128,6 @@ let open = $state(false);
 		pointer-events: none;
 		transition: opacity 0.15s ease;
 	}
-	.help-tip.end {
-		left: auto;
-		right: 0;
-		transform: none;
-	}
-	.help:hover .help-tip,
 	.help-tip.open {
 		opacity: 1;
 		visibility: visible;
