@@ -6,9 +6,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.serialization.Serializable
 
-/** 切り替え先のエージェント（サーバーの Bot）。clients/pwa/src/api/agents.ts と同じ扱い。 */
+/** 切り替え先のエージェント（サーバーの Bot）。clients/pwa/src/api/agents.ts と同じ扱い。`discord_avatar_url` は Discord 連携のアイコン。 */
 @Serializable
-data class Agent(val id: String, val name: String)
+data class Agent(val id: String, val name: String, val discord_avatar_url: String? = null) {
+    /** アイコンの URL（無ければ null）。 */
+    val avatarUrl: String? get() = discord_avatar_url?.takeIf { it.isNotBlank() }
+}
 
 @Serializable
 data class BotsResponse(val bots: List<Agent> = emptyList())
@@ -38,6 +41,9 @@ class AgentStore(context: Context) {
 
     var agents by mutableStateOf<List<Agent>>(emptyList())
         private set
+
+    /** 選択中のエージェント（一覧を取る前・未選択は null）。 */
+    val selected: Agent? get() = agents.firstOrNull { it.id == selectedId }
 
     fun select(id: String) {
         selectedId = id

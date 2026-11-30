@@ -40,12 +40,16 @@ describe("toAgents", () => {
 		assert.deepEqual(
 			toAgents([
 				{ id: SYSTEM_AGENT_ID, name: "システムデフォルト" },
-				{ id: "bot_2", name: "shared" },
-				{ id: "bot_1", name: "mine" },
+				{
+					id: "bot_2",
+					name: "shared",
+					discord_avatar_url: "https://cdn/a.png",
+				},
+				{ id: "bot_1", name: "mine", discord_avatar_url: null },
 			]),
 			[
-				{ id: "bot_2", name: "shared" },
-				{ id: "bot_1", name: "mine" },
+				{ id: "bot_2", name: "shared", avatarUrl: "https://cdn/a.png" },
+				{ id: "bot_1", name: "mine", avatarUrl: null },
 			],
 		);
 	});

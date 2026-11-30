@@ -3,11 +3,8 @@ import { createRouter, createWebHistory } from "vue-router";
 export default createRouter({
 	history: createWebHistory(import.meta.env.BASE_URL),
 	routes: [
-		{
-			path: "/",
-			component: () => import("./pages/DashboardPage.vue"),
-			meta: { title: "ホーム" },
-		},
+		// ホーム画面は置かず、開いたらチャットを出す（ログイン後の戻り先 `/` もここに着く）。
+		{ path: "/", redirect: "/chat" },
 		{
 			path: "/todo",
 			component: () => import("./pages/TodoPage.vue"),

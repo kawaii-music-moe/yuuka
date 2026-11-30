@@ -1,4 +1,4 @@
-# Agent Desk for Android
+# Yuuka for Android
 
 Web クライアント（PWA・[`clients/pwa`](../pwa)）と同じ機能を持つ **ネイティブ Android アプリ**です
 （Kotlin + Jetpack Compose・WebView 不使用）。バックエンドは PWA と同じ `/api/client/*`

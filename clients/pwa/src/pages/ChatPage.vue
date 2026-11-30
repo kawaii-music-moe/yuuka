@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { ApiError, agentGateway, type ChatMessage } from "@/api";
+import { selectedAgent } from "@/api/agents";
+import AgentAvatar from "@/components/AgentAvatar.vue";
 import AppIcon from "@/components/AppIcon.vue";
 import ChatRichContent from "@/components/ChatRichContent.vue";
 import ChatComposer from "@/components/chat/ChatComposer.vue";
@@ -130,10 +132,11 @@ onBeforeUnmount(() => pending?.abort());
     <PageState :loading="loading" :error="error"/>
     <div v-if="!loading" ref="thread" class="thread">
       <article v-for="message in messages" :key="message.id" class="message" :class="message.role">
-        <div class="avatar"><AppIcon :name="message.role === 'agent' ? 'smart_toy' : 'person'" /></div>
+        <AgentAvatar v-if="message.role === 'agent'" :src="selectedAgent?.avatarUrl" :size="30" />
+        <div v-else class="avatar"><AppIcon name="person" /></div>
         <div class="message-body">
           <div class="message-meta">
-            <strong>{{ message.role === 'agent' ? 'Agent Desk' : 'あなた' }}</strong>
+            <strong>{{ message.role === 'agent' ? (selectedAgent?.name ?? 'エージェント') : 'あなた' }}</strong>
             <time>{{ time(message.createdAt) }}</time>
           </div>
           <MarkdownContent :source="message.content" />
@@ -153,8 +156,7 @@ onBeforeUnmount(() => pending?.abort());
 .thread { min-height: calc(100dvh - 194px); max-height: calc(100dvh - 194px); overflow-y: auto; padding: 18px 2px; }
 .message { display: flex; gap: 10px; margin-bottom: 18px; max-width: 92%; }
 .message.user { margin-left: auto; flex-direction: row-reverse; }
-.avatar { width: 30px; height: 30px; display: grid; place-items: center; color: var(--primary); background: var(--primary-soft); border: 1px solid var(--primary-border); border-radius: 2px; flex: none; }
-.user .avatar { color: var(--text-medium); background: var(--surface-2); border-color: var(--line); }
+.avatar { width: 30px; height: 30px; display: grid; place-items: center; flex: none; border-radius: 50%; color: var(--text-medium); background: var(--surface-2); border: 1px solid var(--line); }
 .message-body { min-width: 0; flex: 1; }
 .message-meta { display: flex; gap: 8px; align-items: center; margin-bottom: 5px; }
 .message-meta strong { font-size: 12px; }

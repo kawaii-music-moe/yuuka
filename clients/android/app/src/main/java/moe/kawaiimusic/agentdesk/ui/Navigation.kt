@@ -6,14 +6,12 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.ui.graphics.vector.ImageVector
 
-/** PWA のルート（clients/pwa/src/router.ts）と 1 対 1。`path` は PWA の URL パス（参照カードの href 解決に使う）。 */
+/** PWA のルート（clients/pwa/src/router.ts）と 1 対 1（ホームは置かず、`/` はチャット）。`path` は PWA の URL パス（参照カードの href 解決に使う）。 */
 enum class Screen(val route: String, val path: String, val title: String) {
-    Home("home", "/", "ホーム"),
     Todo("todo", "/todo", "タスク"),
     Calendar("calendar", "/calendar", "カレンダー"),
     Finance("finance", "/finance", "家計"),
@@ -34,17 +32,17 @@ enum class Screen(val route: String, val path: String, val title: String) {
         /** 参照カードの `href`（`/todo?x=1#y` 等）から画面を解決する。 */
         fun fromHref(href: String): Screen? {
             val path = href.substringBefore('#').substringBefore('?').trimEnd('/').ifEmpty { "/" }
+            if (path == "/") return Chat // PWA は `/` をチャットへ転送する
             return entries.firstOrNull { it.path == path }
         }
     }
 }
 
-/** サイドバー（PWA の `AppSidebar` と同じ 8 項目・同じ順）。 */
+/** サイドバー（PWA の `AppSidebar` と同じ項目・同じ順）。 */
 data class MenuItem(val screen: Screen, val icon: ImageVector, val label: String)
 
 @Suppress("DEPRECATION")
 val MenuItems = listOf(
-    MenuItem(Screen.Home, Icons.Outlined.Home, "ホーム"),
     MenuItem(Screen.Chat, Icons.Outlined.Chat, "チャット"),
     MenuItem(Screen.Voice, Icons.Outlined.Mic, "音声"),
     MenuItem(Screen.Todo, Icons.Outlined.CheckCircle, "タスク"),

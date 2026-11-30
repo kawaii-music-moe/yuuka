@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- テーマアイコン用（単色）。吹き出しの中の星はくり抜いて見せる。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.5"
+        android:scaleY="0.5"
+        android:translateX="6"
+        android:translateY="5">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M70,52h52c15.5,0 28,12.5 28,28v20c0,15.5 -12.5,28 -28,28H88l-22,18c-2.6,2.1 -6.4,0.1 -6,-3.2l1.8,-15.6C50.4,123.2 42,112.6 42,100V80c0,-15.5 12.5,-28 28,-28zM96,66c2.6,12.4 7.6,17.4 20,20 -12.4,2.6 -17.4,7.6 -20,20 -2.6,-12.4 -7.6,-17.4 -20,-20 12.4,-2.6 17.4,-7.6 20,-20z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M146,34c1.3,6.2 3.8,8.7 10,10 -6.2,1.3 -8.7,3.8 -10,10 -1.3,-6.2 -3.8,-8.7 -10,-10 6.2,-1.3 8.7,-3.8 10,-10z" />
+    </group>
+</vector>

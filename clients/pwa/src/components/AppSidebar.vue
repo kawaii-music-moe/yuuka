@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, watch } from "vue";
 import { useRoute } from "vue-router";
-import { agents, selectAgent, selectedAgentId } from "../api/agents";
 import { logout, type SessionUser } from "../api/auth";
 import { buildLoginUrl } from "../api/loginRedirect";
+import AgentSelect from "./AgentSelect.vue";
 import AppIcon from "./AppIcon.vue";
 
 // 管理画面（HomeSidebar）と同じ導線: PC は常設、スマホは ☰ で開くドロワー。
@@ -11,7 +11,6 @@ const open = defineModel<boolean>("open", { default: false });
 const props = defineProps<{ user: SessionUser | null }>();
 
 const items = [
-	{ to: "/", icon: "home", label: "ホーム" },
 	{ to: "/chat", icon: "chat", label: "チャット" },
 	{ to: "/voice", icon: "mic", label: "音声" },
 	{ to: "/todo", icon: "check_circle", label: "タスク" },
@@ -29,12 +28,6 @@ watch(
 		open.value = false;
 	},
 );
-
-// 一覧は AppShell が取得する。切り替え先が 1 つ以下なら選択欄は出さない。
-function handleAgentChange(event: Event) {
-	selectAgent((event.target as HTMLSelectElement).value);
-	open.value = false;
-}
 
 async function handleLogout() {
 	try {
@@ -56,17 +49,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
 
 <template>
   <aside class="sidebar" :class="{ open }">
-    <RouterLink class="sidebar-brand" to="/">
-      <AppIcon name="smart_toy" />
-      <span>Agent Desk</span>
+    <RouterLink class="sidebar-brand" to="/chat">
+      <img src="/icons/app-icon.svg" alt="" width="28" height="28" />
+      <span>Yuuka</span>
     </RouterLink>
 
-    <label v-if="agents.length > 1" class="agent-select">
-      <span>エージェント</span>
-      <select :value="selectedAgentId" @change="handleAgentChange">
-        <option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option>
-      </select>
-    </label>
+    <AgentSelect @change="open = false" />
 
     <nav class="sidebar-menu">
       <RouterLink v-for="item in items" :key="item.to" :to="item.to" class="menu-item" exact-active-class="active">
@@ -77,7 +65,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
 
     <div class="user-panel">
       <div class="user-info" :title="props.user?.username">
-        <AppIcon name="person" />
+        <AppIcon name="account_circle" class="account-icon" />
         <span>{{ props.user?.username ?? '' }}</span>
       </div>
       <div class="user-actions">
@@ -95,10 +83,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
 
 <style scoped>
 .sidebar { width: 240px; flex-shrink: 0; position: sticky; top: 0; height: 100dvh; overflow-y: auto; display: flex; flex-direction: column; padding: 20px 14px; background: var(--surface-1); border-right: 1px solid var(--border-divider); }
-.sidebar-brand { display: flex; align-items: center; gap: 8px; margin: 0 6px 20px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--text-high); }
-.sidebar-brand .material-symbols-outlined { font-size: 22px; color: var(--primary); }
-.agent-select { display: grid; gap: 6px; margin: 0 6px 16px; font-size: 12px; color: var(--text-medium); }
-.agent-select select { width: 100%; padding: 8px; border: 1px solid var(--field); border-radius: 4px; background: var(--surface-2); color: var(--text-high); }
+.sidebar-brand { display: flex; align-items: center; gap: 10px; margin: 0 6px 20px; font-size: 18px; font-weight: 800; letter-spacing: .04em; color: var(--text-high); }
+.sidebar-brand img { border-radius: 8px; }
+.account-icon { font-size: 22px; }
 .sidebar-menu { display: flex; flex-direction: column; gap: 4px; flex-grow: 1; }
 .menu-item { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: 4px; font-size: 14px; font-weight: 500; color: var(--text-medium); }
 .menu-item:hover { color: var(--text-high); background: rgba(255,255,255,.04); }

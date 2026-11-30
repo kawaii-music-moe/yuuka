@@ -1,11 +1,12 @@
 package moe.kawaiimusic.agentdesk.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,9 +18,9 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +45,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,15 +65,16 @@ import androidx.navigation.navArgument
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import moe.kawaiimusic.agentdesk.AppContainer
+import moe.kawaiimusic.agentdesk.R
 import moe.kawaiimusic.agentdesk.data.AgentStore
 import moe.kawaiimusic.agentdesk.data.SessionUser
+import moe.kawaiimusic.agentdesk.ui.components.AgentAvatar
+import moe.kawaiimusic.agentdesk.ui.components.AgentPicker
 import moe.kawaiimusic.agentdesk.ui.components.PageState
-import moe.kawaiimusic.agentdesk.ui.components.SelectField
 import moe.kawaiimusic.agentdesk.ui.components.openInBrowser
 import moe.kawaiimusic.agentdesk.ui.screens.CalendarScreen
 import moe.kawaiimusic.agentdesk.ui.screens.ChatScreen
 import moe.kawaiimusic.agentdesk.ui.screens.ChatViewModel
-import moe.kawaiimusic.agentdesk.ui.screens.DashboardScreen
 import moe.kawaiimusic.agentdesk.ui.screens.FinanceScreen
 import moe.kawaiimusic.agentdesk.ui.screens.NotesScreen
 import moe.kawaiimusic.agentdesk.ui.screens.SettingsScreen
@@ -86,7 +90,7 @@ private fun NavHostController.go(screen: Screen, fromChat: Boolean = false) {
         return
     }
     navigate(screen.destination()) {
-        // メニューからの移動は、各画面をスタックに積まず切り替える（戻るでホームへ・状態は保存）。
+        // メニューからの移動は、各画面をスタックに積まず切り替える（戻るでチャットへ・状態は保存）。
         popUpTo(graph.findStartDestination().id) { saveState = true }
         launchSingleTop = true
         restoreState = true
@@ -103,7 +107,7 @@ private fun NavHostController.backToChat() {
 fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
-    val current = Screen.fromRoute(entry?.destination?.route) ?: Screen.Home
+    val current = Screen.fromRoute(entry?.destination?.route) ?: Screen.Chat
     val fromChat = entry?.arguments?.getString("from") == "chat"
     val context = LocalContext.current
     val gateway = container.gateway
@@ -176,7 +180,18 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
                             Icon(Icons.Outlined.Menu, contentDescription = "メニューを開く")
                         }
                     },
-                    title = { Text(current.title, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+                    title = {
+                        // チャットでは「誰と話しているか」が分かるよう、見出しをエージェントのアイコンと名前にする（PWA と同じ）。
+                        val chatAgent = agents.selected.takeIf { current == Screen.Chat }
+                        if (chatAgent != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                AgentAvatar(chatAgent.avatarUrl, size = 30.dp)
+                                Text(chatAgent.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else {
+                            Text(current.title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        }
+                    },
                     actions = {
                         if (fromChat) {
                             TextButton(onClick = { nav.backToChat() }) {
@@ -216,7 +231,7 @@ private fun AgentNavHost(
     val context = LocalContext.current
     val gateway = container.gateway
     val navigate: (Screen) -> Unit = { nav.go(it) }
-    NavHost(nav, startDestination = Screen.Home.pattern, modifier = modifier) {
+    NavHost(nav, startDestination = Screen.Chat.pattern, modifier = modifier) {
         Screen.entries.forEach { screen ->
             composable(
                 screen.pattern,
@@ -225,7 +240,6 @@ private fun AgentNavHost(
                 // エージェントを切り替えたら画面を作り直し、新しいエージェントのデータを読み直す（PWA と同じ）。
                 key(agents.selectedId) {
                     when (screen) {
-                        Screen.Home -> DashboardScreen(gateway, navigate)
                         Screen.Todo -> TodoScreen(gateway)
                         Screen.Calendar -> CalendarScreen(gateway)
                         Screen.Finance -> FinanceScreen(gateway)
@@ -233,6 +247,7 @@ private fun AgentNavHost(
                         Screen.Settings -> SettingsScreen(gateway, agents)
                         Screen.Chat -> ChatScreen(
                             viewModel = viewModel(key = "chat-${agents.selectedId}") { ChatViewModel(gateway, context.contentResolver) },
+                            agent = agents.selected,
                             navigate = { target, fromChatRef -> nav.go(target, fromChatRef) },
                             resolveUrl = resolveUrl,
                             token = container.tokenStore::get,
@@ -259,45 +274,45 @@ private fun Sidebar(
     onAdmin: () -> Unit,
     onLogout: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
-        Row(
-            Modifier.fillMaxWidth().clickable { onNavigate(Screen.Home) }.padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(Icons.Outlined.SmartToy, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Text("Agent Desk", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, fontSize = 17.sp)
+    // メニューはスクロールし、アカウント欄は常に一番下に置く（PWA の `user-panel` と同じ）。
+    Column(Modifier.fillMaxSize().padding(vertical = 12.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Row(
+                Modifier.fillMaxWidth().clickable { onNavigate(Screen.Chat) }.padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Image(painterResource(R.drawable.ic_yuuka), contentDescription = null, modifier = Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)))
+                Text("Yuuka", fontWeight = FontWeight.Bold, color = AgentColors.TextHigh, fontSize = 18.sp)
+            }
+            agents.selected?.let { selected ->
+                AgentPicker(
+                    agents.agents,
+                    selected,
+                    { onAgentChange(it.id) },
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+            MenuItems.forEach { item ->
+                NavigationDrawerItem(
+                    label = { Text(item.label) },
+                    icon = { Icon(item.icon, contentDescription = null) },
+                    selected = current == item.screen,
+                    onClick = { onNavigate(item.screen) },
+                    colors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = AgentColors.PrimarySoft,
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        unselectedIconColor = AgentColors.TextMedium,
+                        unselectedTextColor = AgentColors.TextHigh,
+                    ),
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+            }
         }
-        // 切り替え先が 1 つ以下なら選択欄は出さない。
-        if (agents.agents.size > 1) {
-            SelectField(
-                "エージェント",
-                agents.agents.firstOrNull { it.id == agents.selectedId } ?: agents.agents.first(),
-                agents.agents,
-                { onAgentChange(it.id) },
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                display = { it.name },
-            )
-        }
-        MenuItems.forEach { item ->
-            NavigationDrawerItem(
-                label = { Text(item.label) },
-                icon = { Icon(item.icon, contentDescription = null) },
-                selected = current == item.screen,
-                onClick = { onNavigate(item.screen) },
-                colors = NavigationDrawerItemDefaults.colors(
-                    selectedContainerColor = AgentColors.PrimarySoft,
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    unselectedIconColor = AgentColors.TextMedium,
-                    unselectedTextColor = AgentColors.TextHigh,
-                ),
-                modifier = Modifier.padding(horizontal = 12.dp),
-            )
-        }
-        Spacer(Modifier.padding(top = 16.dp))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Person, contentDescription = null, tint = AgentColors.TextMedium)
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = AgentColors.Line)
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.AccountCircle, contentDescription = null, tint = AgentColors.TextMedium, modifier = Modifier.size(26.dp))
             Text(user.username, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 8.dp))
             if (user.isAdmin) {
                 IconButton(onClick = onAdmin) {

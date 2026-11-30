@@ -1,6 +1,8 @@
 package moe.kawaiimusic.agentdesk.ui
 
+import android.content.ClipData
 import android.os.Build
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,8 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -30,6 +34,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import moe.kawaiimusic.agentdesk.R
 import moe.kawaiimusic.agentdesk.data.DeviceAuth
 import moe.kawaiimusic.agentdesk.data.DeviceCode
 import moe.kawaiimusic.agentdesk.data.DeviceCodeExpiredException
@@ -60,6 +69,8 @@ fun LoginScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboard.current
+    var copied by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf<DeviceCode?>(null) }
     var error by remember { mutableStateOf("") }
     var starting by remember { mutableStateOf(false) }
@@ -79,9 +90,11 @@ fun LoginScreen(
         job = scope.launch {
             try {
                 val issued = deviceAuth.requestCode(deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                // ブラウザはすぐには開かない。先にコードを見せてコピーできるようにし、「ブラウザで承認する」で開く。
+                // 承認待ちのポーリングはここから始めておく。
+                copied = false
                 code = issued
                 starting = false
-                openInBrowser(context, issued.verification_uri_complete)
                 onToken(deviceAuth.awaitToken(issued))
             } catch (e: CancellationException) {
                 throw e
@@ -103,9 +116,9 @@ fun LoginScreen(
         verticalArrangement = Arrangement.Center,
     ) {
         Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Outlined.SmartToy, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-                Text("Agent Desk", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Image(painterResource(R.drawable.ic_yuuka), contentDescription = null, modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)))
+                Text("Yuuka", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = AgentColors.TextHigh)
             }
             val issued = code
             if (issued == null) {
@@ -121,14 +134,26 @@ fun LoginScreen(
                 Text("ブラウザで共有ログイン画面を開き、この端末を承認します。", fontSize = 14.sp, textAlign = TextAlign.Center)
                 Button(onClick = ::start, enabled = !starting && server.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("ログイン") }
             } else {
-                Text("ブラウザでログインし、次のコードが表示されていることを確認して承認してください。", fontSize = 14.sp, textAlign = TextAlign.Center)
+                Text("次のコードをコピーしてから、ブラウザで承認画面を開いてください。承認画面にこのコードが表示されていることを確認して承認します。", fontSize = 14.sp, textAlign = TextAlign.Center)
                 Text(issued.user_code, fontSize = 28.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("ログインコード", issued.user_code)))
+                            copied = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(if (copied) "コピーしました" else "コードをコピー", modifier = Modifier.padding(start = 8.dp))
+                }
+                Button(onClick = { openInBrowser(context, issued.verification_uri_complete) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("ブラウザで承認する")
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Text("承認を待っています…", fontSize = 13.sp, color = AgentColors.TextMedium)
-                }
-                OutlinedButton(onClick = { openInBrowser(context, issued.verification_uri_complete) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("ブラウザをもう一度開く")
                 }
                 TextButton(onClick = {
                     job?.cancel()
