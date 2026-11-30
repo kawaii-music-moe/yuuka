@@ -55,6 +55,8 @@ import moe.kawaiimusic.agentdesk.data.ChatFile
 import moe.kawaiimusic.agentdesk.data.ChatReference
 import moe.kawaiimusic.agentdesk.data.ReferenceType
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
+import moe.kawaiimusic.agentdesk.util.MediaKind
+import moe.kawaiimusic.agentdesk.util.mediaKind
 
 private val ReferenceType.icon
     get() = when (this) {
@@ -146,6 +148,9 @@ fun ChatRichContent(
                                 .background(Color.White)
                                 .clickable { preview = file },
                         )
+                    } else if (mediaKind(file.mimeType) == MediaKind.Audio || mediaKind(file.mimeType) == MediaKind.Video) {
+                        // 音声・動画はその場で再生する（PWA の <audio>/<video controls>）。
+                        MediaAttachment(file, resolveUrl(file.url), token)
                     } else {
                         Row(
                             Modifier

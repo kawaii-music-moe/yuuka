@@ -47,7 +47,7 @@ fun NotesScreen(gateway: AgentGateway) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            error = "Shared note could not be loaded."
+            error = "共有ノートを取得できません。"
         } finally {
             loading = false
         }
@@ -64,28 +64,27 @@ fun NotesScreen(gateway: AgentGateway) {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                saveError = "Could not save the note. Please try again."
+                saveError = "共有ノートを保存できませんでした。もう一度お試しください。"
             }
         }
     }
 
     ScreenColumn {
-        PageTitle("Shared note", "Persistent memory shared with the agent.") {
-            Button(onClick = ::save, enabled = note != null) { Text("Save") }
+        PageTitle("共有ノート", "エージェントと共有する長期メモです") {
+            Button(onClick = ::save, enabled = note != null) { Text("保存") }
         }
         PageState(loading, error)
         val current = note ?: return@ScreenColumn
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            AccentBox { Text("Changes are saved to the agent's shared memory.", fontSize = 13.sp, color = AgentColors.TextMedium) }
-            OutlinedTextField(current.title, { note = current.copy(title = it) }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(current.title, { note = current.copy(title = it) }, label = { Text("タイトル") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
                 current.body,
                 { note = current.copy(body = it) },
-                label = { Text("Markdown") },
+                label = { Text("本文（Markdown）") },
                 textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = AgentColors.TextHigh),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 430.dp),
             )
-            if (saved.visible) Text("Saved.", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+            if (saved.visible) Text("保存しました。", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
             ErrorText(saveError)
         }
     }

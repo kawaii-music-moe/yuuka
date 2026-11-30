@@ -4,6 +4,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
@@ -114,5 +118,56 @@ fun <T> SelectField(
                 })
             }
         }
+    }
+}
+
+/** `HH:MM` を選ぶ入力欄（PWA の `datetime-local` の時刻部分）。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TimeField(label: String, value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    var open by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    LaunchedEffect(interaction) {
+        interaction.interactions.collect { if (it is PressInteraction.Release) open = true }
+    }
+    OutlinedTextField(
+        value = value,
+        onValueChange = {},
+        readOnly = true,
+        singleLine = true,
+        label = { Text(label) },
+        trailingIcon = { Icon(Icons.Outlined.Schedule, contentDescription = null) },
+        interactionSource = interaction,
+        modifier = modifier,
+    )
+    if (open) {
+        val hour = value.substringBefore(':').toIntOrNull() ?: 9
+        val minute = value.substringAfter(':', "").toIntOrNull() ?: 0
+        val state = rememberTimePickerState(initialHour = hour, initialMinute = minute, is24Hour = true)
+        AlertDialog(
+            onDismissRequest = { open = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    onValueChange("%02d:%02d".format(state.hour, state.minute))
+                    open = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { open = false }) { Text("キャンセル") } },
+            text = { TimePicker(state = state) },
+        )
+    }
+}
+
+/**
+ * ローカル暦の `YYYY-MM-DDTHH:MM`（PWA の `<input type="datetime-local">`）を日付と時刻に分けて選ぶ。
+ * 日付が空のまま時刻だけ選んだときは今日の日付を使う。
+ */
+@Composable
+fun DateTimeField(label: String, value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    val date = value.substringBefore('T', "")
+    val time = value.substringAfter('T', "")
+    androidx.compose.foundation.layout.Row(modifier, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+        DateField(label, date, { onValueChange("${it}T${time.ifEmpty { "09:00" }}") }, Modifier.weight(1.2f))
+        TimeField("時刻", time, { onValueChange("${date.ifEmpty { LocalDate.now().toString() }}T$it") }, Modifier.weight(1f))
     }
 }

@@ -2,6 +2,8 @@ pluginManagement {
     repositories {
         google()
         mavenCentral()
+        // Maven Central が CI のランナーを断ることがあるため、Google の公開ミラーを予備にする。
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         gradlePluginPortal()
     }
 }
@@ -11,6 +13,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Maven Central が CI のランナーを断ることがあるため、Google の公開ミラーを予備にする。
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
     }
 }
 

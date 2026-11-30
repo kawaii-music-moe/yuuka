@@ -47,8 +47,71 @@ data class CalendarEvent(
     val startsAt: String,
     val endsAt: String,
     val calendar: String,
+    /** 人間可読のカレンダー名（`calendar` には生の Google カレンダー ID が入り得る）。 */
+    val calendarName: String? = null,
     val color: String,
 )
+
+/** 予定の追加。日時はローカル暦の `YYYY-MM-DDTHH:MM`。 */
+@Serializable
+data class NewCalendarEvent(
+    val title: String,
+    val startsAt: String,
+    val endsAt: String? = null,
+    val description: String? = null,
+)
+
+/** サーバーへ送るレシート画像（base64 本体と MIME）。 */
+@Serializable
+data class ReceiptImage(val imageBase64: String, val mimeType: String)
+
+/** レシートから読み取った取引の下書き。読み取れなかった欄は null。 */
+@Serializable
+data class ReceiptDraft(
+    val date: String? = null,
+    val kind: TransactionKind = TransactionKind.Expense,
+    val category: String = "",
+    val description: String = "",
+    val amount: Double? = null,
+)
+
+/** チャット送信の添付（base64）。 */
+@Serializable
+data class ChatAttachment(val name: String, val mimeType: String, val dataBase64: String)
+
+/**
+ * 音声チャットの声（`GET /api/client/voices`・Irodori-TTS の話者条件）。ユーザー本人のもので、エージェントには
+ * 依らない。話者条件の本体（f32 の tokens × 768）は `GET /api/client/voices/:id/state` で取得する。
+ */
+@Serializable
+data class Voice(
+    val id: String,
+    val name: String,
+    val caption: String = "",
+    /** `sample` は声のサンプルから、`design` はキャプションと声の番号から作った声。 */
+    val source: String = "design",
+    val seconds: Double = 0.0,
+    val speakerModel: String = "",
+    val tokens: Int = 0,
+    val mask: List<Boolean> = emptyList(),
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+/** `POST /api/client/voices`。`stateBase64` は話者条件（f32 リトルエンディアン）の base64。 */
+@Serializable
+data class NewVoice(
+    val name: String,
+    val caption: String,
+    val source: String,
+    val seconds: Double,
+    val speakerModel: String,
+    val mask: List<Boolean>,
+    val stateBase64: String,
+)
+
+@Serializable
+data class VoicePatch(val name: String? = null, val caption: String? = null)
 
 @Serializable
 enum class TransactionKind {
@@ -134,7 +197,7 @@ data class ChatMessage(
 )
 
 @Serializable
-data class ChatSendInput(val content: String)
+data class ChatSendInput(val content: String, val attachments: List<ChatAttachment> = emptyList())
 
 /** `POST /api/client/chat/messages` の `202 Accepted` 応答。 */
 @Serializable

@@ -1,36 +1,55 @@
 package moe.kawaiimusic.agentdesk.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AdminPanelSettings
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -40,8 +59,13 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import moe.kawaiimusic.agentdesk.AppContainer
+import moe.kawaiimusic.agentdesk.data.AgentStore
 import moe.kawaiimusic.agentdesk.data.SessionUser
+import moe.kawaiimusic.agentdesk.ui.components.PageState
+import moe.kawaiimusic.agentdesk.ui.components.SelectField
 import moe.kawaiimusic.agentdesk.ui.components.openInBrowser
 import moe.kawaiimusic.agentdesk.ui.screens.CalendarScreen
 import moe.kawaiimusic.agentdesk.ui.screens.ChatScreen
@@ -51,16 +75,18 @@ import moe.kawaiimusic.agentdesk.ui.screens.FinanceScreen
 import moe.kawaiimusic.agentdesk.ui.screens.NotesScreen
 import moe.kawaiimusic.agentdesk.ui.screens.SettingsScreen
 import moe.kawaiimusic.agentdesk.ui.screens.TodoScreen
+import moe.kawaiimusic.agentdesk.ui.screens.VoiceScreen
+import moe.kawaiimusic.agentdesk.ui.screens.VoiceViewModel
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 
 private fun NavHostController.go(screen: Screen, fromChat: Boolean = false) {
     if (fromChat) {
-        // チャットの参照カードから開くときはチャットの上に積む（「チャットへ戻る」で応答待ちごと戻れる）。
+        // チャットの参照カードから開くときはチャットの上に積む（「チャットに戻る」で応答待ちごと戻れる）。
         navigate(screen.destination(fromChat = true)) { launchSingleTop = true }
         return
     }
     navigate(screen.destination()) {
-        // 下部ナビと同じく、各画面はスタックに積まず切り替える（戻るでホームへ・状態は保存）。
+        // メニューからの移動は、各画面をスタックに積まず切り替える（戻るでホームへ・状態は保存）。
         popUpTo(graph.findStartDestination().id) { saveState = true }
         launchSingleTop = true
         restoreState = true
@@ -71,7 +97,7 @@ private fun NavHostController.backToChat() {
     if (Screen.fromRoute(previousBackStackEntry?.destination?.route) == Screen.Chat) popBackStack() else go(Screen.Chat)
 }
 
-/** PWA の `AppShell`（ヘッダー + 本体 + 下部ナビ）。 */
+/** PWA の `AppShell`（サイドバー + ヘッダー + 本体）。スマホと同じく、サイドバーは ☰ で開くドロワー。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
@@ -81,91 +107,220 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
     val fromChat = entry?.arguments?.getString("from") == "chat"
     val context = LocalContext.current
     val gateway = container.gateway
-    val resolveUrl: (String) -> String = { container.api.resolve(it).toString() }
+    // 送信中の自分の添付は端末のファイル（content://）のまま表示する。
+    val resolveUrl: (String) -> String = { url ->
+        if (url.startsWith("content:") || url.startsWith("file:")) url else container.api.resolve(url).toString()
+    }
     val agents = container.agentStore
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = AgentColors.Surface1),
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Icon(
-                            Icons.Outlined.SmartToy,
-                            contentDescription = "Agent Desk",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(23.dp).clickable { nav.go(Screen.Home) },
+    // 画面はすべて選択中のエージェント（自分の Bot・共有された Bot）のデータを扱う。一覧を取るまでは、前回選んで
+    // いたエージェントがあればそのまま表示し、無ければ待つ。管理画面で Bot を作った・共有されたあとに戻ってきた
+    // ときも候補に出るよう、アプリに戻るたびに取り直す。
+    var agentsLoaded by remember { mutableStateOf(agents.agents.isNotEmpty()) }
+    var agentsError by remember { mutableStateOf("") }
+    fun loadAgents() {
+        scope.launch {
+            try {
+                agents.refresh(container.api)
+                agentsError = ""
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                agentsError = "エージェントの一覧を取得できませんでした。"
+            } finally {
+                agentsLoaded = true
+            }
+        }
+    }
+    LifecycleResumeEffect(Unit) {
+        loadAgents()
+        onPauseOrDispose { }
+    }
+
+    fun closeDrawer() {
+        scope.launch { drawerState.close() }
+    }
+    BackHandler(enabled = drawerState.isOpen) { closeDrawer() }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(drawerContainerColor = AgentColors.Surface1) {
+                Sidebar(
+                    current = current,
+                    user = user,
+                    agents = agents,
+                    onNavigate = {
+                        nav.go(it)
+                        closeDrawer()
+                    },
+                    onAgentChange = {
+                        agents.select(it)
+                        closeDrawer()
+                    },
+                    onAdmin = { openInBrowser(context, resolveUrl("/admin/")) },
+                    onLogout = onLogout,
+                )
+            }
+        },
+    ) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = AgentColors.Surface1),
+                    navigationIcon = {
+                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            Icon(Icons.Outlined.Menu, contentDescription = "メニューを開く")
+                        }
+                    },
+                    title = { Text(current.title, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+                    actions = {
+                        if (fromChat) {
+                            TextButton(onClick = { nav.backToChat() }) {
+                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text("チャットに戻る", modifier = Modifier.padding(start = 4.dp))
+                            }
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            if (agents.selectedId.isEmpty()) {
+                NoAgent(
+                    loaded = agentsLoaded,
+                    error = agentsError,
+                    empty = agents.agents.isEmpty(),
+                    onRetry = ::loadAgents,
+                    onAdmin = { openInBrowser(context, resolveUrl("/admin/")) },
+                    modifier = Modifier.padding(padding),
+                )
+            } else {
+                AgentNavHost(nav, container, agents, resolveUrl, Modifier.padding(padding))
+            }
+        }
+    }
+}
+
+/** 画面の切り替え（PWA の router）。 */
+@Composable
+private fun AgentNavHost(
+    nav: NavHostController,
+    container: AppContainer,
+    agents: AgentStore,
+    resolveUrl: (String) -> String,
+    modifier: Modifier,
+) {
+    val context = LocalContext.current
+    val gateway = container.gateway
+    val navigate: (Screen) -> Unit = { nav.go(it) }
+    NavHost(nav, startDestination = Screen.Home.pattern, modifier = modifier) {
+        Screen.entries.forEach { screen ->
+            composable(
+                screen.pattern,
+                arguments = listOf(navArgument("from") { type = NavType.StringType; nullable = true; defaultValue = null }),
+            ) {
+                // エージェントを切り替えたら画面を作り直し、新しいエージェントのデータを読み直す（PWA と同じ）。
+                key(agents.selectedId) {
+                    when (screen) {
+                        Screen.Home -> DashboardScreen(gateway, navigate)
+                        Screen.Todo -> TodoScreen(gateway)
+                        Screen.Calendar -> CalendarScreen(gateway)
+                        Screen.Finance -> FinanceScreen(gateway)
+                        Screen.Notes -> NotesScreen(gateway)
+                        Screen.Settings -> SettingsScreen(gateway, agents)
+                        Screen.Chat -> ChatScreen(
+                            viewModel = viewModel(key = "chat-${agents.selectedId}") { ChatViewModel(gateway, context.contentResolver) },
+                            navigate = { target, fromChatRef -> nav.go(target, fromChatRef) },
+                            resolveUrl = resolveUrl,
+                            token = container.tokenStore::get,
                         )
-                        Text(current.title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        Screen.Voice -> VoiceScreen(
+                            viewModel = viewModel(key = "voice-${agents.selectedId}") { VoiceViewModel(context, gateway, container.api) },
+                            navigate = navigate,
+                        )
                     }
-                },
-                actions = {
-                    if (fromChat) {
-                        IconButton(onClick = { nav.backToChat() }) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to chat", tint = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                    if (user.isAdmin) {
-                        IconButton(onClick = { openInBrowser(context, resolveUrl("/admin/")) }) {
-                            Icon(Icons.Outlined.AdminPanelSettings, contentDescription = "Open administration", tint = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                    IconButton(onClick = { nav.go(Screen.Settings) }) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "Open settings", tint = MaterialTheme.colorScheme.primary)
-                    }
-                    IconButton(onClick = onLogout) {
-                        Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = "Log out", tint = MaterialTheme.colorScheme.primary)
-                    }
-                },
+                }
+            }
+        }
+    }
+}
+
+/** サイドバーの中身（PWA の `AppSidebar`）。 */
+@Composable
+private fun Sidebar(
+    current: Screen,
+    user: SessionUser,
+    agents: AgentStore,
+    onNavigate: (Screen) -> Unit,
+    onAgentChange: (String) -> Unit,
+    onAdmin: () -> Unit,
+    onLogout: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clickable { onNavigate(Screen.Home) }.padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Outlined.SmartToy, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Text("Agent Desk", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, fontSize = 17.sp)
+        }
+        // 切り替え先が 1 つ以下なら選択欄は出さない。
+        if (agents.agents.size > 1) {
+            SelectField(
+                "エージェント",
+                agents.agents.firstOrNull { it.id == agents.selectedId } ?: agents.agents.first(),
+                agents.agents,
+                { onAgentChange(it.id) },
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                display = { it.name },
             )
-        },
-        bottomBar = {
-            NavigationBar(containerColor = AgentColors.Surface1) {
-                BottomItems.forEach { item ->
-                    NavigationBarItem(
-                        selected = current == item.screen,
-                        onClick = { nav.go(item.screen) },
-                        icon = { Icon(item.icon, contentDescription = null) },
-                        label = { Text(item.label, fontSize = 10.sp) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            indicatorColor = AgentColors.PrimarySoft,
-                            unselectedIconColor = AgentColors.TextMedium,
-                            unselectedTextColor = AgentColors.TextMedium,
-                        ),
-                    )
+        }
+        MenuItems.forEach { item ->
+            NavigationDrawerItem(
+                label = { Text(item.label) },
+                icon = { Icon(item.icon, contentDescription = null) },
+                selected = current == item.screen,
+                onClick = { onNavigate(item.screen) },
+                colors = NavigationDrawerItemDefaults.colors(
+                    selectedContainerColor = AgentColors.PrimarySoft,
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = AgentColors.TextMedium,
+                    unselectedTextColor = AgentColors.TextHigh,
+                ),
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
+        }
+        Spacer(Modifier.padding(top = 16.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Person, contentDescription = null, tint = AgentColors.TextMedium)
+            Text(user.username, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 8.dp))
+            if (user.isAdmin) {
+                IconButton(onClick = onAdmin) {
+                    Icon(Icons.Outlined.AdminPanelSettings, contentDescription = "管理画面を開く", tint = MaterialTheme.colorScheme.primary)
                 }
             }
-        },
-    ) { padding ->
-        val navigate: (Screen) -> Unit = { nav.go(it) }
-        NavHost(nav, startDestination = Screen.Home.pattern, modifier = Modifier.padding(padding)) {
-            Screen.entries.forEach { screen ->
-                composable(
-                    screen.pattern,
-                    arguments = listOf(navArgument("from") { type = NavType.StringType; nullable = true; defaultValue = null }),
-                ) {
-                    // エージェントを切り替えたら画面を作り直し、新しいエージェントのデータを読み直す（PWA と同じ）。
-                    key(agents.selectedId) {
-                        when (screen) {
-                            Screen.Home -> DashboardScreen(gateway, navigate)
-                            Screen.Todo -> TodoScreen(gateway)
-                            Screen.Calendar -> CalendarScreen(gateway, navigate)
-                            Screen.Finance -> FinanceScreen(gateway)
-                            Screen.Notes -> NotesScreen(gateway)
-                            Screen.Settings -> SettingsScreen(gateway, agents)
-                            Screen.Chat -> ChatScreen(
-                                viewModel = viewModel(key = "chat-${agents.selectedId}") { ChatViewModel(gateway) },
-                                navigate = { target, fromChatRef -> nav.go(target, fromChatRef) },
-                                resolveUrl = resolveUrl,
-                                token = container.tokenStore::get,
-                            )
-                        }
-                    }
-                }
+            IconButton(onClick = onLogout) {
+                Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = "ログアウト", tint = MaterialTheme.colorScheme.primary)
             }
+        }
+    }
+}
+
+/** 使えるエージェントが無い・一覧を取れないとき。 */
+@Composable
+private fun NoAgent(loaded: Boolean, error: String, empty: Boolean, onRetry: () -> Unit, onAdmin: () -> Unit, modifier: Modifier) {
+    Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PageState(loading = !loaded, error = error)
+        if (error.isNotEmpty()) {
+            OutlinedButton(onClick = onRetry) { Text("再試行") }
+        } else if (loaded && empty) {
+            Text("使えるエージェントがありません。管理画面で Bot を作成するか、共有してもらってください。", fontSize = 14.sp)
+            TextButton(onClick = onAdmin) { Text("管理画面を開く") }
         }
     }
 }

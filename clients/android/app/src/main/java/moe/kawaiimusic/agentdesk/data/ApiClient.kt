@@ -83,13 +83,15 @@ class ApiClient(
         method: String = "GET",
         body: String? = null,
         authenticated: Boolean = true,
+        slow: Boolean = false,
     ): T {
         val builder = Request.Builder()
             .url(resolve(path))
             .header("Accept", "application/json")
             .method(method, body?.toRequestBody(JSON_MEDIA) ?: if (method == "GET") null else "".toRequestBody(JSON_MEDIA))
         if (!authenticated) builder.tag(NoAuth::class.java, NoAuth)
-        val text = http.newCall(builder.build()).await().use { response ->
+        val client = if (slow) slowHttp else http
+        val text = client.newCall(builder.build()).await().use { response ->
             val raw = withContext(Dispatchers.IO) { response.body?.string().orEmpty() }
             if (!response.isSuccessful) {
                 throw ApiException("Request failed: ${response.code}", response.code, readServerMessage(raw), body = raw)
@@ -103,10 +105,45 @@ class ApiClient(
         }
     }
 
+    /**
+     * 時間のかかる処理（レシートの読み取り・サーバーでの声の生成・読み上げ）用。音声生成サーバーは
+     * しばらく使わないとモデルを手放すので、最初の 1 回は準備に 10〜20 秒以上かかる。
+     */
+    private val slowHttp: OkHttpClient = http.newBuilder().readTimeout(180, TimeUnit.SECONDS).build()
+
     suspend inline fun <reified T> get(path: String): T = request(path, { AppJson.decodeFromString<T>(it) })
 
-    suspend inline fun <reified B, reified T> send(method: String, path: String, payload: B): T =
-        request(path, { AppJson.decodeFromString<T>(it) }, method, AppJson.encodeToString(payload))
+    suspend inline fun <reified B, reified T> send(method: String, path: String, payload: B, slow: Boolean = false): T =
+        request(path, { AppJson.decodeFromString<T>(it) }, method, AppJson.encodeToString(payload), slow = slow)
+
+    /** 本文をそのまま受け取る GET（声の話者条件など）。 */
+    suspend fun requestBytes(path: String): ByteArray {
+        val request = Request.Builder().url(resolve(path)).build()
+        return http.newCall(request).await().use { response ->
+            val bytes = withContext(Dispatchers.IO) { response.body?.bytes() ?: ByteArray(0) }
+            if (!response.isSuccessful) {
+                val raw = String(bytes, Charsets.UTF_8)
+                throw ApiException("Request failed: ${response.code}", response.code, readServerMessage(raw), body = raw)
+            }
+            bytes
+        }
+    }
+
+    /**
+     * POST して、応答を閉じずに返す（音声のように区切りごとに届く本文を順に読むため）。失敗応答は
+     * [ApiException] にする。返した [OpenStream] は呼び出し側で必ず close する（別スレッドから
+     * [OpenStream.cancel] すると読み込み中でも打ち切れる）。
+     */
+    suspend fun openStream(path: String, body: String): OpenStream {
+        val request = Request.Builder().url(resolve(path)).post(body.toRequestBody(JSON_MEDIA)).build()
+        val call = slowHttp.newCall(request)
+        val response = call.await()
+        if (!response.isSuccessful) {
+            val raw = response.use { withContext(Dispatchers.IO) { it.body?.string().orEmpty() } }
+            throw ApiException("Request failed: ${response.code}", response.code, readServerMessage(raw), body = raw)
+        }
+        return OpenStream(call, response)
+    }
 
     companion object {
         fun defaultOkHttp(): OkHttpClient = OkHttpClient.Builder()
@@ -128,6 +165,14 @@ class ApiClient(
             null
         }
     }
+}
+
+/** 読み途中の応答（[ApiClient.openStream]）。 */
+class OpenStream(private val call: Call, val response: Response) : java.io.Closeable {
+    /** 読み込みを打ち切る（別スレッドから呼べる）。 */
+    fun cancel() = call.cancel()
+
+    override fun close() = response.close()
 }
 
 /** 認証ヘッダーを付けないリクエストの目印（デバイスフローの code/token 交換）。 */

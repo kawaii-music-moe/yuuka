@@ -49,34 +49,24 @@ import moe.kawaiimusic.agentdesk.util.shortDate
 
 @Composable
 fun DashboardScreen(gateway: AgentGateway, navigate: (Screen) -> Unit) {
-    var health by remember { mutableStateOf<HealthStatus?>(null) }
     var todos by remember { mutableStateOf<List<Todo>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         try {
-            coroutineScope {
-                val h = async { gateway.getHealth() }
-                val t = async { gateway.listTodos() }
-                todos = t.await()
-                health = h.await()
-            }
+            todos = gateway.listTodos()
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             error = "エージェントサーバーに接続できません。"
+        } finally {
+            loading = false
         }
     }
 
     ScreenColumn {
-        PageTitle("おはようございます", "今日の状況を確認しましょう") {
-            OutlinedButton(onClick = { navigate(Screen.Settings) }) { Text("設定") }
-        }
-        PageState(loading = health == null && error.isEmpty(), error = error)
-        val h = health ?: return@ScreenColumn
-        AccentBox(Modifier.padding(bottom = 25.dp)) {
-            Icon(if (h.ok) Icons.Outlined.CheckCircle else Icons.Outlined.Error, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Text("エージェント接続: ${if (h.ok) "正常" else "異常"}", fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text(h.service, fontSize = 12.sp, color = AgentColors.TextMedium)
-        }
+        PageTitle("おはようございます", "今日の状況を確認しましょう")
+        PageState(loading = loading, error = error)
+        if (loading || error.isNotEmpty()) return@ScreenColumn
 
         SectionTitle("未完了のタスク")
         Column(

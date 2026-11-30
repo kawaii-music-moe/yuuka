@@ -43,7 +43,7 @@ class ApiClientTest {
             assertEquals(409, e.status)
             assertEquals("前の応答を処理中です。", e.serverMessage)
         }
-        assertEquals("""{"content":"hi"}""", server.takeRequest().body.readUtf8())
+        assertEquals("""{"content":"hi","attachments":[]}""", server.takeRequest().body.readUtf8())
     }
 
     @Test

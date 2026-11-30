@@ -41,6 +41,7 @@ import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.Todo
 import moe.kawaiimusic.agentdesk.data.TodoInput
 import moe.kawaiimusic.agentdesk.data.TodoPatch
+import moe.kawaiimusic.agentdesk.ui.components.AlertModal
 import moe.kawaiimusic.agentdesk.ui.components.DateField
 import moe.kawaiimusic.agentdesk.ui.components.Divider
 import moe.kawaiimusic.agentdesk.ui.components.ErrorText
@@ -78,8 +79,13 @@ fun TodoScreen(gateway: AgentGateway) {
         }
     }
 
+    var validationError by remember { mutableStateOf("") }
+
     fun add() {
-        if (title.isBlank()) return
+        if (title.isBlank()) {
+            validationError = "タスク名を入力してください。"
+            return
+        }
         actionError = ""
         scope.launch {
             try {
@@ -174,4 +180,5 @@ fun TodoScreen(gateway: AgentGateway) {
         }
         if (visible.isEmpty()) StateText("表示するタスクはありません。")
     }
+    AlertModal(validationError, onDismiss = { validationError = "" })
 }

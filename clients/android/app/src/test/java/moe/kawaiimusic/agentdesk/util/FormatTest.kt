@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.ZoneId
 import java.time.YearMonth
-import moe.kawaiimusic.agentdesk.ui.screens.calendarDays
 
 class FormatTest {
     private val tokyo = ZoneId.of("Asia/Tokyo")
@@ -24,7 +23,7 @@ class FormatTest {
 
     @Test
     fun calendarGridStartsOnSundayWith42Days() {
-        val days = calendarDays(YearMonth.of(2026, 9)) // 2026-09-01 は火曜
+        val days = monthGridDays(YearMonth.of(2026, 9).atDay(1)) // 2026-09-01 は火曜
         assertEquals(42, days.size)
         assertEquals("2026-08-30", days.first().toString())
         assertEquals("2026-10-10", days.last().toString())

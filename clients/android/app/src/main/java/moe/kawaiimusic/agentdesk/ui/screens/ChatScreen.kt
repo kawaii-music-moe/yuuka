@@ -1,5 +1,7 @@
 package moe.kawaiimusic.agentdesk.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,16 +21,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.AddCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.SmartToy
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -44,9 +52,14 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import moe.kawaiimusic.agentdesk.data.ChatMessage
 import moe.kawaiimusic.agentdesk.data.ChatReference
 import moe.kawaiimusic.agentdesk.data.ChatRole
@@ -57,6 +70,11 @@ import moe.kawaiimusic.agentdesk.ui.components.MarkdownContent
 import moe.kawaiimusic.agentdesk.ui.components.PageState
 import moe.kawaiimusic.agentdesk.ui.components.ReferenceCard
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
+import moe.kawaiimusic.agentdesk.util.CHAT_ATTACHMENT_MIME_TYPES
+import moe.kawaiimusic.agentdesk.util.LocalFile
+import moe.kawaiimusic.agentdesk.util.MediaKind
+import moe.kawaiimusic.agentdesk.util.describeLocalFile
+import moe.kawaiimusic.agentdesk.util.mediaKind
 import moe.kawaiimusic.agentdesk.util.time
 
 @Composable
@@ -75,23 +93,14 @@ fun ChatScreen(
 
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.Bottom,
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.End,
         ) {
-            Column(Modifier.weight(1f)) {
-                Text("エージェントと話す", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "送信ボタン（ハードウェアキーボードは Enter）で送信、Shift + Enter で改行。Markdown の入力と表示に対応しています。",
-                    fontSize = 12.sp,
-                    color = AgentColors.TextMedium,
-                    modifier = Modifier.padding(top = 5.dp),
-                )
-            }
             Text(
                 "共有ノート",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 12.dp).clickable { navigate(Screen.Notes, false) },
+                modifier = Modifier.clickable { navigate(Screen.Notes, false) },
             )
         }
         Divider()
@@ -175,51 +184,109 @@ private fun Typing(slow: Boolean) {
     }
 }
 
+/** Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。 */
 @Composable
 private fun Composer(viewModel: ChatViewModel) {
-    Column(Modifier.fillMaxWidth().background(AgentColors.Surface1)) {
-        Divider()
-        TextField(
-            value = viewModel.draft,
-            onValueChange = { viewModel.draft = it },
-            enabled = !viewModel.sending,
-            placeholder = { Text("メッセージを入力") },
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = Color.Transparent,
-                unfocusedContainerColor = Color.Transparent,
-                disabledContainerColor = Color.Transparent,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                disabledIndicatorColor = Color.Transparent,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp, max = 200.dp)
-                .onPreviewKeyEvent { event ->
-                    // ハードウェアキーボード: Enter で送信、Shift + Enter で改行（PWA と同じ操作）。
-                    if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && !event.isShiftPressed) {
-                        viewModel.send()
-                        true
-                    } else {
-                        false
-                    }
-                },
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Markdown 対応", fontSize = 11.sp, color = AgentColors.TextMedium)
-            Button(
-                onClick = viewModel::send,
-                enabled = viewModel.draft.isNotBlank() && !viewModel.sending,
-                contentPadding = PaddingValues(horizontal = 11.dp),
-                modifier = Modifier.height(36.dp),
-            ) {
-                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "送信", modifier = Modifier.size(18.dp))
-                Text("送信", modifier = Modifier.padding(start = 5.dp))
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        viewModel.addFiles(uris.map { describeLocalFile(context.contentResolver, it) })
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .background(AgentColors.Surface2, RoundedCornerShape(12.dp))
+            .border(1.dp, AgentColors.Line, RoundedCornerShape(12.dp))
+            .padding(6.dp),
+    ) {
+        if (viewModel.pendingFiles.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(6.dp)) {
+                items(viewModel.pendingFiles.size) { index ->
+                    val file = viewModel.pendingFiles[index]
+                    PendingFile(file) { viewModel.removeFile(file) }
+                }
             }
+        }
+        if (viewModel.composerError.isNotEmpty()) {
+            Text(viewModel.composerError, color = AgentColors.Error, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            IconButton(onClick = { picker.launch(CHAT_ATTACHMENT_MIME_TYPES) }, enabled = !viewModel.sending) {
+                Icon(Icons.Outlined.AddCircle, contentDescription = "ファイルを添付", tint = AgentColors.TextMedium)
+            }
+            TextField(
+                value = viewModel.draft,
+                onValueChange = { viewModel.draft = it },
+                enabled = !viewModel.sending,
+                placeholder = { Text("メッセージを入力") },
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp, max = 200.dp)
+                    .onPreviewKeyEvent { event ->
+                        // ハードウェアキーボード: Enter で送信、Shift + Enter で改行（PWA と同じ操作）。
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && !event.isShiftPressed) {
+                            viewModel.send()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+            )
+            if (viewModel.canSend) {
+                IconButton(onClick = viewModel::send, enabled = !viewModel.sending) {
+                    Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "送信", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}
+
+/** 送信待ちの添付（画像はサムネイル、それ以外は種類のアイコンと名前）。 */
+@Composable
+private fun PendingFile(file: LocalFile, onRemove: () -> Unit) {
+    Box(Modifier.size(72.dp)) {
+        if (mediaKind(file.mimeType) == MediaKind.Image) {
+            AsyncImage(
+                model = file.uri,
+                contentDescription = file.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().border(1.dp, AgentColors.Line, RoundedCornerShape(6.dp)),
+            )
+        } else {
+            Column(
+                Modifier.fillMaxSize().background(AgentColors.Surface1, RoundedCornerShape(6.dp)).border(1.dp, AgentColors.Line, RoundedCornerShape(6.dp)).padding(4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    when (mediaKind(file.mimeType)) {
+                        MediaKind.Audio -> Icons.Outlined.MusicNote
+                        MediaKind.Video -> Icons.Outlined.Movie
+                        else -> Icons.Outlined.Description
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(file.name, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            }
+        }
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .size(22.dp)
+                .background(Color.Black.copy(alpha = 0.7f), CircleShape)
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Close, contentDescription = "${file.name} を外す", tint = Color.White, modifier = Modifier.size(14.dp))
         }
     }
 }
