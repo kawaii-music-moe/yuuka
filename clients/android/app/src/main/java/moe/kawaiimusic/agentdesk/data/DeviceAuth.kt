@@ -10,7 +10,7 @@ import kotlinx.serialization.json.jsonObject
  * サーバー API（crates/yuuka-auth/src/device_auth.rs）を使う。
  *
  * 1. POST /api/auth/device/code      → user_code / verification_uri_complete / interval
- * 2. ブラウザで verification_uri_complete を開き、共有ログイン（/admin/login）→ 承認
+ * 2. ブラウザで verification_uri_complete を開き、共有ログイン（/manage/login）→ 承認
  * 3. POST /api/auth/device/token をポーリング → authorization_pending / slow_down / access_token
  * 4. access_token を [TokenStore] へ保存し、以後 Bearer で `/api/client/...` を呼ぶ
  */

@@ -7,7 +7,7 @@ Discord エージェント基盤（Yuuka）向けの Web コントロールパ�
 実際の dev API（systemd・`127.0.0.1:3403`）で開発する場合は、repo ルートで
 `pnpm install --frozen-lockfile` と `npm --prefix clients/pwa ci` を実行し、
 `pnpm dev`（前景）または `pnpm dev:start`（常駐）で PWA と管理画面をまとめて起動します。
-入口は `http://127.0.0.1:5173/`、管理画面は `/admin/` です。
+入口は `http://127.0.0.1:5173/`、管理画面は `/manage/` です。
 詳細は [dev 運用手順](../../deploy/README.md) を参照してください。
 
 以下はモック API を使う場合の手順です。
@@ -21,11 +21,11 @@ pnpm dev:client:mock
 Starts the Vue Client at `http://localhost:5173`, the mock API at
 `http://localhost:8787`, and the shared-login admin dev server (`frontend`)
 at `http://localhost:5174` pointed at the same mock API. The Vite proxy is
-automatically configured for the mock API, `/admin/...` is proxied to the admin
-dev server (the admin SPA is only served under `/admin/`), and `/login`
-redirects to `/admin/login`. Everything stays on the Client's origin, so it also
+automatically configured for the mock API, `/manage/...` is proxied to the admin
+dev server (the admin SPA is only served under `/manage/`), and `/login`
+redirects to `/manage/login`. Everything stays on the Client's origin, so it also
 works when the Client is opened through a tunnel hostname. Unauthenticated users
-are sent to `/admin/login` with a `returnTo` of the current page and come back
+are sent to `/manage/login` with a `returnTo` of the current page and come back
 to the Client after signing in. In mock mode the sk-account sign-in button logs you in as `admin` immediately.
 
 ```bash
@@ -33,8 +33,8 @@ pnpm dev:admin
 ```
 
 Starts just the shared-login/admin Svelte dev server (`frontend`) on its own,
-at `http://localhost:5173/admin/` (see `frontend/vite.config.ts`; the app is
-served under the `/admin/` base path). Use this when you
+at `http://localhost:5173/manage/` (see `frontend/vite.config.ts`; the app is
+served under the `/manage/` base path). Use this when you
 only need the admin UI and don't need the Client mock stack above.
 
 ## 起動（`clients/pwa` 単体）
@@ -49,14 +49,14 @@ npm run mock
 # 2. PWA dev server（http://localhost:5173）— clients/pwa で。/api をモックへ向ける
 VITE_API_PROXY_TARGET=http://localhost:8787 npm run dev
 
-# 3. 共有ログイン/管理画面 dev server（http://localhost:5174/admin/）— repo ルートで
+# 3. 共有ログイン/管理画面 dev server（http://localhost:5174/manage/）— repo ルートで
 VITE_API_TARGET=http://localhost:8787 VITE_PWA_DEV_SERVER=http://localhost:5173 \
   pnpm exec vite --config frontend/vite.config.ts --port 5174 --strictPort
 ```
 
-`http://localhost:5173` を開くと `/admin/login` へ送られ、「sk-9 Accountでログイン」を押すと（モックでは sk-account を経由せず）`admin` でログインして PWA へ戻ります。
+`http://localhost:5173` を開くと `/manage/login` へ送られ、「sk-9 Accountでログイン」を押すと（モックでは sk-account を経由せず）`admin` でログインして PWA へ戻ります。
 
-開発サーバーは `/api` を `VITE_API_PROXY_TARGET`（未設定時は `http://localhost:3000`。`clients/pwa/vite.config.ts`）へプロキシし、`/admin` 配下を `VITE_ADMIN_DEV_SERVER`（未設定時は `http://localhost:5174`）へプロキシし、`/login` を同一オリジンの `/admin/login` へリダイレクトします。`VITE_API_PROXY_TARGET` を付けない `npm run dev` はモックに接続しません。
+開発サーバーは `/api` を `VITE_API_PROXY_TARGET`（未設定時は `http://localhost:3000`。`clients/pwa/vite.config.ts`）へプロキシし、`/manage` 配下を `VITE_ADMIN_DEV_SERVER`（未設定時は `http://localhost:5174`）へプロキシし、`/login` を同一オリジンの `/manage/login` へリダイレクトします。`VITE_API_PROXY_TARGET` を付けない `npm run dev` はモックに接続しません。
 
 - モックに接続する: 上記のとおり `VITE_API_PROXY_TARGET=http://localhost:8787` を指定します（`pnpm dev:client:mock` はこれを自動設定します）。
 - ローカルのバックエンド（`cargo run --bin yuuka`）に接続する: `config.yaml` の `PORT` に合わせて指定します（`example.yaml` の既定は 7854）。例: `VITE_API_PROXY_TARGET=http://localhost:7854 npm run dev`。

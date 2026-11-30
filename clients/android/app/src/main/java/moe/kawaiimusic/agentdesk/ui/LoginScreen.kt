@@ -56,7 +56,7 @@ import moe.kawaiimusic.agentdesk.ui.components.openInBrowser
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 
 /**
- * ログイン画面。PWA は共有ログイン（`/admin/login`）へリダイレクトして Cookie を得るが、ネイティブアプリは
+ * ログイン画面。PWA は共有ログイン（`/manage/login`）へリダイレクトして Cookie を得るが、ネイティブアプリは
  * デスクトップクライアントと同じデバイスフローで Bearer トークンを得る。ブラウザでは同じ共有ログイン画面を
  * 経由して承認するので、アカウント・権限は PWA と共通。
  */

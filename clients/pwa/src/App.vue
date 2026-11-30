@@ -25,7 +25,7 @@ async function checkSession() {
 	}
 	authenticated.value = Boolean(user.value);
 	if (!authenticated.value) {
-		// 共有ログインは管理画面 SPA（`/admin/login`）。ログイン後は returnTo（この PWA 上の現在位置）へ戻る。
+		// 共有ログインは管理画面 SPA（`/manage/login`）。ログイン後は returnTo（この PWA 上の現在位置）へ戻る。
 		window.location.replace(buildLoginUrl(currentReturnTo(window.location)));
 		return;
 	}

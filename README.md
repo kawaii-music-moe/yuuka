@@ -9,7 +9,7 @@
 | 部分 | 場所 | 技術 |
 |---|---|---|
 | バックエンド（API・Discord Bot・cron） | `crates/`（`yuuka` バイナリ） | Rust（toolchain は `rust-toolchain.toml` で固定） |
-| 管理画面（`/admin/`） | `frontend/` | Svelte + Vite（pnpm workspace） |
+| 管理画面（`/manage/`） | `frontend/` | Svelte + Vite（pnpm workspace） |
 | PWA クライアント（`/`） | `clients/pwa/` | Vue + Vite（npm・pnpm workspace の外） |
 | 音声生成サーバー（GPU の無い端末向け） | `clients/pwa/server/tts/` | Node + onnxruntime-node（`yuuka-tts.service`） |
 | デスクトップクライアント | `clients/desktop/` | Rust / egui（開発中） |
@@ -39,7 +39,7 @@ npm --prefix clients/pwa ci
 pnpm dev:start  # dev API（yuuka-dev.service）と PWA・管理画面の Vite を起動
 ```
 
-入口は `http://127.0.0.1:5173/`、管理画面は `/admin/` です（`/api` は dev API の `127.0.0.1:3403` へ中継）。
+入口は `http://127.0.0.1:5173/`、管理画面は `/manage/` です（`/api` は dev API の `127.0.0.1:3403` へ中継）。
 API が起動済みなら `pnpm dev` でフロントだけを前景で起動できます。
 更新・停止・ログ・OIDC の登録は [dev 運用手順](deploy/README.md#dev) を参照してください。
 

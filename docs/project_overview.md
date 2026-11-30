@@ -35,7 +35,7 @@
 | LLM | `crates/yuuka-gemini`（Gemini・`reqwest`/rustls 経由）。秘書=ユーザー鍵 / 汎用=Bot 鍵 |
 | Discord | `twilight-gateway` / `twilight-http` / `twilight-model`（`crates/yuuka-discord`） |
 | Web サーバ | **axum**（`ws` feature） + `tower-http`（`crates/yuuka-web`・組立は `crates/yuuka-supervisor`） |
-| 管理画面 | **Svelte 5 + Vite**（`frontend/`。`base: "/admin/"` で `/admin` 配下に配信。出力 `dist/public`）。UI 制約は [.cursorrules](../.cursorrules) |
+| 管理画面 | **Svelte 5 + Vite**（`frontend/`。`base: "/manage/"` で `/manage` 配下に配信。旧 `/admin` は転送。出力 `dist/public`）。UI 制約は [.cursorrules](../.cursorrules) |
 | PWA | **Vue 3 + Vite**（`clients/pwa/`。`/` に配信。出力 `dist/public/pwa`）。バックエンドの `/api/client/*` を利用 |
 | デスクトップクライアント | **Rust / egui**（`clients/desktop/`。workspace の `exclude`・独立 `Cargo.toml`。現状は Phase 2 のスキャフォールド。`/ws/chat` を利用） |
 | ブラウザ自動操作 | **`crates/yuuka-browser`**（インプロセス。`find_chrome` で Chromium 実行ファイルを検出し CLI 起動。対話操作は共有 `BrowserManager`） |
@@ -78,7 +78,7 @@ pnpm check              # typecheck:front + lint をまとめて実行
 - 設定は `config.yaml`（一般設定・git 管理外・cwd 相対で固定パス）と実環境変数（機密）。読み込み順は **config.yaml のキー → 同名の環境変数 → 既定値**（`crates/yuuka-core/src/config.rs` の `get_setting`）。テンプレは [example.yaml](../example.yaml) / [.env.example](../.env.example)。
 - 既定ポートはコード上 `3000`（`crates/yuuka-core/src/config.rs`）だが、`example.yaml`/本デプロイは `config.yaml` で **7854** に上書き。
 - バックエンドは既定では存在しない DB ファイルを新規作成しない。新規インスタンスの初回起動のみ環境変数 `YUUKA_INIT_DB=1` を設定すると、無ければ DB を新規作成して migrations を適用する（[#55](https://github.com/kawaii-music-moe/yuuka/issues/55) / [PR #64](https://github.com/kawaii-music-moe/yuuka/pull/64)。詳細は [docs/guide/setup.md](guide/setup.md) 参照）。
-- 静的配信: `dist/public`（管理画面 SPA）が在れば `/admin` 配下に、`dist/public/pwa`（PWA）が在れば `/` に配信される（`crates/yuuka-supervisor/src/main.rs` の `DIST_DIR` / `PWA_DIST_DIR`、`crates/yuuka-web/src/static_files.rs`）。本番は `deploy/prod/deploy-develop.sh` が両方をビルドして置く。
+- 静的配信: `dist/public`（管理画面 SPA）が在れば `/manage` 配下に、`dist/public/pwa`（PWA）が在れば `/` に配信される（`crates/yuuka-supervisor/src/main.rs` の `DIST_DIR` / `PWA_DIST_DIR`、`crates/yuuka-web/src/static_files.rs`）。本番は `deploy/prod/deploy-develop.sh` が両方をビルドして置く。
 - 本番・dev はユーザー systemd で動かす（`pnpm run deploy` = `deploy/prod/deploy-develop.sh`）。手順は [docs/guide/deployment.md](guide/deployment.md) / [deploy/README.md](../deploy/README.md)。
 
 ---
@@ -107,7 +107,7 @@ pnpm check              # typecheck:front + lint をまとめて実行
 
   別系統（常時稼働）:
    ・axum HTTP（crates/yuuka-web ＋ 各ドメイン crate の routes。yuuka-supervisor::build_app が merge）
-       ├ /api/*         管理 API ── 管理画面 SPA（frontend/）は /admin 配下に静的配信
+       ├ /api/*         管理 API ── 管理画面 SPA（frontend/）は /manage 配下に静的配信
        ├ /api/client/*  PWA 向け API（yuuka-client-api）── PWA（clients/pwa）は / に静的配信
        ├ /hook/{token}  受信 Webhook（yuuka-webhook。認可なし・トークン URL）
        └ /ws/chat       汎用チャット WebSocket（yuuka-supervisor/src/ws.rs）
@@ -157,7 +157,7 @@ pnpm check              # typecheck:front + lint をまとめて実行
 
 | crate | 役割 |
 |---|---|
-| `yuuka-web` | axum の共通層: 型付き認可 extractor（`AuthenticatedUser`/`AdminUser`/`OptionalUser`/`BearerUser`）、`ApiError`、CSRF、body 上限、セキュリティヘッダ、静的配信（`/admin` の SPA・`/` の PWA）、`AppState`/`Db` |
+| `yuuka-web` | axum の共通層: 型付き認可 extractor（`AuthenticatedUser`/`AdminUser`/`OptionalUser`/`BearerUser`）、`ApiError`、CSRF、body 上限、セキュリティヘッダ、静的配信（`/manage` の SPA・`/` の PWA）、`AppState`/`Db` |
 | `yuuka-auth` | 認証バックエンド（Cookie=Redis セッション / Bearer=SQLite デスクトップトークン）、OIDC ログイン（標準は sk-account。PKCE＋ID トークン検証 → `sub` を `users.sk_account_id` へ紐付け、リフレッシュと Back-Channel Logout でプロバイダーのログアウトを反映）、OAuth デバイスフロー、監査ログ |
 | `yuuka-supervisor` | **エントリポイント**（bin: `yuuka`）。`main.rs`（起動シーケンス・`--healthcheck`）、`lib.rs::build_app`（全ルータの merge）、`supervisor.rs`（JoinSet 監督）、`ws.rs`（`/ws/chat`）、`tool_registry.rs`（全ドメインのツール集約）、`tenants.rs`/`discord.rs`（Discord テナント配線）、`services.rs`（cron 配線）、`desktop_dist.rs`（デスクトップクライアント配布 API） |
 
@@ -209,7 +209,7 @@ pnpm check              # typecheck:front + lint をまとめて実行
 | 場所 | 内容 |
 |---|---|
 | `frontend/src/App.svelte` / `main.ts` | ルートコンポーネント（ルーター初期化・認証ゲート・admin ガード）とエントリ |
-| `frontend/src/lib/` | `router.ts`（History ルーター。`/admin` 配下）、`api/`（API クライアントと `generated/` の ts-rs 生成型）、`stores/`（session・activeBot・theme・toast）、`components/ui/` |
+| `frontend/src/lib/` | `router.ts`（History ルーター。`/manage` 配下）、`api/`（API クライアントと `generated/` の ts-rs 生成型）、`stores/`（session・activeBot・theme・toast）、`components/ui/` |
 | `frontend/src/routes/` | Bot ごとのタブ画面（`BotTasks`/`BotExpenses`/`BotSchedules`/`BotReminders` 等）、設定ハブ（`BotSettingsHub`）とその配下（`BotProfile`/`BotFeatures`/`BotAccess`/`BotDiscord` 等。構成は [settings-restructure.md](design/settings-restructure.md)）、サブコンポーネント |
 | `frontend/src/overlays/` | ログイン・あなたの設定（`AccountOverlay`）・管理者設定・連携サービス（`IntegratedOverlay`）・デバイス・規約類のオーバーレイ画面 |
 | `frontend/src/mock/`・`frontend/mock.html` | モック API（バックエンド無しの UI 開発用） |
@@ -234,7 +234,7 @@ pnpm check              # typecheck:front + lint をまとめて実行
 
 ### 6.2 HTTP リクエスト → 応答（管理ダッシュボード / PWA / API）
 
-1. ルータは [`yuuka_supervisor::build_app`](../crates/yuuka-supervisor/src/lib.rs) が組み立てる: `framework_routes`（`/api/me`）＋ 認証/管理/設定/webhook/Bot/認証情報/デバイス認証/WS/MCP/統合管理/各ドメインの `routes()` を merge し、PWA（`mount_pwa`・`/`）と管理画面（`mount_static`・`/admin`）を載せ、共通レイヤ（`apply_common_layers`: CSRF・ボディ上限 10MB・セキュリティヘッダ/CSP）を被せる。
+1. ルータは [`yuuka_supervisor::build_app`](../crates/yuuka-supervisor/src/lib.rs) が組み立てる: `framework_routes`（`/api/me`）＋ 認証/管理/設定/webhook/Bot/認証情報/デバイス認証/WS/MCP/統合管理/各ドメインの `routes()` を merge し、PWA（`mount_pwa`・`/`）と管理画面（`mount_static`・`/manage`）を載せ、共通レイヤ（`apply_common_layers`: CSRF・ボディ上限 10MB・セキュリティヘッダ/CSP）を被せる。
 2. **認可はハンドラ引数の型で強制**: `AuthenticatedUser`（要セッション）/ `AdminUser`（role 確認）/ `OptionalUser` / `BearerUser`（デスクトップトークン）（`crates/yuuka-web/src/auth.rs`）。認証は `CompositeAuth`（Cookie=Redis セッション / Bearer=SQLite）。`auth: user` のリソースは必ず認証済みユーザーの ID でスコープする（§8）。Cookie は `__Host-yuuka-session`（HTTPS）/ `yuuka-session`（HTTP）、HttpOnly。
 3. エラーは `WebError` → `ApiError` が `{success:false,message}` に写像する（`Internal` は詳細を漏らさない）。認可失敗: 未認証 401、非管理者 403。
 4. 状態変更（POST/PUT/PATCH/DELETE）× Cookie 認証には same-site を強制（CSRF ミドルウェア）。Bearer は対象外。

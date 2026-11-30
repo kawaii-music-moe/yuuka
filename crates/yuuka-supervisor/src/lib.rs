@@ -457,19 +457,19 @@ mod tests {
             .unwrap();
         assert!(String::from_utf8_lossy(&root_body).contains("PWA-SHELL"));
 
-        // /admin/<deep-link> → 管理画面 SPA index（200・拡張子なし deep link フォールバック）。
-        let admin_deep = combined_get(admin_dir.path(), pwa_dir.path(), "/admin/bots/123").await;
+        // /manage/<deep-link> → 管理画面 SPA index（200・拡張子なし deep link フォールバック）。
+        let admin_deep = combined_get(admin_dir.path(), pwa_dir.path(), "/manage/bots/123").await;
         assert_eq!(admin_deep.status(), StatusCode::OK);
         let admin_body = axum::body::to_bytes(admin_deep.into_body(), usize::MAX)
             .await
             .unwrap();
         assert!(String::from_utf8_lossy(&admin_body).contains("ADMIN-SHELL"));
 
-        // 共有ログインは管理画面 SPA 内の `/admin/login`（deep link フォールバックで index を返す）。
+        // 共有ログインは管理画面 SPA 内の `/manage/login`（deep link フォールバックで index を返す）。
         let admin_login = combined_get(
             admin_dir.path(),
             pwa_dir.path(),
-            "/admin/login?returnTo=%2Ftodo",
+            "/manage/login?returnTo=%2Ftodo",
         )
         .await;
         assert_eq!(admin_login.status(), StatusCode::OK);
@@ -478,7 +478,19 @@ mod tests {
             .unwrap();
         assert!(String::from_utf8_lossy(&admin_login_body).contains("ADMIN-SHELL"));
 
-        // 旧共有ログイン `/login`（旧ビルドの PWA・ブックマーク）→ `/admin/login` へ互換リダイレクト。
+        // 旧配信先 `/admin/...`（旧ビルドの Android アプリ・ブックマーク）→ `/manage/...` へ互換リダイレクト。
+        let legacy_admin =
+            combined_get(admin_dir.path(), pwa_dir.path(), "/admin/admin/users?x=1").await;
+        assert_eq!(legacy_admin.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            legacy_admin
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok()),
+            Some("/manage/admin/users?x=1")
+        );
+
+        // 旧共有ログイン `/login`（旧ビルドの PWA・ブックマーク）→ `/manage/login` へ互換リダイレクト。
         // `returnTo` は保持され、PWA 側のシェルルート（`/todo`）は PWA が配信し続ける（横取りしない）。
         let legacy_login = combined_get(
             admin_dir.path(),
@@ -492,7 +504,7 @@ mod tests {
                 .headers()
                 .get("location")
                 .and_then(|v| v.to_str().ok()),
-            Some("/admin/login?returnTo=%2Ftodo%3Ffrom%3Dchat")
+            Some("/manage/login?returnTo=%2Ftodo%3Ffrom%3Dchat")
         );
         for shell in ["/todo", "/chat", "/settings"] {
             let resp = combined_get(admin_dir.path(), pwa_dir.path(), shell).await;
@@ -522,7 +534,7 @@ mod tests {
         let admin_asset = combined_get(
             admin_dir.path(),
             pwa_dir.path(),
-            "/admin/assets/admin-CAFEBEEF.js",
+            "/manage/assets/admin-CAFEBEEF.js",
         )
         .await;
         assert_eq!(admin_asset.status(), StatusCode::OK);

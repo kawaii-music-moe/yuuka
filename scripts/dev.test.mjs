@@ -77,17 +77,17 @@ test("both frontends serve HMR and proxy API; SIGTERM stops both", {
 	t.after(() => running.child.kill("SIGTERM"));
 	const base = `http://127.0.0.1:${clientPort}`;
 	await ready(`${base}/`, running);
-	const admin = await ready(`${base}/admin/`, running);
+	const admin = await ready(`${base}/manage/`, running);
 	const html = await admin.text();
 	const themeScript = html.match(/<script src="([^"]*theme-init\.js)"/);
 	assert.ok(themeScript, "theme initializer is included");
-	const theme = await fetch(new URL(themeScript[1], `${base}/admin/`));
+	const theme = await fetch(new URL(themeScript[1], `${base}/manage/`));
 	assert.equal(theme.status, 200, themeScript[1]);
 	for (const path of [
 		"/@vite/client",
-		"/admin/@vite/client",
+		"/manage/@vite/client",
 		"/src/main.ts",
-		"/admin/src/main.ts",
+		"/manage/src/main.ts",
 	]) {
 		const response = await fetch(base + path);
 		assert.equal(response.status, 200, path);

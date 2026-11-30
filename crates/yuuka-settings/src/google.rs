@@ -21,7 +21,7 @@ use crate::SettingsRuntime;
 /// OAuth コールバック完了後にフロントへ結果を伝える着地先（#34）。
 ///
 /// 旧 Node 版は PWA 分離前提で `/?oauth=...`（ドキュメントルート）へ戻していたが、管理画面 SPA が
-/// `ADMIN_PREFIX`（`/admin`）配下に閉じたため、そのままではルートに何も無く連携結果が表示されない
+/// `ADMIN_PREFIX`（`/manage`）配下に閉じたため、そのままではルートに何も無く連携結果が表示されない
 /// （issue #34 症状5）。連携操作の起点である「連携サービス」（`IntegratedOverlay.svelte`）へ戻す。
 fn oauth_landing(query: &str) -> String {
     format!("{ADMIN_PREFIX}/integrated?{query}")
@@ -258,11 +258,11 @@ mod tests {
         // 症状5（連携結果が表示されない）が再発するため固定文字列で凍結する。
         assert_eq!(
             oauth_landing("oauth=success"),
-            "/admin/integrated?oauth=success"
+            "/manage/integrated?oauth=success"
         );
         assert_eq!(
             oauth_landing("oauth=error&msg=invalid_state"),
-            "/admin/integrated?oauth=error&msg=invalid_state"
+            "/manage/integrated?oauth=error&msg=invalid_state"
         );
     }
 

@@ -15,7 +15,7 @@ a:focus-visible{outline:2px solid var(--gold);outline-offset:4px}code{overflow-w
 <header class="hero"><div class="eyebrow">System map · 2026.11.06</div><h1>Yuuka<br>現行アーキテクチャ</h1><p>Rust サーバーを中心に、Discord 会話、Web 管理画面、永続データ、Gemini / Google / MCP をつなぐ実装の地図です。コードとデプロイ設定から確認できる構成をまとめています。</p><div class="meta"><span class="pill">Rust workspace</span><span class="pill">Axum + Tokio</span><span class="pill">Svelte 5 + Vite</span><span class="pill">SQLite + Redis</span><span class="pill">user systemd · Vue PWA</span></div></header>
 <div class="layout"><nav class="toc"><b>この資料の案内</b><a href="#overview">全体構成</a><a href="#runtime">実行単位と境界</a><a href="#layers">バックエンド層</a><a href="#flows">主要データフロー</a><a href="#data">データ・分離</a><a href="#clients">クライアント</a><a href="#ops">起動・運用</a><a href="#security">セキュリティ設計</a><a href="#map">コード案内</a><a href="#development">本番と開発環境</a><a href="#voice">音声・ブラウザ操作</a><a href="#limits">読み方と注意</a></nav>
 <main>
-<section id="overview"><div class="section-head"><span class="num">01</span><h2>全体構成</h2></div><p class="lead">本番ではユーザー systemd が Rust バイナリ <code>yuuka</code> が HTTP/API と会話エンジンを起動し、ビルド済みの管理画面（Svelte SPA・<code>/admin</code>）と PWA（Vue・<code>/</code>）を同じ HTTP サーバーから配信します。SQLite が業務データの正本、Redis はセッション用です。</p>
+<section id="overview"><div class="section-head"><span class="num">01</span><h2>全体構成</h2></div><p class="lead">本番ではユーザー systemd が Rust バイナリ <code>yuuka</code> が HTTP/API と会話エンジンを起動し、ビルド済みの管理画面（Svelte SPA・<code>/manage</code>）と PWA（Vue・<code>/</code>）を同じ HTTP サーバーから配信します。SQLite が業務データの正本、Redis はセッション用です。</p>
 <div class="diagram"><svg viewBox="0 0 1080 570" role="img" aria-label="Yuuka システム全体構成図"><defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#8e9bb3"/></marker><marker id="arrowGold" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#e5b967"/></marker></defs>
 <rect class="box-pink" x="26" y="42" rx="15" width="235" height="110"/><text class="label" x="45" y="73">利用者・入口</text><text class="small" x="45" y="100">管理画面 · PWA · Discord</text><text class="small" x="45" y="122">Desktop · 外部 Webhook</text>
 <rect class="box-blue" x="315" y="27" rx="15" width="285" height="143"/><text class="label" x="337" y="59">Rust アプリ · yuuka-supervisor</text><text class="small" x="337" y="86">Axum HTTP / REST / WebSocket</text><text class="small" x="337" y="108">認証・ルート・SPA 静的配信</text><text class="small" x="337" y="132">Supervisor · graceful shutdown</text>
@@ -52,7 +52,7 @@ a:focus-visible{outline:2px solid var(--gold);outline-offset:4px}code{overflow-w
 <div class="table-wrap"><table><thead><tr><th>項目</th><th>本番</th><th>開発</th></tr></thead><tbody>
 <tr><td>API</td><td>yuuka.service / 127.0.0.1:3402</td><td>yuuka-dev.service / 127.0.0.1:3403</td></tr>
 <tr><td>実行ディレクトリ</td><td>リポジトリのチェックアウト</td><td>deploy/dev/runtime</td></tr>
-<tr><td>画面配信</td><td>Rust が dist/public と dist/public/pwa を配信</td><td>入口 5173（PWA）→ /admin/ は 7855（管理画面）、/api は 3403</td></tr>
+<tr><td>画面配信</td><td>Rust が dist/public と dist/public/pwa を配信</td><td>入口 5173（PWA）→ /manage/ は 7855（管理画面）、/api は 3403</td></tr>
 <tr><td>Discord / cron</td><td>起動スクリプトで両方を有効化</td><td>ユニット例は Discord 有効、cron 無効</td></tr>
 <tr><td>変更の反映</td><td>deploy/prod/deploy-develop.sh</td><td>画面は Vite HMR。Rust は dev:update で更新</td></tr>
 </tbody></table></div>

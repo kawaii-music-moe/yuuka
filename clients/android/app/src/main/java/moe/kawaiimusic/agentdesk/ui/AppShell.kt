@@ -164,7 +164,7 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
                         agents.select(it)
                         closeDrawer()
                     },
-                    onAdmin = { openInBrowser(context, resolveUrl("/admin/")) },
+                    onAdmin = { openInBrowser(context, resolveUrl("/manage/")) },
                     onLogout = onLogout,
                 )
             }
@@ -209,7 +209,7 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
                     error = agentsError,
                     empty = agents.agents.isEmpty(),
                     onRetry = ::loadAgents,
-                    onAdmin = { openInBrowser(context, resolveUrl("/admin/")) },
+                    onAdmin = { openInBrowser(context, resolveUrl("/manage/")) },
                     modifier = Modifier.padding(padding),
                 )
             } else {
