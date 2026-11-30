@@ -78,28 +78,29 @@ function status(invite: AdminInviteView): string {
 }
 </script>
 
-<p class="admin-section-note">
-	新規登録が招待制（<code>REGISTRATION_MODE=invite</code>）のとき、初めてログインする人には招待リンクを送ります。コードは 1 回だけ使えます。
-</p>
-<form class="admin-form-top" onsubmit={create}>
-	<div class="admin-inline-form">
+<form class="invite-form" onsubmit={create}>
+	<div class="form-group invite-field">
+		<label for="admin-invite-note">メモ（任意）</label>
 		<input
 			type="text"
 			id="admin-invite-note"
 			bind:value={note}
 			maxlength="200"
-			placeholder="メモ（誰に送るか など・任意）"
-			class="admin-grow"
+			placeholder="誰に送るか など"
 		/>
+	</div>
+	<div class="form-group invite-field">
+		<label for="admin-invite-expires">有効期限（日）</label>
 		<input
 			type="number"
 			id="admin-invite-expires"
 			bind:value={expiresInDays}
 			min="1"
 			max="365"
-			placeholder="期限（日）"
-			aria-label="有効期限（日）"
+			placeholder="なし"
 		/>
+	</div>
+	<div class="invite-submit">
 		<Button variant="primary" type="submit" disabled={creating}>招待コードを発行</Button>
 	</div>
 </form>
@@ -154,3 +155,54 @@ function status(invite: AdminInviteView): string {
 		</tbody>
 	</table>
 </div>
+
+<style>
+	/* メモは残り幅いっぱい、期限は短く、発行ボタンは入力欄の下端に揃える */
+	.invite-form {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 160px auto;
+		align-items: end;
+		gap: 16px;
+		margin: 8px 0 24px;
+	}
+	.invite-field {
+		margin-bottom: 0;
+	}
+	.invite-submit {
+		display: flex;
+	}
+	.invite-submit :global(.btn) {
+		white-space: nowrap;
+		padding-top: 12px;
+		padding-bottom: 12px;
+	}
+	/* 以下は AdminOverlay 側の scoped スタイルが子コンポーネントへ届かないための同等定義 */
+	.admin-table-full {
+		width: 100%;
+	}
+	.admin-th-actions,
+	.admin-td-actions {
+		text-align: right;
+	}
+	.admin-th-actions {
+		width: 120px;
+	}
+	.admin-empty {
+		text-align: center;
+		padding: 20px;
+		color: var(--color-zinc-muted);
+		font-size: 0.8rem;
+	}
+	.admin-td-date {
+		font-size: 0.8rem;
+		color: var(--color-zinc-muted);
+	}
+	@media (max-width: 640px) {
+		.invite-form {
+			grid-template-columns: 1fr;
+		}
+		.invite-submit :global(.btn) {
+			width: 100%;
+		}
+	}
+</style>

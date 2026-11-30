@@ -56,59 +56,6 @@
 	margin-bottom: 24px;
 }
 
-/* ── 統計カード行 ── */
-.home-stats {
-	display: grid;
-	grid-template-columns: repeat(4, 1fr);
-	gap: 12px;
-}
-
-.home-stat-card {
-	background: var(--surface-1dp);
-	border: 1px solid var(--border-matte);
-	border-radius: 10px;
-	padding: 16px 18px;
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-	transition: border-color 0.15s ease;
-}
-
-.home-stat-card:hover {
-	border-color: var(--border-focus);
-}
-
-.home-stat-label {
-	font-size: 0.68rem;
-	font-family: var(--font-family-mono);
-	color: var(--text-secondary);
-	letter-spacing: 0.1em;
-	text-transform: uppercase;
-}
-
-.home-stat-value {
-	font-size: 2rem;
-	font-weight: 800;
-	color: var(--color-white);
-	line-height: 1;
-}
-
-.home-stat-sub {
-	font-size: 0.72rem;
-	color: var(--text-secondary);
-	font-family: var(--font-family-mono);
-}
-
-.home-stat-card.stat-online .home-stat-value {
-	color: #10b981;
-}
-.home-stat-card.stat-warning .home-stat-value {
-	color: #f59e0b;
-}
-.home-stat-card.stat-accent .home-stat-value {
-	color: var(--color-primary);
-}
-
 /* ── Botセクション ── */
 .home-section {
 	margin-top: 36px;
@@ -140,35 +87,39 @@
 	color: var(--text-secondary);
 }
 
-/* ── Bot カードグリッド ── */
-.bot-cards-grid {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-	gap: 14px;
-}
-
-.bot-item-card {
+/* ── Bot リスト（1 行 1 Bot。枠の中を区切り線で分ける） ── */
+.bot-list {
+	display: flex;
+	flex-direction: column;
 	background: var(--surface-1dp);
 	border: 1px solid var(--border-matte);
 	border-radius: 12px;
-	padding: 18px;
+	overflow: hidden;
+}
+
+.bot-item-card {
+	padding: 12px 16px;
 	cursor: pointer;
-	transition: var(--transition-smooth);
+	transition: background-color 0.15s ease;
 	display: flex;
-	flex-direction: column;
-	gap: 14px;
+	align-items: center;
+	gap: 16px;
 	position: relative;
 	text-align: left;
 }
 
-.bot-item-card:hover {
-	border-color: var(--color-primary);
+.bot-item-card + .bot-item-card {
+	border-top: 1px solid var(--border-matte);
+}
+
+.bot-item-card:hover,
+.bot-item-card:focus-visible {
 	background: var(--card-matte-hover);
-	transform: translateY(-2px);
-	box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
 }
 
 .bot-item-card .bot-card-top {
+	flex: 1;
+	min-width: 0;
 	display: flex;
 	align-items: center;
 	gap: 12px;
@@ -176,8 +127,8 @@
 
 .bot-item-card .bot-avatar {
 	background-color: var(--surface-2dp);
-	width: 46px;
-	height: 46px;
+	width: 40px;
+	height: 40px;
 	border-radius: 50%;
 	display: flex;
 	align-items: center;
@@ -224,14 +175,12 @@
 	white-space: nowrap;
 }
 
-/* ステータスバー (カード下部) */
+/* 右側: 稼働状態 + 操作ボタン */
 .bot-card-footer {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	padding-top: 12px;
-	border-top: 1px solid var(--border-matte);
+	gap: 16px;
+	flex-shrink: 0;
 }
 
 .bot-run-status {
@@ -270,16 +219,25 @@
 	gap: 5px;
 	flex-shrink: 0;
 	align-items: center;
-	opacity: 0;
+	min-width: 94px;
+	justify-content: flex-end;
 	transition: opacity 0.15s ease;
 }
 
-.bot-item-card:hover .bot-item-actions {
-	opacity: 1;
+/* マウス操作の端末では行にホバーしたときだけ操作ボタンを出す（タッチ端末は常時表示） */
+@media (hover: hover) {
+	.bot-item-actions {
+		opacity: 0;
+	}
+	.bot-item-card:hover .bot-item-actions,
+	.bot-item-card:focus-within .bot-item-actions {
+		opacity: 1;
+	}
 }
 
+/* システムデフォルト Bot は左端にアクセント線 */
 .bot-item-card.default-bot {
-	border-color: rgba(187, 134, 252, 0.2);
+	box-shadow: inset 3px 0 0 rgba(187, 134, 252, 0.45);
 }
 
 /* Delete Bot Button */
@@ -333,11 +291,6 @@
 /* ==============================================================================
    HOME DASHBOARD — レスポンシブ
    ============================================================================== */
-@media (max-width: 860px) {
-	.home-stats {
-		grid-template-columns: repeat(2, 1fr);
-	}
-}
 
 @media (max-width: 600px) {
 	.home-dashboard {
@@ -346,11 +299,21 @@
 	.home-greeting-title {
 		font-size: 1.35rem;
 	}
-	.home-stats {
-		grid-template-columns: repeat(2, 1fr);
-		gap: 8px;
+	/* 狭い画面では稼働状態を名前の下へ回す */
+	.bot-item-card {
+		flex-wrap: wrap;
+		gap: 8px 12px;
 	}
-	.bot-cards-grid {
-		grid-template-columns: 1fr;
+	.bot-card-footer {
+		width: 100%;
+		justify-content: space-between;
+		padding-left: 52px;
 	}
+}
+
+.bot-list-empty {
+	padding: 20px 16px;
+	font-size: 0.85rem;
+	color: var(--text-secondary);
+	text-align: center;
 }
