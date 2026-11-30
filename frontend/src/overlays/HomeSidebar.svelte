@@ -10,7 +10,7 @@
 
 import { authApi } from "$lib/api/services";
 import { Icon } from "$lib/components/ui";
-import { currentRoute, navigateTo } from "$lib/router";
+import { ADMIN_ROUTE, currentRoute, navigateTo } from "$lib/router";
 import { selectBot } from "$lib/stores/activeBot";
 import { currentUser, isAdmin } from "$lib/stores/session";
 import { theme, toggleTheme } from "$lib/stores/theme";
@@ -26,7 +26,7 @@ const items = $derived([
 	{ path: "/account", icon: "manage_accounts", label: "あなたの設定" },
 	{ path: "/integrated", icon: "hub", label: "連携サービス" },
 	...($isAdmin
-		? [{ path: "/admin", icon: "admin_panel_settings", label: "管理者設定" }]
+		? [{ path: ADMIN_ROUTE, icon: "admin_panel_settings", label: "管理者設定" }]
 		: []),
 ]);
 
