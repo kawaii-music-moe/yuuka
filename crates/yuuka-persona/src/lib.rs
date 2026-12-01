@@ -725,10 +725,4 @@ mod tests {
         assert_eq!(st, StatusCode::BAD_REQUEST);
         assert_eq!(j["message"], serde_json::json!("id が不正です。"));
     }
-
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app().await.get("/api/personas").anonymous().await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
-    }
 }

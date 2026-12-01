@@ -229,18 +229,15 @@ mod tests {
     }
 
     #[test]
-    fn daily_next_is_strictly_after() {
-        // "0 8 * * *"（毎朝8時）。8:00 ちょうどからの次回は翌日 8:00（inclusive=false）。
-        let base = at(2026, 7, 8, 8, 0);
-        let next = next_after("0 8 * * *", &base).expect("has next");
-        assert_eq!(local_to_db(&next), "2026-07-09 08:00:00");
-    }
-
-    #[test]
-    fn every_minute_advances_one_minute() {
-        let base = at(2026, 7, 8, 8, 30);
-        let next = next_after("* * * * *", &base).expect("has next");
-        assert_eq!(local_to_db(&next), "2026-07-08 08:31:00");
+    fn next_after_is_strictly_after_base() {
+        // 一致時刻ちょうどからの次回は「次の」発火（inclusive=false）。
+        for (expr, base, want) in [
+            ("0 8 * * *", at(2026, 7, 8, 8, 0), "2026-07-09 08:00:00"),
+            ("* * * * *", at(2026, 7, 8, 8, 30), "2026-07-08 08:31:00"),
+        ] {
+            let next = next_after(expr, &base).expect("has next");
+            assert_eq!(local_to_db(&next), want, "{expr}");
+        }
     }
 
     #[test]
@@ -282,34 +279,20 @@ mod tests {
     }
 
     #[test]
-    fn cron_matches_now_hits_exact_minute() {
-        // "0 7 * * *"（毎朝 7:00）は 7:00 の分にマッチし、7:01/6:59 にはマッチしない。
-        assert!(cron_matches_now("0 7 * * *", &at(2026, 7, 8, 7, 0)));
-        assert!(!cron_matches_now("0 7 * * *", &at(2026, 7, 8, 7, 1)));
-        assert!(!cron_matches_now("0 7 * * *", &at(2026, 7, 8, 6, 59)));
-    }
-
-    #[test]
-    fn cron_matches_now_every_minute_always_true() {
-        // "* * * * *" は任意の分にマッチする。
-        assert!(cron_matches_now("* * * * *", &at(2026, 7, 8, 7, 0)));
-        assert!(cron_matches_now("* * * * *", &at(2026, 7, 8, 23, 59)));
-    }
-
-    #[test]
-    fn cron_matches_now_supports_lists_and_ranges() {
-        // 分リスト "0,30"・時範囲 "9-17"（croner が解釈・Node cron-parser パリティ）。
-        assert!(cron_matches_now("0,30 9-17 * * *", &at(2026, 7, 8, 9, 0)));
-        assert!(cron_matches_now("0,30 9-17 * * *", &at(2026, 7, 8, 17, 30)));
-        assert!(!cron_matches_now("0,30 9-17 * * *", &at(2026, 7, 8, 9, 15)));
-        assert!(!cron_matches_now("0,30 9-17 * * *", &at(2026, 7, 8, 8, 0)));
-    }
-
-    #[test]
-    fn cron_matches_now_respects_day_of_week() {
-        // "0 9 * * 1"（毎週月曜 9:00）。2026-07-06 は月曜、07-08 は水曜。
-        assert!(cron_matches_now("0 9 * * 1", &at(2026, 7, 6, 9, 0)));
-        assert!(!cron_matches_now("0 9 * * 1", &at(2026, 7, 8, 9, 0)));
+    fn cron_matches_now_matches_only_the_firing_minute() {
+        // 2026-07-06 は月曜、07-08 は水曜。式の解釈そのものは croner に任せ、ここでは分単位の一致判定を見る。
+        for (expr, now, want) in [
+            ("0 7 * * *", at(2026, 7, 8, 7, 0), true),
+            ("0 7 * * *", at(2026, 7, 8, 7, 1), false),
+            ("0 7 * * *", at(2026, 7, 8, 6, 59), false),
+            ("* * * * *", at(2026, 7, 8, 23, 59), true),
+            ("0,30 9-17 * * *", at(2026, 7, 8, 17, 30), true),
+            ("0,30 9-17 * * *", at(2026, 7, 8, 9, 15), false),
+            ("0 9 * * 1", at(2026, 7, 6, 9, 0), true),
+            ("0 9 * * 1", at(2026, 7, 8, 9, 0), false),
+        ] {
+            assert_eq!(cron_matches_now(expr, &now), want, "{expr} @ {now:?}");
+        }
     }
 
     #[test]

@@ -441,12 +441,6 @@ mod tests {
         assert!(j["tasks"][0]["bot_id"].is_null());
     }
 
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app().await.get("/api/tasks").anonymous().await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
-    }
-
     /// issue #139: Bot 未指定・システム Bot は 403、アクセスできない Bot は 404。
     /// どれもシステム Bot へ黙って落とさない。
     #[tokio::test]

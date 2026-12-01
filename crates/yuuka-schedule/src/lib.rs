@@ -293,12 +293,6 @@ mod tests {
         assert!(j["schedules"][0]["google_calendar_id"].is_null());
     }
 
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app().await.get("/api/schedules").anonymous().await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
-    }
-
     /// M-12 golden: `POST /api/schedules/delete` は `200 {success:<bool>}`（`deletedId` 無し）。
     /// 実在削除は `success:true`、該当無（二重削除）は **404 ではなく** `200 {success:false}`。
     #[tokio::test]

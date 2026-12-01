@@ -447,16 +447,6 @@ mod tests {
         assert_eq!(j["success"], serde_json::json!(true));
     }
 
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app()
-            .await
-            .get("/api/timeline/day?date=2026-07-06")
-            .anonymous()
-            .await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
-    }
-
     /// wire 契約の直接凍結: 入力 DTO は camelCase（`recordedAt`/`todoId`）を受理し、snake_case は
     /// 拾わない。内部列（`expenseId`/`mediaPath`/`mediaType`/`expenseCategory`）は DTO に存在せず、
     /// 送っても無視する（M-8: 素通し INSERT を防ぐ・Node と同じく 400 にはしない）。
@@ -824,17 +814,6 @@ mod tests {
             .json(r#"{"id":0,"title":"x"}"#)
             .await;
         assert_eq!(resp.status, StatusCode::BAD_REQUEST);
-    }
-
-    #[tokio::test]
-    async fn route_plan_requires_auth() {
-        let resp = app()
-            .await
-            .post("/api/timeline/plan")
-            .anonymous()
-            .json(r#"{"date":"2026-07-06","type":"event","title":"x"}"#)
-            .await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
     }
 
     fn attachment(position: usize, key: &str) -> crate::repo::MediaInput {

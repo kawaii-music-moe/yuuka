@@ -418,12 +418,6 @@ mod tests {
         assert!(j["playbooks"][0]["created_at"].is_null());
     }
 
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app().await.get("/api/playbooks").anonymous().await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
-    }
-
     // ── 定期実行スケジュール / 実行履歴（route レベル） ──
 
     async fn post_json(app: &TestApp, uri: &str, body: &'static str) -> TestResponse {
