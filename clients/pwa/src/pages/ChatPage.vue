@@ -183,7 +183,7 @@ onBeforeUnmount(() => pending?.abort());
 .message-meta time { font-size: 11px; color: var(--text-medium); }
 .user .message-meta { display: none; }
 .user .message-body { flex: 0 1 auto; background: var(--primary-soft); border-radius: 20px; padding: 9px 16px; }
-.agent .message-body { background: var(--surface-2); border-left: 3px solid var(--line); border-radius: 16px; padding: 10px 16px 12px; }
+.agent .message-body { background: var(--surface-2); border-radius: 16px; padding: 10px 16px 12px; }
 .typing { font-size: 12px; color: var(--text-medium); display: flex; gap: 4px; align-items: center; }
 .typing em { font-style: normal; margin-left: 4px; }
 .typing span { width: 5px; height: 5px; background: var(--text-medium); border-radius: 50%; }

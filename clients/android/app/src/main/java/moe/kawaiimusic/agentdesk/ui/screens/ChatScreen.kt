@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -162,8 +161,7 @@ private fun MessageRow(
                     .clip(shape)
                     .background(if (isAgent) AgentColors.Surface2 else AgentColors.PrimarySoft),
             ) {
-                if (isAgent) Box(Modifier.width(3.dp).fillMaxHeight().background(AgentColors.Line))
-                Column(Modifier.padding(start = if (isAgent) 13.dp else 16.dp, end = 16.dp, top = if (isAgent) 10.dp else 9.dp, bottom = if (isAgent) 12.dp else 9.dp)) {
+                Column(Modifier.padding(start = 16.dp, end = 16.dp, top = if (isAgent) 10.dp else 9.dp, bottom = if (isAgent) 12.dp else 9.dp)) {
                     MarkdownContent(message.content)
                     ChatRichContent(message.embeds, message.files, resolveUrl, token)
                     message.references?.forEach { ReferenceCard(it, openReference) }
