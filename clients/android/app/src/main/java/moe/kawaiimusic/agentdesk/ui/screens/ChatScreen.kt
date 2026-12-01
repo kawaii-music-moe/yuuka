@@ -44,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -139,20 +140,30 @@ private fun MessageRow(
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp, if (isAgent) Alignment.Start else Alignment.End),
+        verticalAlignment = if (isAgent) Alignment.Top else Alignment.CenterVertically,
     ) {
         if (isAgent) AgentAvatar(agent?.avatarUrl, size = 30.dp)
         Column(Modifier.weight(1f, fill = false).widthIn(max = 720.dp)) {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, if (isAgent) Alignment.Start else Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(if (isAgent) agent?.name ?: "エージェント" else "あなた", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text(runCatching { time(message.createdAt) }.getOrDefault(""), fontSize = 11.sp, color = AgentColors.TextMedium)
+            // 利用者の発言は名前・時刻を出さず、丸いバブルだけにする。
+            if (isAgent) {
+                Row(
+                    Modifier.padding(bottom = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(agent?.name ?: "エージェント", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(runCatching { time(message.createdAt) }.getOrDefault(""), fontSize = 11.sp, color = AgentColors.TextMedium)
+                }
             }
-            Row(Modifier.height(IntrinsicSize.Min).background(if (isAgent) Color.Transparent else AgentColors.PrimarySoft)) {
-                Box(Modifier.width(if (isAgent) 2.dp else 3.dp).fillMaxHeight().background(if (isAgent) AgentColors.Line else MaterialTheme.colorScheme.primary))
-                Column(Modifier.padding(start = 12.dp, end = if (isAgent) 0.dp else 12.dp, top = if (isAgent) 3.dp else 10.dp, bottom = if (isAgent) 3.dp else 10.dp)) {
+            val shape = RoundedCornerShape(if (isAgent) 16.dp else 20.dp)
+            Row(
+                Modifier
+                    .height(IntrinsicSize.Min)
+                    .clip(shape)
+                    .background(if (isAgent) AgentColors.Surface2 else AgentColors.PrimarySoft),
+            ) {
+                if (isAgent) Box(Modifier.width(3.dp).fillMaxHeight().background(AgentColors.Line))
+                Column(Modifier.padding(start = if (isAgent) 13.dp else 16.dp, end = 16.dp, top = if (isAgent) 10.dp else 9.dp, bottom = if (isAgent) 12.dp else 9.dp)) {
                     MarkdownContent(message.content)
                     ChatRichContent(message.embeds, message.files, resolveUrl, token)
                     message.references?.forEach { ReferenceCard(it, openReference) }
@@ -202,8 +213,8 @@ private fun Composer(viewModel: ChatViewModel) {
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
-            .background(AgentColors.Surface2, RoundedCornerShape(12.dp))
-            .border(1.dp, AgentColors.Line, RoundedCornerShape(12.dp))
+            .background(AgentColors.Surface2, RoundedCornerShape(28.dp))
+            .border(1.dp, AgentColors.Line, RoundedCornerShape(28.dp))
             .padding(6.dp),
     ) {
         if (viewModel.pendingFiles.isNotEmpty()) {
@@ -265,11 +276,11 @@ private fun PendingFile(file: LocalFile, onRemove: () -> Unit) {
                 model = file.uri,
                 contentDescription = file.name,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().border(1.dp, AgentColors.Line, RoundedCornerShape(6.dp)),
+                modifier = Modifier.fillMaxSize().border(1.dp, AgentColors.Line, RoundedCornerShape(12.dp)),
             )
         } else {
             Column(
-                Modifier.fillMaxSize().background(AgentColors.Surface1, RoundedCornerShape(6.dp)).border(1.dp, AgentColors.Line, RoundedCornerShape(6.dp)).padding(4.dp),
+                Modifier.fillMaxSize().background(AgentColors.Surface1, RoundedCornerShape(12.dp)).border(1.dp, AgentColors.Line, RoundedCornerShape(12.dp)).padding(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {

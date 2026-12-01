@@ -175,15 +175,15 @@ onBeforeUnmount(() => pending?.abort());
 .text-link { font-size: 13px; color: var(--primary); white-space: nowrap; }
 .thread { min-height: calc(100dvh - 194px); max-height: calc(100dvh - 194px); overflow-y: auto; padding: 18px 2px; }
 .message { display: flex; gap: 10px; margin-bottom: 18px; max-width: 92%; }
-.message.user { margin-left: auto; flex-direction: row-reverse; }
+.message.user { margin-left: auto; flex-direction: row-reverse; align-items: center; }
 .avatar { width: 30px; height: 30px; display: grid; place-items: center; flex: none; border-radius: 50%; color: var(--text-medium); background: var(--surface-2); border: 1px solid var(--line); }
 .message-body { min-width: 0; flex: 1; }
 .message-meta { display: flex; gap: 8px; align-items: center; margin-bottom: 5px; }
 .message-meta strong { font-size: 12px; }
 .message-meta time { font-size: 11px; color: var(--text-medium); }
-.user .message-meta { justify-content: end; }
-.user .message-body { background: var(--primary-soft); border-left: 3px solid var(--primary); padding: 10px 12px; }
-.agent .message-body { border-left: 2px solid var(--line); padding: 3px 0 3px 12px; }
+.user .message-meta { display: none; }
+.user .message-body { flex: 0 1 auto; background: var(--primary-soft); border-radius: 20px; padding: 9px 16px; }
+.agent .message-body { background: var(--surface-2); border-left: 3px solid var(--line); border-radius: 16px; padding: 10px 16px 12px; }
 .typing { font-size: 12px; color: var(--text-medium); display: flex; gap: 4px; align-items: center; }
 .typing em { font-style: normal; margin-left: 4px; }
 .typing span { width: 5px; height: 5px; background: var(--text-medium); border-radius: 50%; }
