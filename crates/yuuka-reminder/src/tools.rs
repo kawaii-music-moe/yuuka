@@ -467,14 +467,12 @@ impl Tool for CancelReminderTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use rusqlite::Connection;
+    use yuuka_test_support::TestDb;
+
     use yuuka_core::{BotId, UserId};
 
     use super::*;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     // lib.rs の #[cfg(test)] REMINDERS_DDL と同一（Node migrations.ts の reminders 表 + bot_id 列）。
     const REMINDERS_DDL: &str = "DROP TABLE IF EXISTS reminders; CREATE TABLE reminders (
@@ -492,19 +490,8 @@ mod tests {
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );";
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_reminder_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let mut conn = Connection::open(&path).unwrap();
-            // Install the isolated unit schema after migrating the real schema (SD07).
-            yuuka_db::run_migrations(&mut conn).expect("migrate before unit fixture");
-            conn.execute_batch(REMINDERS_DDL).unwrap();
-        }
-        Db::open(&path).unwrap()
+    fn seed_db() -> TestDb {
+        TestDb::with_unit_ddl(&[REMINDERS_DDL])
     }
 
     fn ctx() -> ToolContext {
@@ -521,7 +508,7 @@ mod tests {
     #[tokio::test]
     async fn add_list_cancel_roundtrip() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -592,7 +579,7 @@ mod tests {
     #[tokio::test]
     async fn add_validates_message_trigger_and_cron() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addReminder");
 
         // message 欠落 → fail。
@@ -635,7 +622,7 @@ mod tests {
         // B4 回帰: LLM の T 区切り ISO を渡すと、保存値は空白区切りに正規化される
         // （cron の `trigger_at <= datetime('now','localtime')` 字句比較が正しく効く）。
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addReminder");
         let out = add
             .call(
@@ -723,7 +710,7 @@ mod tests {
     #[tokio::test]
     async fn add_rejects_past_one_shot_and_reschedules_past_repeat() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addReminder");
         let list = find(&tools, "listReminders");
 
@@ -762,7 +749,7 @@ mod tests {
     #[tokio::test]
     async fn add_channel_target_is_persisted() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addReminder");
 
         // target=channel は保持。無効値は None（repo が既定送信先へ・未設定なので "dm"）。
@@ -803,7 +790,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addReminder");
 
         let out = add
@@ -830,7 +817,7 @@ mod tests {
     #[tokio::test]
     async fn scope_isolation_across_users() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addReminder");
         let list = find(&tools, "listReminders");
 

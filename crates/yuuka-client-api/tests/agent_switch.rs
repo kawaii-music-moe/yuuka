@@ -5,8 +5,8 @@
 //! Bot はシステム Bot へフォールバックせず 404（どちらも何も書かない）。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use yuuka_test_support::TestDb;
 
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
@@ -23,24 +23,14 @@ use yuuka_tools::ToolRegistry;
 use yuuka_types::{Role, SessionUser};
 use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
 
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
 /// 操作するユーザー。
 const ME: &str = "u1";
 /// 他人（Bot のオーナー）。
 const OTHER: &str = "u2";
 
-fn fresh_db() -> (Db, std::path::PathBuf) {
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "yuuka_client_api_agent_switch_it_{}_{n}.sqlite",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    {
-        rusqlite::Connection::open(&path).expect("seed file");
-    }
-    let db = Db::open(&path).expect("open db");
+fn fresh_db() -> (TestDb, std::path::PathBuf) {
+    let db = TestDb::migrated();
+    let path = db.path().to_path_buf();
     let conn = rusqlite::Connection::open(&path).expect("open seed");
     conn.execute_batch(
         "INSERT INTO users (id, username, salt, role) \
@@ -167,7 +157,7 @@ fn todo_count(path: &std::path::Path) -> i64 {
 #[tokio::test]
 async fn data_is_separated_per_agent() {
     let (db, _path) = fresh_db();
-    let app = app(db.clone());
+    let app = app(db.db());
 
     assert_eq!(
         add_todo(&app, "?botId=mybot", "my bot task").await,
@@ -197,7 +187,7 @@ async fn data_is_separated_per_agent() {
 #[tokio::test]
 async fn system_bot_is_forbidden() {
     let (db, path) = fresh_db();
-    let app = app(db);
+    let app = app(db.db());
 
     // 未指定・空・明示の system_default はすべてシステム Bot 宛て＝ PWA では扱わない。
     for query in ["", "?botId=", "?botId=%20", "?botId=system_default"] {
@@ -219,7 +209,7 @@ async fn system_bot_is_forbidden() {
 #[tokio::test]
 async fn inaccessible_agent_is_not_found_instead_of_falling_back_to_the_secretary() {
     let (db, path) = fresh_db();
-    let app = app(db);
+    let app = app(db.db());
 
     for bot in ["otherbot", "revokedbot", "no-such-bot"] {
         let query = format!("?botId={bot}");
@@ -245,7 +235,7 @@ async fn inaccessible_agent_is_not_found_instead_of_falling_back_to_the_secretar
 #[tokio::test]
 async fn query_parameters_other_than_bot_id_still_work() {
     let (db, _path) = fresh_db();
-    let app = app(db);
+    let app = app(db.db());
     let (status, body) = call(
         &app,
         "GET",
@@ -260,7 +250,7 @@ async fn query_parameters_other_than_bot_id_still_work() {
 #[tokio::test]
 async fn shared_note_and_persona_follow_the_selected_agent() {
     let (db, _path) = fresh_db();
-    let app = app(db);
+    let app = app(db.db());
 
     let (status, _) = call(
         &app,
@@ -291,7 +281,7 @@ async fn shared_note_and_persona_follow_the_selected_agent() {
 #[tokio::test]
 async fn calendar_event_can_be_added_from_the_pwa() {
     let (db, _path) = fresh_db();
-    let app = app(db);
+    let app = app(db.db());
 
     let (status, created) = call(
         &app,
@@ -345,7 +335,7 @@ async fn calendar_event_can_be_added_from_the_pwa() {
 #[tokio::test]
 async fn receipt_scan_validates_input_before_calling_the_llm() {
     let (db, _path) = fresh_db();
-    let app = app(db);
+    let app = app(db.db());
     let image = "aGVsbG8=";
 
     // 画像・形式の検証。
@@ -384,8 +374,8 @@ async fn receipt_scan_validates_input_before_calling_the_llm() {
 #[tokio::test]
 async fn todo_entrances_share_storage_and_validation_but_keep_their_wire_contracts() {
     let (db, _path) = fresh_db();
-    let tools = yuuka_todo::tools(db.clone()).unwrap();
-    let app = app(db);
+    let tools = yuuka_todo::tools(db.db()).unwrap();
+    let app = app(db.db());
 
     let out = find_tool(&tools, "addTodo")
         .call(&tool_ctx(), json!({ "title": "tool task" }))
@@ -457,8 +447,8 @@ async fn todo_entrances_share_storage_and_validation_but_keep_their_wire_contrac
 #[tokio::test]
 async fn expense_entrances_share_totals_and_keep_signed_admin_adjustments() {
     let (db, _path) = fresh_db();
-    let tools = yuuka_finance::tools(db.clone()).unwrap();
-    let app = app(db);
+    let tools = yuuka_finance::tools(db.db()).unwrap();
+    let app = app(db.db());
     let add = find_tool(&tools, "addExpense");
 
     let out = add
@@ -547,8 +537,8 @@ async fn expense_entrances_share_totals_and_keep_signed_admin_adjustments() {
 #[tokio::test]
 async fn note_entrances_keep_the_pwa_title_and_share_the_utf16_limit() {
     let (db, _path) = fresh_db();
-    let tools = yuuka_personal::tools(db.clone()).unwrap();
-    let app = app(db);
+    let tools = yuuka_personal::tools(db.db()).unwrap();
+    let app = app(db.db());
     let set = find_tool(&tools, "setContextNote");
 
     let (status, pwa) = call(
@@ -616,8 +606,8 @@ async fn note_entrances_keep_the_pwa_title_and_share_the_utf16_limit() {
 #[tokio::test]
 async fn schedule_entrances_share_validation_and_reminder_defaults() {
     let (db, _path) = fresh_db();
-    let tools = yuuka_schedule::tools(db.clone()).unwrap();
-    let app = app(db);
+    let tools = yuuka_schedule::tools(db.db()).unwrap();
+    let app = app(db.db());
 
     let out = find_tool(&tools, "addSchedule")
         .call(

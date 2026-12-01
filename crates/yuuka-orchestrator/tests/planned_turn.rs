@@ -8,6 +8,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use yuuka_test_support::TestDb;
 
 use async_trait::async_trait;
 use secrecy::SecretString;
@@ -27,22 +28,14 @@ use yuuka_gemini::{
 use yuuka_orchestrator::turn_plan::PLANNER_INSTRUCTION;
 use yuuka_orchestrator::{message_log, ChatEngine, GeminiFactory};
 use yuuka_tools::{NativeProvider, ToolRegistry};
-use yuuka_web::Db;
-
-static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 const USER: &str = "u-plan";
 const BOT: &str = "bot_mine";
 
 /// migrations 適用済みの一時 DB と、暗号化した Gemini キーを持つ利用者。
-fn seeded_db() -> (Db, std::path::PathBuf, Arc<SystemCrypto>) {
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "yuuka_planned_turn_{}_{n}.sqlite",
-        std::process::id()
-    ));
-    drop(rusqlite::Connection::open(&path).expect("seed file"));
-    let db = Db::open(&path).expect("open db");
+fn seeded_db() -> (TestDb, std::path::PathBuf, Arc<SystemCrypto>) {
+    let db = TestDb::migrated();
+    let path = db.path().to_path_buf();
     let crypto =
         Arc::new(SystemCrypto::new(SecretString::from("planned-turn-secret".to_owned())).unwrap());
     let enc = crypto.encrypt_text("fake-gemini-key").expect("encrypt");
@@ -238,7 +231,7 @@ impl TurnDelivery for RecordingDelivery {
 
 struct Harness {
     engine: ChatEngine,
-    db: Db,
+    db: TestDb,
     path: std::path::PathBuf,
     backend: Arc<PlanningBackend>,
     metrics: Arc<CountingMetrics>,
@@ -264,7 +257,7 @@ fn harness_with_tools(backend: PlanningBackend, tools: &[&'static str]) -> Harne
     let backend = Arc::new(backend);
     let metrics = Arc::new(CountingMetrics::default());
     let engine = ChatEngine::new(
-        db.clone(),
+        db.db(),
         Some(crypto),
         ToolRegistry::new().with_provider(Arc::new(provider)),
         Arc::new(SharedFactory(backend.clone())),

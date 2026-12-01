@@ -28,6 +28,7 @@ reqwest.workspace = true               # OIDC プロバイダーとの通信（d
 jsonwebtoken.workspace = true          # ID トークン・logout_token の署名と claim の検証
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 tower = { workspace = true, features = ["util"] }
 tempfile = "3"

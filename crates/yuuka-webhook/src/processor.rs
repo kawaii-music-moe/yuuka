@@ -493,8 +493,9 @@ impl<'de> Deserialize<'de> for OrderedObject {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
     use std::sync::{Arc, Mutex};
+    use yuuka_test_support::TestDb;
 
     use async_trait::async_trait;
     use hmac::{Hmac, Mac};
@@ -588,17 +589,9 @@ mod tests {
 
     // ─── 受信処理（DB + 偽ポート） ────────────────────────────────────────────
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_webhook_processor_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        drop(rusqlite::Connection::open(&path).expect("create empty"));
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         let conn = rusqlite::Connection::open(&path).expect("seed conn");
         conn.execute(
             "INSERT OR IGNORE INTO users (id, username, salt) \
@@ -646,7 +639,7 @@ mod tests {
     }
 
     struct Fixture {
-        db: Db,
+        db: TestDb,
         crypto: Arc<SystemCrypto>,
         notifier: Arc<FakeNotifier>,
         aux: Arc<FakeAux>,
@@ -658,12 +651,8 @@ mod tests {
         let crypto = Arc::new(SystemCrypto::new(SecretString::from("test-secret-xyz")).unwrap());
         let notifier = Arc::new(notifier);
         let aux = Arc::new(aux);
-        let processor = RealWebhookProcessor::new(
-            db.clone(),
-            Some(crypto.clone()),
-            notifier.clone(),
-            aux.clone(),
-        );
+        let processor =
+            RealWebhookProcessor::new(db.db(), Some(crypto.clone()), notifier.clone(), aux.clone());
         Fixture {
             db,
             crypto,

@@ -258,22 +258,12 @@ impl<'a> CredentialAccessRepo<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    use yuuka_test_support::TestDb;
 
     /// FK（bot_id→bots・owner_id→users）を満たすよう users + bots を seed した DB を返す。
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_credaccess_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         {
             let conn = rusqlite::Connection::open(&path).expect("seed conn");
             for uid in ["owner", "stranger"] {

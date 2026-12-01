@@ -506,28 +506,16 @@ impl RateLimiter for InMemoryRateLimiter {
 
 #[cfg(test)]
 mod rate_limiter_tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use yuuka_core::{BotId, GuildId, UserId};
     use yuuka_discord::{RateExceeded, RateLimiter as _};
-    use yuuka_web::Db;
 
     use super::InMemoryRateLimiter;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_ratelimit_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        Db::open(&path).expect("open")
+    fn seed_db() -> TestDb {
+        TestDb::migrated()
     }
 
     /// issue #41 レビュー（P1・`main.rs:209`）の核心: 同一の `InMemoryRateLimiter` インスタンス
@@ -540,7 +528,7 @@ mod rate_limiter_tests {
     #[tokio::test]
     async fn shared_instance_counts_usage_across_discord_and_pwa_guild_slots() {
         let db = seed_db();
-        let limiter = InMemoryRateLimiter::new(db);
+        let limiter = InMemoryRateLimiter::new(db.db());
         let bot_id = BotId::new("b1");
         let user_id = UserId::new("u1");
 
@@ -578,8 +566,8 @@ mod rate_limiter_tests {
     async fn separate_instances_do_not_share_usage_the_bug_this_pr_fixes() {
         let db = seed_db();
         // main.rs の旧実装のように経路ごとに `InMemoryRateLimiter::new` を別々に呼ぶと…
-        let discord_side = InMemoryRateLimiter::new(db.clone());
-        let pwa_side = InMemoryRateLimiter::new(db);
+        let discord_side = InMemoryRateLimiter::new(db.db());
+        let pwa_side = InMemoryRateLimiter::new(db.db());
         let bot_id = BotId::new("b1");
         let user_id = UserId::new("u1");
 

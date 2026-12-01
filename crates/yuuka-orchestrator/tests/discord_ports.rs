@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
+use yuuka_test_support::TestDb;
 
 use secrecy::{ExposeSecret, SecretString};
 use yuuka_core::{BotId, DiscordUserId, GuildId, UserId};
@@ -14,18 +15,10 @@ use yuuka_discord::{
     RateLimiter,
 };
 use yuuka_orchestrator::{bot_repo, DbBotDirectory, DbMembership, InMemoryRateLimiter};
-use yuuka_web::Db;
 
-static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn fresh_db() -> (Db, std::path::PathBuf) {
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path =
-        std::env::temp_dir().join(format!("yuuka_ports_it_{}_{n}.sqlite", std::process::id()));
-    {
-        rusqlite::Connection::open(&path).expect("seed file");
-    }
-    let db = Db::open(&path).expect("open db");
+fn fresh_db() -> (TestDb, std::path::PathBuf) {
+    let db = TestDb::migrated();
+    let path = db.path().to_path_buf();
     (db, path)
 }
 
@@ -65,7 +58,7 @@ async fn directory_get_bot_maps_record_fields() {
     seed_bot(&path, "botA", "owner1", "アシスタント", true);
     // 秘書 Bot（capabilities に secretary あり）。
     seed_bot(&path, "botS", "owner1", "秘書", false);
-    let dir = DbBotDirectory::new(db, None);
+    let dir = DbBotDirectory::new(db.db(), None);
 
     let a = dir.get_bot(&BotId::new("botA")).await.expect("botA");
     assert_eq!(a.name, "アシスタント");
@@ -95,7 +88,7 @@ async fn directory_list_bots_for_user_includes_owner_shared_and_default() {
             [],
         )
         .expect("share");
-    let dir = DbBotDirectory::new(db, None);
+    let dir = DbBotDirectory::new(db.db(), None);
 
     let ids = dir.list_bots_for_user(&UserId::new("guest")).await;
     // guest はオーナーではないが system_default + 共有 active を見られる。
@@ -132,7 +125,7 @@ async fn directory_membership_and_guild_role_checks() {
             [],
         )
         .unwrap();
-    let dir = DbBotDirectory::new(db, None);
+    let dir = DbBotDirectory::new(db.db(), None);
     let (bot, g1) = (BotId::new("botA"), GuildId::new("g1"));
 
     assert!(dir.is_guild_allowed(&bot, &g1).await);
@@ -169,12 +162,12 @@ async fn directory_decrypts_discord_token_with_crypto() {
         .unwrap();
 
     // crypto 有り → 復号できる。
-    let dir = DbBotDirectory::new(db.clone(), Some(Arc::new(crypto)));
+    let dir = DbBotDirectory::new(db.db(), Some(Arc::new(crypto)));
     let token = dir.decrypt_token(&BotId::new("botA")).await.expect("token");
     assert_eq!(token.expose_secret(), "super-secret-bot-token");
 
     // crypto 無し → None（起動対象 0 に縮退）。
-    let dir_no_crypto = DbBotDirectory::new(db, None);
+    let dir_no_crypto = DbBotDirectory::new(db.db(), None);
     assert!(dir_no_crypto
         .decrypt_token(&BotId::new("botA"))
         .await
@@ -186,8 +179,8 @@ async fn membership_submit_and_decide_adds_member() {
     let (db, path) = fresh_db();
     seed_user(&path, "owner1", "user");
     seed_bot(&path, "botA", "owner1", "A", true);
-    let ms = DbMembership::new(db.clone());
-    let dir = DbBotDirectory::new(db, None);
+    let ms = DbMembership::new(db.db());
+    let dir = DbBotDirectory::new(db.db(), None);
     let (bot, g1) = (BotId::new("botA"), GuildId::new("g1"));
 
     // owner 自身の申請は拒否。
@@ -257,7 +250,7 @@ async fn member_request_keeps_labels_and_resets_dm_on_resubmit() {
     let (db, path) = fresh_db();
     seed_user(&path, "owner1", "user");
     seed_bot(&path, "botA", "owner1", "A", true);
-    let ms = DbMembership::new(db.clone());
+    let ms = DbMembership::new(db.db());
     let bot = BotId::new("botA");
 
     let applied = ms
@@ -335,7 +328,7 @@ async fn membership_share_and_persona_import() {
             [],
         )
         .unwrap();
-    let ms = DbMembership::new(db);
+    let ms = DbMembership::new(db.db());
 
     let share_id: i64 = conn(&path)
         .query_row(
@@ -390,7 +383,7 @@ async fn rate_limiter_denies_after_user_minute_limit() {
             [],
         )
         .unwrap();
-    let rl = InMemoryRateLimiter::new(db);
+    let rl = InMemoryRateLimiter::new(db.db());
     let (bot, g1, user) = (BotId::new("botA"), GuildId::new("g1"), UserId::new("mem1"));
 
     assert!(rl.consume(&bot, &g1, &user).await.allowed, "1 回目 allow");
@@ -417,7 +410,7 @@ async fn directory_maps_discord_users_through_users_discord_id() {
                VALUES ('0190f5c2-0000-7000-8000-000000000000', NULL, 'web', '00');",
         )
         .unwrap();
-    let dir = DbBotDirectory::new(db, None);
+    let dir = DbBotDirectory::new(db.db(), None);
     let user = |d: &str| DiscordUserId::new(d);
 
     assert_eq!(dir.user_for_discord(&user("100")).await.as_str(), "100");

@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::{Arc, Mutex};
+use yuuka_test_support::TestDb;
 
 use async_trait::async_trait;
 use secrecy::SecretString;
@@ -21,8 +22,6 @@ use yuuka_orchestrator::{ChatEngine, GeminiFactory};
 use yuuka_tools::ToolRegistry;
 use yuuka_web::Db;
 
-static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// 事前計画（R06）の呼び出しか。計画は本編の応答・記録の対象にしない。
 fn is_planner_call(system_instruction: Option<&str>) -> bool {
     system_instruction
@@ -37,16 +36,9 @@ fn no_plan() -> GenerateContentResponse {
     .unwrap()
 }
 
-fn fresh_db() -> (Db, std::path::PathBuf) {
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "yuuka_generic_it_{}_{n}.sqlite",
-        std::process::id()
-    ));
-    {
-        rusqlite::Connection::open(&path).expect("seed file");
-    }
-    let db = Db::open(&path).expect("open db");
+fn fresh_db() -> (TestDb, std::path::PathBuf) {
+    let db = TestDb::migrated();
+    let path = db.path().to_path_buf();
     (db, path)
 }
 
@@ -206,7 +198,7 @@ async fn guild_uses_saved_bot_model() {
     seed_guild_bot(&path, &crypto, "botG", "owner1", true);
     conn(&path).execute("UPDATE bots SET llm_provider = 'gemini', llm_model = 'gemini-3.5-flash-lite' WHERE id = 'botG'", []).unwrap();
     let engine = ChatEngine::new(
-        db,
+        db.db(),
         Some(crypto),
         ToolRegistry::new(),
         Arc::new(FakeFactory {
@@ -239,7 +231,7 @@ async fn process_guild_persists_prefixed_and_replies() {
     let (db, path) = fresh_db();
     let crypto = Arc::new(SystemCrypto::new(SecretString::from("gen-secret".to_owned())).unwrap());
     seed_guild_bot(&path, &crypto, "botG", "owner1", true);
-    let engine = engine_with(db, crypto, "こんにちは、メンバーさん！");
+    let engine = engine_with(db.db(), crypto, "こんにちは、メンバーさん！");
 
     let reply = engine
         .process_guild(
@@ -277,7 +269,7 @@ async fn embed_only_guild_reply_does_not_persist_empty_string() {
     let crypto = Arc::new(SystemCrypto::new(SecretString::from("gen-secret".to_owned())).unwrap());
     seed_guild_bot(&path, &crypto, "botG", "owner1", true);
     let engine = engine_with(
-        db,
+        db.db(),
         crypto,
         "```json\n{\"title\":\"天気\",\"description\":\"晴れ\"}\n```",
     );
@@ -321,7 +313,7 @@ async fn process_bot_dm_uses_separate_context() {
     let (db, path) = fresh_db();
     let crypto = Arc::new(SystemCrypto::new(SecretString::from("gen-secret".to_owned())).unwrap());
     seed_guild_bot(&path, &crypto, "botG", "owner1", true);
-    let engine = engine_with(db, crypto, "動作確認 OK です。");
+    let engine = engine_with(db.db(), crypto, "動作確認 OK です。");
 
     let reply = engine
         .process_bot_dm(
@@ -405,7 +397,7 @@ async fn guild_context_is_scoped_per_channel() {
     seed_guild_bot(&path, &crypto, "botG", "owner1", true);
     let seen: Arc<Mutex<Vec<Vec<Content>>>> = Arc::new(Mutex::new(Vec::new()));
     let engine = ChatEngine::new(
-        db,
+        db.db(),
         Some(crypto),
         ToolRegistry::new(),
         Arc::new(CapturingFactory {
@@ -471,7 +463,7 @@ async fn missing_bot_key_degrades_by_scope() {
     let (db, path) = fresh_db();
     let crypto = Arc::new(SystemCrypto::new(SecretString::from("gen-secret".to_owned())).unwrap());
     seed_guild_bot(&path, &crypto, "botNoKey", "owner1", false);
-    let engine = engine_with(db, crypto, "使われない");
+    let engine = engine_with(db.db(), crypto, "使われない");
 
     // owner DM: キー未設定は ⚠️ テキストで案内。
     let dm = engine
@@ -520,7 +512,7 @@ async fn non_llm_error_returns_bot_persona_reply() {
     conn(&path)
         .execute_batch("ALTER TABLE message_logs RENAME TO message_logs_broken")
         .expect("break table");
-    let engine = engine_with(db, crypto, "すみません、ちょっと調子が悪いみたいです…");
+    let engine = engine_with(db.db(), crypto, "すみません、ちょっと調子が悪いみたいです…");
 
     let reply = engine
         .process_guild(

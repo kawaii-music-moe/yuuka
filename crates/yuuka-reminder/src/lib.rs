@@ -44,22 +44,18 @@ pub fn export_bindings(base_dir: &Path) -> Result<(), ts_rs::ExportError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
+
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-    use yuuka_core::{AuthError, BotId, UserId, UserScope};
-    use yuuka_types::{Role, SessionUser};
+    use yuuka_core::{BotId, UserId, UserScope};
+
     use yuuka_web::test_support::{with_bot_query, TEST_BOT_ID};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_web::{AppState, Db, WebConfig};
 
     use crate::dto::NewReminder;
     use crate::repo::ReminderRepo;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     // reminders の単体fixture（V27同様、bot_id は NOT NULL・既定値なし）。
     const REMINDERS_DDL: &str = "DROP TABLE IF EXISTS reminders; CREATE TABLE reminders (
@@ -77,19 +73,8 @@ mod tests {
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );";
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_reminder_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let mut conn = rusqlite::Connection::open(&path).expect("seed db");
-            // Install the isolated unit schema after migrating the real schema (SD07).
-            yuuka_db::run_migrations(&mut conn).expect("migrate before unit fixture");
-            conn.execute_batch(REMINDERS_DDL).expect("create reminders");
-        }
-        Db::open(&path).expect("open db")
+    fn seed_db() -> TestDb {
+        TestDb::with_unit_ddl(&[REMINDERS_DDL])
     }
 
     /// ユーザーの既定送信先をチャンネルにする（users 表は `Db::open` のマイグレーションが作る）。
@@ -248,32 +233,16 @@ mod tests {
         assert!(!repo.delete(&scope("userA"), created.id).await.unwrap());
     }
 
-    struct FakeAuth {
-        user: SessionUser,
-    }
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| self.user.clone()))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    async fn app() -> axum::Router {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
+    async fn app() -> TestApp {
+        let auth = FakeAuth::default().into_backend();
         let db = seed_db();
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
-        let state = AppState::new(auth, WebConfig::default(), db);
-        with_bot_query(super::routes().with_state(state), TEST_BOT_ID)
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db)
     }
 
     #[tokio::test]
@@ -290,35 +259,27 @@ mod tests {
                 .unwrap()
         };
         let bad = app
-            .clone()
             .oneshot(post(
                 r#"{"message":"m","trigger_at":"2999-01-01 09:00:00","repeat_rule":"0 9 * * 8"}"#,
             ))
-            .await
-            .unwrap();
-        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+            .await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST);
 
         let ok = app
-            .clone()
             .oneshot(post(
                 r#"{"message":"m","trigger_at":"2999-01-01 09:00:00","repeat_rule":"0 9 * * 1"}"#,
             ))
-            .await
-            .unwrap();
-        assert_eq!(ok.status(), StatusCode::OK);
+            .await;
+        assert_eq!(ok.status, StatusCode::OK);
 
         // 空の repeat_rule は単発として保存する（ツールの arg_str と同じ扱い）。
         let blank = app
             .oneshot(post(
                 r#"{"message":"m","trigger_at":"2999-01-01 09:00:00","repeat_rule":" "}"#,
             ))
-            .await
-            .unwrap();
-        assert_eq!(blank.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(blank.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .await;
+        assert_eq!(blank.status, StatusCode::OK);
+        let j = blank.json();
         assert!(j["reminder"]["repeat_rule"].is_null());
     }
 
@@ -326,37 +287,14 @@ mod tests {
     async fn route_add_then_list() {
         let app = app().await;
         let add = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/reminders/add")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"message":"hello","trigger_at":"2999-01-01 09:00:00"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(add.status(), StatusCode::OK);
+            .post("/api/reminders/add")
+            .json(r#"{"message":"hello","trigger_at":"2999-01-01 09:00:00"}"#)
+            .await;
+        assert_eq!(add.status, StatusCode::OK);
 
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/reminders")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/reminders").await;
+        assert_eq!(list.status, StatusCode::OK);
+        let j = list.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["reminders"][0]["message"], serde_json::json!("hello"));
         assert_eq!(j["reminders"][0]["status"], serde_json::json!("pending"));
@@ -367,17 +305,8 @@ mod tests {
 
     #[tokio::test]
     async fn route_requires_auth() {
-        let resp = app()
-            .await
-            .oneshot(
-                Request::builder()
-                    .uri("/api/reminders")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let resp = app().await.get("/api/reminders").anonymous().await;
+        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
     }
 
     /// wire 契約ロック（**非対称の例外**）: reminder の入力は例外的に **snake_case**。
@@ -410,77 +339,34 @@ mod tests {
 
         // 不在 ID → 404。
         let missing = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/reminders/cancel")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"reminder_id":999999}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+            .post("/api/reminders/cancel")
+            .json(r#"{"reminder_id":999999}"#)
+            .await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
 
         // 追加 → id を取得。
         let add = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/reminders/add")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"message":"m","trigger_at":"2999-01-01 09:00:00"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let bytes = axum::body::to_bytes(add.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/reminders/add")
+            .json(r#"{"message":"m","trigger_at":"2999-01-01 09:00:00"}"#)
+            .await;
+        let j = add.json();
         let id = j["reminder"]["id"].as_i64().expect("id");
 
         // 1 回目キャンセル → 200 {success:true, reminder(status=cancelled)}。
         let c1 = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/reminders/cancel")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"reminder_id":{id}}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(c1.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(c1.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/reminders/cancel")
+            .json(format!(r#"{{"reminder_id":{id}}}"#))
+            .await;
+        assert_eq!(c1.status, StatusCode::OK);
+        let j = c1.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["reminder"]["status"], serde_json::json!("cancelled"));
 
         // 2 回目（実在するが pending でない）→ 409。
         let c2 = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/reminders/cancel")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"reminder_id":{id}}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(c2.status(), StatusCode::CONFLICT);
+            .post("/api/reminders/cancel")
+            .json(format!(r#"{{"reminder_id":{id}}}"#))
+            .await;
+        assert_eq!(c2.status, StatusCode::CONFLICT);
     }
 }

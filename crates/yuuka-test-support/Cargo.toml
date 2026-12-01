@@ -1,0 +1,26 @@
+[package]
+name = "yuuka-test-support"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "テスト専用の共通ヘルパ（一時 DB・偽認証・ルータ呼び出し）。dev-dependencies からのみ使う"
+
+[dependencies]
+yuuka-core.workspace = true
+yuuka-types.workspace = true
+yuuka-web.workspace = true
+yuuka-db = { workspace = true, features = ["test-support"] }
+axum.workspace = true
+tower = { workspace = true, features = ["util"] }
+rusqlite.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

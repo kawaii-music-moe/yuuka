@@ -1409,8 +1409,7 @@ mod tests {
     //! 実 180 秒を待たずに短いタイムアウトで検証する（`CHAT_TURN_TIMEOUT` は本番用の固定値のため
     //! HTTP 経由ではこの経路を現実的な時間で再現できない）。
     #![allow(clippy::unwrap_used, clippy::expect_used)]
-
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use yuuka_test_support::TestDb;
 
     use async_trait::async_trait;
     use secrecy::SecretString;
@@ -1422,19 +1421,10 @@ mod tests {
 
     use super::*;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    fn fresh_db() -> (Db, std::path::PathBuf) {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_client_api_routes_ut_{}_{n}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            rusqlite::Connection::open(&path).expect("seed file");
-        }
-        (Db::open(&path).expect("open db"), path)
+    fn fresh_db() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
+        (db, path)
     }
 
     fn seed_user_with_key(
@@ -1503,7 +1493,7 @@ mod tests {
 
         let started = Arc::new(Notify::new());
         let engine = Arc::new(ChatEngine::new(
-            db.clone(),
+            db.db(),
             Some(crypto),
             ToolRegistry::new(),
             Arc::new(NeverRespondingFactory {
@@ -1542,7 +1532,7 @@ mod tests {
                 .expect("permit"),
             guard,
             engine,
-            db: db.clone(),
+            db: db.db(),
             bot_id,
             user_id,
             incoming,

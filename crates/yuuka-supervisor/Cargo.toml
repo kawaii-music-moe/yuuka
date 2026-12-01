@@ -62,6 +62,7 @@ base64.workspace = true                 # 受信ファイル（rich reply）の 
 getrandom.workspace = true              # messageId 生成
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 tower = { workspace = true, features = ["util"] }
 tempfile = "3"

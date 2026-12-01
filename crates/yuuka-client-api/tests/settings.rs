@@ -6,8 +6,8 @@
 //! 直後の GET と等しい。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use yuuka_test_support::TestDb;
 
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
@@ -25,24 +25,15 @@ use yuuka_tools::ToolRegistry;
 use yuuka_types::{Role, SessionUser};
 use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
 
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
 /// `users` 行を持つユーザー（設定の読み書きが可能）。
 const USER_WITH_ROW: &str = "u1";
 /// 認証は通るが `users` 行が存在しないユーザー（削除済み・未登録の残存セッション相当）。
 const USER_WITHOUT_ROW: &str = "ghost";
 
-fn fresh_db() -> (Db, std::path::PathBuf) {
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "yuuka_client_api_settings_it_{}_{n}.sqlite",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    {
-        rusqlite::Connection::open(&path).expect("seed file");
-    }
-    (Db::open(&path).expect("open db"), path)
+fn fresh_db() -> (TestDb, std::path::PathBuf) {
+    let db = TestDb::migrated();
+    let path = db.path().to_path_buf();
+    (db, path)
 }
 
 /// Cookie トークンが既知ユーザーのものだけ認証する fake バックエンド。
@@ -176,7 +167,7 @@ fn assert_no_generation_fields(v: &Value) {
 #[tokio::test]
 async fn settings_require_authentication() {
     let (db, _path) = fresh_db();
-    let app = app(db);
+    let app = app(db.db());
     let (status, _) = call(&app, "GET", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = call(&app, "PUT", None, Some(json!({"model": "gemini-2.5-pro"}))).await;
@@ -187,7 +178,7 @@ async fn settings_require_authentication() {
 async fn get_returns_persisted_state_without_generation_fields() {
     let (db, path) = fresh_db();
     seed_user(&path, USER_WITH_ROW, Some("gemini-2.5-pro"));
-    let app = app(db);
+    let app = app(db.db());
 
     let (status, body) = get(&app, USER_WITH_ROW).await;
     assert_eq!(status, StatusCode::OK);
@@ -217,7 +208,7 @@ async fn get_reports_google_connected_with_account_email() {
     let (db, path) = fresh_db();
     seed_user(&path, USER_WITH_ROW, Some("gemini-2.5-pro"));
     seed_google_account(&path, USER_WITH_ROW, Some("linked@example.com"));
-    let app = app(db);
+    let app = app(db.db());
 
     let (status, body) = get(&app, USER_WITH_ROW).await;
     assert_eq!(status, StatusCode::OK);
@@ -230,7 +221,7 @@ async fn get_reports_google_connected_without_email() {
     let (db, path) = fresh_db();
     seed_user(&path, USER_WITH_ROW, Some("gemini-2.5-pro"));
     seed_google_account(&path, USER_WITH_ROW, None);
-    let app = app(db);
+    let app = app(db.db());
 
     let (status, body) = get(&app, USER_WITH_ROW).await;
     assert_eq!(status, StatusCode::OK);
@@ -249,7 +240,7 @@ async fn get_ignores_legacy_google_refresh_token_column() {
     )
     .expect("seed legacy column");
     drop(conn);
-    let app = app(db);
+    let app = app(db.db());
 
     let (status, body) = get(&app, USER_WITH_ROW).await;
     assert_eq!(status, StatusCode::OK);
@@ -264,7 +255,7 @@ async fn get_ignores_legacy_google_refresh_token_column() {
 async fn get_falls_back_to_default_model_when_column_is_null() {
     let (db, path) = fresh_db();
     seed_user(&path, USER_WITH_ROW, None);
-    let app = app(db);
+    let app = app(db.db());
 
     let (status, body) = get(&app, USER_WITH_ROW).await;
     assert_eq!(status, StatusCode::OK);
@@ -275,7 +266,7 @@ async fn get_falls_back_to_default_model_when_column_is_null() {
 async fn put_persists_model_and_get_returns_it() {
     let (db, path) = fresh_db();
     seed_user(&path, USER_WITH_ROW, Some(DEFAULT_MODEL));
-    let app = app(db);
+    let app = app(db.db());
 
     let (status, put_body) = put(&app, USER_WITH_ROW, json!({ "model": "gemini-2.5-flash" })).await;
     assert_eq!(status, StatusCode::OK);
@@ -296,7 +287,7 @@ async fn put_persists_model_and_get_returns_it() {
 async fn put_accepts_every_allowed_model() {
     let (db, path) = fresh_db();
     seed_user(&path, USER_WITH_ROW, None);
-    let app = app(db);
+    let app = app(db.db());
 
     for model in ALLOWED_MODELS {
         let (status, body) = put(&app, USER_WITH_ROW, json!({ "model": model })).await;
@@ -310,7 +301,7 @@ async fn put_accepts_every_allowed_model() {
 async fn put_rejects_model_outside_allowlist_and_keeps_stored_value() {
     let (db, path) = fresh_db();
     seed_user(&path, USER_WITH_ROW, Some("gemini-2.5-pro"));
-    let app = app(db);
+    let app = app(db.db());
 
     for bad in ["GPT-4o", "gpt-4.1", "Claude", "gemini-1.0-nonexistent"] {
         let (status, body) = put(&app, USER_WITH_ROW, json!({ "model": bad })).await;
@@ -335,7 +326,7 @@ async fn put_rejects_model_outside_allowlist_and_keeps_stored_value() {
 async fn put_ignores_legacy_generation_keys_from_cached_clients() {
     let (db, path) = fresh_db();
     seed_user(&path, USER_WITH_ROW, Some(DEFAULT_MODEL));
-    let app = app(db);
+    let app = app(db.db());
 
     // 旧 PWA は `AgentSettings` 全体（maxTokens/temperature 含む）を PUT する。
     let (status, put_body) = put(
@@ -373,7 +364,7 @@ async fn put_ignores_legacy_generation_keys_from_cached_clients() {
 async fn put_without_model_keeps_stored_model() {
     let (db, path) = fresh_db();
     seed_user(&path, USER_WITH_ROW, Some("gemini-2.5-pro"));
-    let app = app(db);
+    let app = app(db.db());
 
     let (status, body) = put(&app, USER_WITH_ROW, json!({ "persona": "簡潔に" })).await;
     assert_eq!(status, StatusCode::OK);
@@ -394,7 +385,7 @@ async fn put_without_model_keeps_stored_model() {
 async fn put_with_too_long_persona_is_rejected_without_partial_model_update() {
     let (db, path) = fresh_db();
     seed_user(&path, USER_WITH_ROW, Some(DEFAULT_MODEL));
-    let app = app(db);
+    let app = app(db.db());
 
     let too_long = "あ".repeat(PERSONA_MAX_LENGTH + 1);
     let (status, _) = put(
@@ -414,7 +405,7 @@ async fn put_with_too_long_persona_is_rejected_without_partial_model_update() {
 #[tokio::test]
 async fn put_without_users_row_is_explicit_error_and_writes_nothing() {
     let (db, path) = fresh_db();
-    let app = app(db);
+    let app = app(db.db());
 
     // モデル更新: 「保存した」と偽らず 404。
     let (status, body) = put(&app, USER_WITHOUT_ROW, json!({ "model": "gemini-2.5-pro" })).await;

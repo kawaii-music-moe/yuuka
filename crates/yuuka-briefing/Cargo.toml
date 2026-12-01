@@ -25,6 +25,7 @@ reqwest = { workspace = true }       # 定期報告の天気（Open-Meteo）/ RS
 tracing.workspace = true             # RSS のリダイレクト拒否などを記録
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tempfile.workspace = true
 tower.workspace = true
 yuuka-web = { workspace = true, features = ["test-support"] }

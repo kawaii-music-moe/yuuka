@@ -565,23 +565,16 @@ pub async fn list_oauth_server_ids(db: &Db) -> Result<Vec<i64>, DbError> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use rusqlite::Connection;
 
     use super::*;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    fn fresh_db() -> (Db, PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_mcp_repo_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        drop(Connection::open(&path).expect("create db file"));
-        let db = Db::open(&path).expect("open db");
+    fn fresh_db() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         (db, path)
     }
 

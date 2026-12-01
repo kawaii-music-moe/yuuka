@@ -691,7 +691,8 @@ pub fn js_int(value: &Value) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use rusqlite::{Connection, OptionalExtension};
     use serde_json::{json, Value};
@@ -703,19 +704,10 @@ mod tests {
         parse_capabilities, preset_id_for, revoke_credential_from_bot, revoke_mcp_from_bot,
         revoke_mcp_from_bot_any, set_bot_stopped,
     };
-    use yuuka_web::Db;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    fn fresh_db() -> (Db, std::path::PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_integrated_repo_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        drop(Connection::open(&path).expect("create db file"));
-        let db = Db::open(&path).expect("open db");
+    fn fresh_db() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         (db, path)
     }
 

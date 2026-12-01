@@ -36,6 +36,7 @@ tokio.workspace = true              # async HTTP とテスト（workspace は fe
 tracing.workspace = true            # 復号失敗等の縮退ログ（Node console.error パリティ）
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 tower = { workspace = true, features = ["util"] }
 # ルート統合テストの FakeAuth（AuthBackend 実装）が返す SessionUser/Role のため（テスト専用・

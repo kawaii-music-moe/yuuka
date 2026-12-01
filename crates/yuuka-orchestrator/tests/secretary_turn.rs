@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::{Arc, Mutex};
+use yuuka_test_support::TestDb;
 
 use async_trait::async_trait;
 use secrecy::SecretString;
@@ -21,8 +22,6 @@ use yuuka_orchestrator::{message_log, ChatEngine, GeminiFactory};
 use yuuka_tools::{NativeProvider, ToolRegistry};
 use yuuka_web::Db;
 
-static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// 事前計画（R06）の呼び出しか。計画は本編の応答・記録の対象にしない。
 fn is_planner_call(system_instruction: Option<&str>) -> bool {
     system_instruction
@@ -38,14 +37,9 @@ fn no_plan() -> GenerateContentResponse {
 }
 
 /// migrations 適用済みの一時 DB（本番 open は CREATE しないので先にファイルを作る）。
-fn fresh_db() -> (Db, std::path::PathBuf) {
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path =
-        std::env::temp_dir().join(format!("yuuka_orch_it_{}_{n}.sqlite", std::process::id()));
-    {
-        rusqlite::Connection::open(&path).expect("seed file");
-    }
-    let db = Db::open(&path).expect("open db");
+fn fresh_db() -> (TestDb, std::path::PathBuf) {
+    let db = TestDb::migrated();
+    let path = db.path().to_path_buf();
     (db, path)
 }
 
@@ -231,7 +225,7 @@ async fn receipt_draft_has_no_turn_side_effects_and_recording_uses_same_ocr() {
             is_receipt,
         });
         let engine = ChatEngine::new(
-            db,
+            db.db(),
             Some(crypto),
             ToolRegistry::new(),
             Arc::new(ReceiptFactory(backend.clone())),
@@ -335,7 +329,7 @@ async fn receipt_turn_falls_back_to_image_chat_when_ocr_rejects_image() {
             is_receipt: true,
         });
         let engine = ChatEngine::new(
-            db,
+            db.db(),
             Some(crypto),
             ToolRegistry::new(),
             Arc::new(ReceiptFactory(backend.clone())),
@@ -386,7 +380,7 @@ async fn secretary_turn_persists_and_replies() {
         Arc::new(SystemCrypto::new(SecretString::from("orch-test-secret".to_owned())).unwrap());
     seed_user_with_key(&path, &crypto, "u1");
 
-    let engine = engine_with(db, Some(crypto), "こんにちは！ご用件をどうぞ。");
+    let engine = engine_with(db.db(), Some(crypto), "こんにちは！ご用件をどうぞ。");
     let reply = engine
         .secretary_turn(
             engine
@@ -426,7 +420,7 @@ async fn embed_only_reply_does_not_persist_empty_string() {
     seed_user_with_key(&path, &crypto, "u6");
 
     let engine = engine_with(
-        db,
+        db.db(),
         Some(crypto),
         "```json\n{\"title\":\"天気\",\"description\":\"晴れ\"}\n```",
     );
@@ -470,7 +464,7 @@ async fn second_turn_sees_prior_history() {
     let crypto =
         Arc::new(SystemCrypto::new(SecretString::from("orch-test-secret".to_owned())).unwrap());
     seed_user_with_key(&path, &crypto, "u2");
-    let engine = engine_with(db, Some(crypto), "了解しました。");
+    let engine = engine_with(db.db(), Some(crypto), "了解しました。");
 
     for _ in 0..2 {
         engine
@@ -504,7 +498,7 @@ async fn missing_gemini_key_returns_warning_reply() {
     // crypto は Some でもキー行が無ければ ⚠️ 応答（Node processMessage の catch パリティ）。
     let crypto =
         Arc::new(SystemCrypto::new(SecretString::from("orch-test-secret".to_owned())).unwrap());
-    let engine = engine_with(db, Some(crypto), "unused");
+    let engine = engine_with(db.db(), Some(crypto), "unused");
 
     let reply = engine
         .secretary_turn(
@@ -558,7 +552,7 @@ async fn non_llm_error_returns_persona_styled_reply() {
     seed_user_with_key(&path, &crypto, "u4");
     break_message_logs(&path);
     let engine = engine_with(
-        db,
+        db.db(),
         Some(crypto),
         "ごめんなさい、うまく処理できませんでした…！",
     );
@@ -592,7 +586,7 @@ async fn non_llm_error_without_key_falls_back_to_fixed_error() {
     break_message_logs(&path);
     let crypto =
         Arc::new(SystemCrypto::new(SecretString::from("orch-test-secret".to_owned())).unwrap());
-    let engine = engine_with(db, Some(crypto), "unused");
+    let engine = engine_with(db.db(), Some(crypto), "unused");
 
     let result = engine
         .secretary_turn(
@@ -639,7 +633,7 @@ async fn secretary_turn_pwa_persists_under_pwa_source() {
         Arc::new(SystemCrypto::new(SecretString::from("orch-test-secret".to_owned())).unwrap());
     seed_user_with_key(&path, &crypto, "u6");
     let engine = engine_with(
-        db.clone(),
+        db.db(),
         Some(crypto),
         "PWAからのご用件ですね、承知しました。",
     );
@@ -694,7 +688,7 @@ async fn secretary_turn_pwa_context_is_isolated_from_discord() {
     let crypto =
         Arc::new(SystemCrypto::new(SecretString::from("orch-test-secret".to_owned())).unwrap());
     seed_user_with_key(&path, &crypto, "u7");
-    let engine = engine_with(db.clone(), Some(crypto), "了解しました。");
+    let engine = engine_with(db.db(), Some(crypto), "了解しました。");
 
     // Discord 経路で 1 ターン。
     engine
@@ -818,7 +812,7 @@ async fn secretary_turn_pwa_does_not_resave_the_accepted_user_message() {
     seed_user_with_key(&path, &crypto, "u10");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let engine = ChatEngine::new(
-        db.clone(),
+        db.db(),
         Some(crypto),
         ToolRegistry::new(),
         Arc::new(RecordingFactory {
@@ -889,7 +883,7 @@ async fn secretary_turn_discord_saves_the_user_message_exactly_once() {
     seed_user_with_key(&path, &crypto, "u11");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let engine = ChatEngine::new(
-        db,
+        db.db(),
         Some(crypto),
         ToolRegistry::new(),
         Arc::new(RecordingFactory {
@@ -1059,7 +1053,7 @@ async fn captured_turn(bot_id: &BotId, seed_bot: bool) -> (String, Vec<String>) 
     }
     let seen = Arc::new(Mutex::new(None));
     let engine = ChatEngine::new(
-        db,
+        db.db(),
         Some(crypto),
         registry_with_secretary_and_core_tools(),
         Arc::new(CapturingFactory { seen: seen.clone() }),
@@ -1146,12 +1140,21 @@ impl GeminiFactory for AttachmentFactory {
         }))
     }
 }
-fn attachment_engine() -> (ChatEngine, Vec<yuuka_core::tool::ConversationAttachment>) {
+/// 返す `TestDb` は engine が使う一時 DB。テスト中は保持しておくこと。
+fn attachment_engine() -> (
+    ChatEngine,
+    Vec<yuuka_core::tool::ConversationAttachment>,
+    TestDb,
+) {
     attachment_engine_with(Arc::new(AttachmentFactory))
 }
 fn attachment_engine_with(
     factory: Arc<dyn GeminiFactory>,
-) -> (ChatEngine, Vec<yuuka_core::tool::ConversationAttachment>) {
+) -> (
+    ChatEngine,
+    Vec<yuuka_core::tool::ConversationAttachment>,
+    TestDb,
+) {
     let (db, path) = fresh_db();
     let crypto =
         Arc::new(SystemCrypto::new(SecretString::from("attachment-test".to_owned())).unwrap());
@@ -1167,7 +1170,7 @@ fn attachment_engine_with(
         .with_tool(Arc::new(AttachmentProbe))
         .unwrap();
     let engine = ChatEngine::new(
-        db,
+        db.db(),
         Some(crypto),
         ToolRegistry::new().with_provider(Arc::new(provider)),
         factory,
@@ -1187,7 +1190,7 @@ fn attachment_engine_with(
             },
         )
         .collect();
-    (engine, attachments)
+    (engine, attachments, db)
 }
 
 struct NoopDelivery;
@@ -1263,7 +1266,7 @@ async fn receipt_path_keeps_timeline_attachment_catalog() {
             is_receipt,
             calls: Mutex::new(Vec::new()),
         });
-        let (engine, attachments) =
+        let (engine, attachments, _db) =
             attachment_engine_with(Arc::new(ReceiptAttachmentFactory(backend.clone())));
         let reply = engine
             .parse_receipt(
@@ -1312,7 +1315,7 @@ async fn receipt_path_keeps_timeline_attachment_catalog() {
 
 #[tokio::test]
 async fn secretary_fc_receives_trusted_attachment_catalog_in_order() {
-    let (engine, attachments) = attachment_engine();
+    let (engine, attachments, _db) = attachment_engine();
     let reply = engine
         .secretary_turn(
             engine

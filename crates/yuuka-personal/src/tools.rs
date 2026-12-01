@@ -737,30 +737,20 @@ impl Tool for AppendContextNoteTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use rusqlite::Connection;
     use yuuka_core::{BotId, UserId};
 
     use super::*;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
     // 実効スキーマは `Db::open`（= run_migrations）が V17__baseline.sql を丸ごと適用して作る
     // （contacts + clipboard_entries を含む）。部分 DDL は後続 INDEX と衝突しうるため空ファイルから
     // マイグレーションに一任する（他ドメインのテストと同方針）。
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_personal_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = Connection::open(&path).unwrap();
-            drop(conn);
-        }
-        let db = Db::open(&path).unwrap();
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         // contacts/clipboard_entries は users への FK を張るため、対象ユーザーを先に作る。
         {
             let conn = Connection::open(&path).unwrap();
@@ -790,7 +780,7 @@ mod tests {
     #[tokio::test]
     async fn add_list_update_delete_roundtrip() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -873,7 +863,7 @@ mod tests {
     #[tokio::test]
     async fn add_validates_name_and_birthday() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addContact");
 
         // name 欠落 → fail。
@@ -903,7 +893,7 @@ mod tests {
     #[tokio::test]
     async fn scope_isolation_across_users() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addContact");
         let list = find(&tools, "listContacts");
 
@@ -919,7 +909,7 @@ mod tests {
     #[tokio::test]
     async fn clipboard_add_list_delete_roundtrip() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
 
         // 3 ツールが bare 名で登録されている。
         let names: Vec<String> = tools
@@ -996,7 +986,7 @@ mod tests {
     #[tokio::test]
     async fn clipboard_scope_isolation() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addClipboardEntry");
         let list = find(&tools, "listClipboardEntries");
 
@@ -1012,7 +1002,7 @@ mod tests {
     #[tokio::test]
     async fn context_note_get_set_append() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let get = find(&tools, "getContextNote");
         let set = find(&tools, "setContextNote");
         let append = find(&tools, "appendContextNote");
@@ -1060,7 +1050,7 @@ mod tests {
     #[tokio::test]
     async fn search_contacts_matches_fields() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addContact");
         let search = find(&tools, "searchContacts");
 

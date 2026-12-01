@@ -33,6 +33,7 @@ tokio.workspace = true              # シナプス抽出の fire-and-forget（sp
 tracing.workspace = true
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 tower.workspace = true
 yuuka-types.workspace = true

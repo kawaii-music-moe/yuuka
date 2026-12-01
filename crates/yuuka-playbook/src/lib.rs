@@ -46,17 +46,15 @@ pub fn export_bindings(base_dir: &Path) -> Result<(), ts_rs::ExportError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-    use yuuka_core::{AuthError, BotId, UserId, UserScope};
-    use yuuka_types::{Role, SessionUser};
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb, TestResponse};
+
+    use axum::http::StatusCode;
+
+    use yuuka_core::{BotId, UserId, UserScope};
+
     use yuuka_web::test_support::{with_bot_query, TEST_BOT_ID};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_web::{AppState, WebConfig};
 
     use crate::dto::{NewPlaybook, NewSchedule};
     use crate::repo::PlaybookRepo;
@@ -69,8 +67,6 @@ mod tests {
             enabled,
         }
     }
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     // playbook の FK 無し単体fixture（enabled 0/1・UNIQUE(user_id,playbook_name)・
     // bot_id 列は保持し、DEFAULT は置かない）。
@@ -113,23 +109,13 @@ mod tests {
         bot_id TEXT NOT NULL
     );";
 
-    fn seed_db_with_path() -> (Db, std::path::PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_playbook_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let mut conn = rusqlite::Connection::open(&path).expect("seed db");
-            // Install the isolated unit schema after migrating the real schema (SD07).
-            yuuka_db::run_migrations(&mut conn).expect("migrate before unit fixture");
-            conn.execute_batch(PLAYBOOKS_DDL).expect("create playbooks");
-        }
-        let db = Db::open(&path).expect("open db");
+    fn seed_db_with_path() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::with_unit_ddl(&[PLAYBOOKS_DDL]);
+        let path = db.path().to_path_buf();
         (db, path)
     }
 
-    fn seed_db() -> Db {
+    fn seed_db() -> TestDb {
         seed_db_with_path().0
     }
 
@@ -398,69 +384,30 @@ mod tests {
         assert!(s1.iter().all(|r| r.schedule_id == 1));
     }
 
-    struct FakeAuth {
-        user: SessionUser,
-    }
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| self.user.clone()))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    async fn app() -> axum::Router {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
+    async fn app() -> TestApp {
+        let auth = FakeAuth::default().into_backend();
         let db = seed_db();
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
-        let state = AppState::new(auth, WebConfig::default(), db);
-        with_bot_query(super::routes().with_state(state), TEST_BOT_ID)
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db)
     }
 
     #[tokio::test]
     async fn route_save_then_list() {
         let app = app().await;
         let save = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/playbooks/save")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"name":"hello","title":"Hi","keywords":["home"],"steps":"do it"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(save.status(), StatusCode::OK);
+            .post("/api/playbooks/save")
+            .json(r#"{"name":"hello","title":"Hi","keywords":["home"],"steps":"do it"}"#)
+            .await;
+        assert_eq!(save.status, StatusCode::OK);
 
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/playbooks")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/playbooks").await;
+        assert_eq!(list.status, StatusCode::OK);
+        let j = list.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["playbooks"][0]["name"], serde_json::json!("hello"));
         assert_eq!(j["playbooks"][0]["keywords"][0], serde_json::json!("home"));
@@ -473,45 +420,18 @@ mod tests {
 
     #[tokio::test]
     async fn route_requires_auth() {
-        let resp = app()
-            .await
-            .oneshot(
-                Request::builder()
-                    .uri("/api/playbooks")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let resp = app().await.get("/api/playbooks").anonymous().await;
+        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
     }
 
     // ── 定期実行スケジュール / 実行履歴（route レベル） ──
 
-    async fn post_json(
-        app: &axum::Router,
-        uri: &str,
-        body: &'static str,
-    ) -> axum::response::Response {
-        app.clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
+    async fn post_json(app: &TestApp, uri: &str, body: &'static str) -> TestResponse {
+        app.post(uri).json(body).await
     }
 
-    async fn body_json(resp: axum::response::Response) -> serde_json::Value {
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+    async fn body_json(resp: TestResponse) -> serde_json::Value {
+        resp.json()
     }
 
     #[tokio::test]
@@ -524,7 +444,7 @@ mod tests {
             r#"{"name":"daily","title":"Daily","steps":"go"}"#,
         )
         .await;
-        assert_eq!(pb.status(), StatusCode::OK);
+        assert_eq!(pb.status, StatusCode::OK);
 
         // schedules/save 成功 → 200 + {success, message, schedule}。
         let save = post_json(
@@ -533,7 +453,7 @@ mod tests {
             r#"{"playbook_name":"daily","cron_expression":"0 8 * * *"}"#,
         )
         .await;
-        assert_eq!(save.status(), StatusCode::OK);
+        assert_eq!(save.status, StatusCode::OK);
         let sj = body_json(save).await;
         assert_eq!(sj["success"], serde_json::json!(true));
         assert_eq!(
@@ -547,18 +467,8 @@ mod tests {
         let id = sj["schedule"]["id"].as_i64().expect("id");
 
         // schedules 一覧に 1 件。
-        let list = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/playbooks/schedules")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
+        let list = app.get("/api/playbooks/schedules").await;
+        assert_eq!(list.status, StatusCode::OK);
         let lj = body_json(list).await;
         assert_eq!(lj["schedules"].as_array().unwrap().len(), 1);
 
@@ -571,7 +481,7 @@ mod tests {
         )
         .await;
         assert_eq!(id, 1);
-        assert_eq!(toggle.status(), StatusCode::OK);
+        assert_eq!(toggle.status, StatusCode::OK);
         let tj = body_json(toggle).await;
         assert_eq!(
             tj["message"],
@@ -580,7 +490,7 @@ mod tests {
 
         // delete → 200 + 削除メッセージ。
         let del = post_json(&app, "/api/playbooks/schedules/delete", r#"{"id":1}"#).await;
-        assert_eq!(del.status(), StatusCode::OK);
+        assert_eq!(del.status, StatusCode::OK);
         let dj = body_json(del).await;
         assert_eq!(
             dj["message"],
@@ -597,7 +507,7 @@ mod tests {
             r#"{"playbook_name":"","cron_expression":""}"#,
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
         let j = body_json(resp).await;
         assert_eq!(j["success"], serde_json::json!(false));
         assert_eq!(
@@ -615,7 +525,7 @@ mod tests {
             r#"{"playbook_name":"ghost","cron_expression":"0 8 * * *"}"#,
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
         let j = body_json(resp).await;
         assert_eq!(
             j["message"],
@@ -633,7 +543,7 @@ mod tests {
             r#"{"playbook_name":"ghost","cron_expression":"99 99 * * *"}"#,
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
         let j = body_json(resp).await;
         assert_eq!(j["message"], serde_json::json!("無効なcron式です。"));
     }
@@ -647,7 +557,7 @@ mod tests {
             r#"{"enabled":true}"#,
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
         let j = body_json(resp).await;
         assert_eq!(j["message"], serde_json::json!("idは必須です。"));
     }
@@ -656,7 +566,7 @@ mod tests {
     async fn route_delete_missing_id_400() {
         let app = app().await;
         let resp = post_json(&app, "/api/playbooks/schedules/delete", r#"{}"#).await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
         let j = body_json(resp).await;
         assert_eq!(j["message"], serde_json::json!("idは必須です。"));
     }
@@ -670,7 +580,7 @@ mod tests {
             r#"{"id":999,"enabled":true}"#,
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
         let j = body_json(resp).await;
         assert_eq!(
             j["message"],
@@ -681,17 +591,8 @@ mod tests {
     #[tokio::test]
     async fn route_runs_empty_ok() {
         let app = app().await;
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/playbooks/runs")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        let resp = app.get("/api/playbooks/runs").await;
+        assert_eq!(resp.status, StatusCode::OK);
         let j = body_json(resp).await;
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["runs"].as_array().unwrap().len(), 0);

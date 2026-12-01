@@ -277,95 +277,49 @@ fn server_error(err: &DbError) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
     use std::sync::Arc;
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
 
     use async_trait::async_trait;
-    use axum::body::{to_bytes, Body};
-    use axum::http::{Request, StatusCode};
+
+    use axum::http::StatusCode;
     use serde_json::{json, Value};
-    use tower::ServiceExt;
-    use yuuka_core::AuthError;
-    use yuuka_types::{Role, SessionUser};
+
     use yuuka_web::test_support::{with_bot_query, TEST_BOT_ID};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct FakeAuth;
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(match token {
-                "good" => Some(SessionUser {
-                    user_id: "u".to_owned(),
-                    username: "u".to_owned(),
-                    role: Role::User,
-                }),
-                _ => None,
-            })
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
+    use yuuka_web::{AppState, WebConfig};
 
     // 空ファイル → Db::open が実スキーマを流す（periodic_reports/users を含む）。
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_periodic_report_routes_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        drop(rusqlite::Connection::open(&path).expect("create empty db file"));
-        let db = Db::open(&path).expect("open db");
-        let conn = rusqlite::Connection::open(&path).expect("seed user conn");
-        conn.execute(
-            "INSERT OR IGNORE INTO users (id, username, salt) VALUES ('u', 'u', 'x')",
-            [],
-        )
-        .expect("seed user");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&["u"]);
         db
     }
 
-    async fn app_with(runner: Arc<dyn super::DeliveryRunner>) -> axum::Router {
+    async fn app_with(runner: Arc<dyn super::DeliveryRunner>) -> TestApp {
         let db = seed_db();
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db);
-        with_bot_query(super::routes_with(runner).with_state(state), TEST_BOT_ID)
+        let state = AppState::new(
+            FakeAuth::default().into_backend(),
+            WebConfig::default(),
+            db.db(),
+        );
+        TestApp::from_router(with_bot_query(
+            super::routes_with(runner).with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db)
     }
 
-    async fn app() -> axum::Router {
+    async fn app() -> TestApp {
         app_with(Arc::new(super::NullDeliveryRunner)).await
     }
 
-    async fn send(app: &axum::Router, method: &str, uri: &str, body: &str) -> (StatusCode, Value) {
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_owned()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let json = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        (status, json)
+    async fn send(app: &TestApp, method: &str, uri: &str, body: &str) -> (StatusCode, Value) {
+        yuuka_test_support::send(app, method, uri, yuuka_test_support::GOOD_TOKEN, body).await
     }
 
-    async fn post(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) {
+    async fn post(app: &TestApp, uri: &str, body: Value) -> (StatusCode, Value) {
         send(app, "POST", uri, &body.to_string()).await
     }
 

@@ -43,22 +43,19 @@ pub fn export_bindings(base_dir: &Path) -> Result<(), ts_rs::ExportError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
+    use std::sync::Arc;
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
+
+    use axum::http::StatusCode;
     use rusqlite::params;
-    use tower::ServiceExt;
-    use yuuka_core::{AuthError, BotId, UserId, UserScope};
-    use yuuka_types::{Role, SessionUser};
+
+    use yuuka_core::{BotId, UserId, UserScope};
+
     use yuuka_web::test_support::{with_bot_query, TEST_BOT_ID};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_web::{AppState, WebConfig};
 
     use crate::repo::CredentialRepo;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     /// Node migrations.ts の credentials 表と一致（暗号化列を含む・SELECT はしない）。
     const CREDENTIALS_DDL: &str = "CREATE TABLE credentials (
@@ -135,38 +132,22 @@ mod tests {
 
     // ── route テスト ────────────────────────────────────────────────────────
 
-    struct FakeAuth {
-        user: SessionUser,
-    }
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| self.user.clone()))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    async fn app_with(db: Db) -> axum::Router {
+    async fn app_with(db: TestDb) -> TestApp {
         app_with_crypto(db, None).await
     }
 
     async fn app_with_crypto(
-        db: Db,
+        db: TestDb,
         crypto: Option<Arc<yuuka_crypto::SystemCrypto>>,
-    ) -> axum::Router {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
+    ) -> TestApp {
+        let auth = FakeAuth::default().into_backend();
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
-        let state = AppState::new(auth, WebConfig::default(), db);
-        with_bot_query(super::routes_with(crypto).with_state(state), TEST_BOT_ID)
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        TestApp::from_router(with_bot_query(
+            super::routes_with(crypto).with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db)
     }
 
     #[tokio::test]
@@ -177,21 +158,9 @@ mod tests {
         grant_at(&path, TEST_BOT_ID, "u", "github");
         let app = app_with(db).await;
 
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/credentials")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/credentials").await;
+        assert_eq!(list.status, StatusCode::OK);
+        let j = list.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(
             j["credentials"][0]["service_name"],
@@ -215,20 +184,8 @@ mod tests {
         grant_at(&path, TEST_BOT_ID, "u", "github");
         let app = app_with(db).await;
 
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/credentials")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/credentials").await;
+        let j = list.json();
         let arr = j["credentials"].as_array().unwrap();
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["service_name"], serde_json::json!("github"));
@@ -242,36 +199,15 @@ mod tests {
         let app = app_with(db).await;
 
         let del = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/credentials/delete")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"serviceName":"GitHub"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(del.status(), StatusCode::OK);
+            .post("/api/credentials/delete")
+            .json(r#"{"serviceName":"GitHub"}"#)
+            .await;
+        assert_eq!(del.status, StatusCode::OK);
         // 削除に伴い利用許可も掃除される（同名再登録時の許可復活を防ぐ）。
         assert!(granted_bots(&path, "u", "github").is_empty());
 
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/credentials")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/credentials").await;
+        let j = list.json();
         assert!(j["credentials"].as_array().unwrap().is_empty());
     }
 
@@ -282,22 +218,11 @@ mod tests {
         let (db, _path) = seed_db_at();
         let app = app_with(db).await;
         let del = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/credentials/delete")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"serviceName":"nope"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(del.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(del.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/credentials/delete")
+            .json(r#"{"serviceName":"nope"}"#)
+            .await;
+        assert_eq!(del.status, StatusCode::OK);
+        let j = del.json();
         assert_eq!(j["success"], serde_json::json!(false));
         assert!(j["deletedServiceName"].is_null());
         assert!(j["deleted_service_name"].is_null());
@@ -312,60 +237,28 @@ mod tests {
 
         // 空文字 → 400 + 日本語メッセージ。
         let empty = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/credentials/delete")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"serviceName":""}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(empty.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/credentials/delete")
+            .json(r#"{"serviceName":""}"#)
+            .await;
+        assert_eq!(empty.status, StatusCode::BAD_REQUEST);
+        let j = empty.json();
         assert_eq!(j["message"], serde_json::json!("サービス名は必須です。"));
 
         // 空白のみ → 200 {success:false}（no-op・400 にしない）。
         let ws = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/credentials/delete")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"serviceName":"   "}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(ws.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(ws.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/credentials/delete")
+            .json(r#"{"serviceName":"   "}"#)
+            .await;
+        assert_eq!(ws.status, StatusCode::OK);
+        let j = ws.json();
         assert_eq!(j["success"], serde_json::json!(false));
     }
 
     #[tokio::test]
     async fn route_requires_auth() {
         let (db, _path) = seed_db_at();
-        let resp = app_with(db)
-            .await
-            .oneshot(
-                Request::builder()
-                    .uri("/api/credentials")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let resp = app_with(db).await.get("/api/credentials").anonymous().await;
+        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
     }
 
     /// register: 暗号化保存 + owner 本人の全 Bot（b1・テスト用 Bot。持ち主でも system_default は除く）へ付与 + GET 一覧へ反映。
@@ -398,46 +291,17 @@ mod tests {
 
         // 必須欠落 → 400 {success:false, message}。
         let bad = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/credentials/register")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"serviceName":"GitHub"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(bad.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/credentials/register")
+            .json(r#"{"serviceName":"GitHub"}"#)
+            .await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+        let j = bad.json();
         assert_eq!(j["success"], serde_json::json!(false));
 
         // 正常登録 → 200 success:true・正規化(github)保存・owner 全 Bot へ付与。
-        let ok = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/credentials/register")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"serviceName":"  GitHub ","username":"me","password":"pw","url":"https://gh.test"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(ok.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(ok.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let ok = app.post("/api/credentials/register").json(r#"{"serviceName":"  GitHub ","username":"me","password":"pw","url":"https://gh.test"}"#,).await;
+        assert_eq!(ok.status, StatusCode::OK);
+        let j = ok.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(
             granted_bots(&path, "u", "github"),
@@ -445,20 +309,8 @@ mod tests {
         );
 
         // GET 一覧へ反映（テスト用 Bot へ許可済み）。暗号化列は出ない。
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/credentials")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/credentials").await;
+        let j = list.json();
         let arr = j["credentials"].as_array().unwrap();
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["service_name"], serde_json::json!("github"));
@@ -467,18 +319,9 @@ mod tests {
 
     // ── テスト用ヘルパ（seed パスを明示保持して直挿しする） ─────────────────
 
-    fn seed_db_at() -> (Db, std::path::PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_credential_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed db");
-            conn.execute_batch(CREDENTIALS_DDL)
-                .expect("create credentials");
-        }
-        let db = Db::open(&path).expect("open db");
+    fn seed_db_at() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::with_ddl(&[CREDENTIALS_DDL]);
+        let path = db.path().to_path_buf();
         (db, path)
     }
 

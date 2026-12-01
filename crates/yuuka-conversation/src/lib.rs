@@ -298,21 +298,11 @@ fn opt_str(args: &Value, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yuuka_test_support::TestDb;
 
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_conv_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         {
             let conn = rusqlite::Connection::open(&path).expect("seed conn");
             conn.execute(
@@ -387,7 +377,7 @@ mod tests {
     #[tokio::test]
     async fn tool_validates_and_returns_chronological() {
         let db = seed_db();
-        let tool_set = tools(db).unwrap();
+        let tool_set = tools(db.db()).unwrap();
         let tool = &tool_set[0];
         assert_eq!(tool.exposure().capability, Some("memory"));
 
