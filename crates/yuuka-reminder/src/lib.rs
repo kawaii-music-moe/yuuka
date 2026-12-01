@@ -303,12 +303,6 @@ mod tests {
         assert!(j["reminders"][0]["bot_id"].is_null());
     }
 
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app().await.get("/api/reminders").anonymous().await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
-    }
-
     /// wire 契約ロック（**非対称の例外**）: reminder の入力は例外的に **snake_case**。
     /// Node は `ctx.body.trigger_at` / `ctx.body.repeat_rule` を読み、フロントも snake_case を送る。
     /// `NewReminder` に `#[serde(rename_all = "camelCase")]` を付けると契約が壊れるため、誤って

@@ -242,12 +242,6 @@ mod tests {
         assert_eq!(resp.status, StatusCode::BAD_REQUEST);
     }
 
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app().await.get("/api/contacts").anonymous().await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
-    }
-
     /// wire 契約の直接凍結: `contactInfo` は camelCase で受理し、snake_case は拾わない。
     #[test]
     fn new_contact_wire_contract_camelcase() {
@@ -440,11 +434,5 @@ mod tests {
         let j = resp.json();
         assert_eq!(j["success"], serde_json::json!(false));
         assert_eq!(j["message"], serde_json::json!("メモが見つかりません。"));
-    }
-
-    #[tokio::test]
-    async fn route_clipboard_requires_auth() {
-        let resp = app().await.get("/api/clipboard").anonymous().await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
     }
 }

@@ -286,6 +286,35 @@ mod tests {
         TestApp::from_router(router).keep_db(db)
     }
 
+    /// 本番と同じ組み立てのルータで、各ドメインの代表ルートが未認証を 401 で弾く。
+    /// （以前は各クレートが 1 ルートずつ同じ形のテストを持っていたものを、ここに集約した。）
+    #[tokio::test]
+    async fn domain_routes_require_auth() {
+        let app = app();
+        for (method, uri) in [
+            ("GET", "/api/tasks"),
+            ("GET", "/api/expenses"),
+            ("GET", "/api/schedules"),
+            ("GET", "/api/reminders"),
+            ("GET", "/api/playbooks"),
+            ("GET", "/api/personas"),
+            ("GET", "/api/contacts"),
+            ("GET", "/api/clipboard"),
+            ("GET", "/api/credentials"),
+            ("GET", "/api/timeline/day?date=2026-07-06"),
+            ("POST", "/api/timeline/plan"),
+        ] {
+            let req = app.request(method, uri).anonymous();
+            let req = if method == "POST" {
+                req.json(r#"{"date":"2026-07-06","type":"event","title":"x"}"#)
+            } else {
+                req
+            };
+            let resp = req.await;
+            assert_eq!(resp.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        }
+    }
+
     #[tokio::test]
     async fn merged_app_serves_framework_and_domain_routes() {
         // framework route /api/me（web）。

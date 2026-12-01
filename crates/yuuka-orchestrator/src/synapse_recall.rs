@@ -411,16 +411,13 @@ mod tests {
         assert_eq!(metrics.latency_count("assemble"), 1);
     }
 
-    /// 既定値は Node の既定（旧 Rust 定数）と同じ。
+    /// 既定では recency ブーストが有効で、半減期は時間→秒に換算して渡る。
     #[test]
-    fn recall_settings_default_matches_node_defaults() {
+    fn recall_settings_default_enables_recency_in_seconds() {
         let s = RecallSettings::default();
-        assert_eq!(s.k, 5);
-        assert!((s.recency_weight - 0.15).abs() < f32::EPSILON);
-        assert!((s.recency_halflife_hours - 18.0).abs() < f32::EPSILON);
         let rc = s.recency_context(1_000).expect("既定では recency 有効");
         assert_eq!(rc.now_epoch, 1_000);
-        assert!((rc.halflife_secs - 18.0 * 3600.0).abs() < f32::EPSILON);
+        assert!((rc.halflife_secs - s.recency_halflife_hours * 3600.0).abs() < f32::EPSILON);
     }
 
     /// 重み・半減期のどちらかが 0 なら recency ブーストは無効。

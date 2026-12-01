@@ -644,7 +644,7 @@ mod tests {
 
     #[test]
     fn short_input_below_min_len_skipped() {
-        // MIN_USER_TEXT_LEN=8 未満は足切り（trimmed.chars().count()）。
-        assert!("好き".chars().count() < MIN_USER_TEXT_LEN);
+        // 意味マーカー（好き）を含んでも、trim 後の文字数が MIN_USER_TEXT_LEN 未満なら足切り。
+        assert_eq!(screen("  好きです  "), Screen::Skip("short"));
     }
 }

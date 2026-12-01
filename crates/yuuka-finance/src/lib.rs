@@ -350,12 +350,6 @@ mod tests {
         assert_eq!(resp.status, StatusCode::BAD_REQUEST);
     }
 
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app().await.get("/api/expenses").anonymous().await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
-    }
-
     // ── ヘルパ（消込テスト用の直挿し／検査）──────────────────────────────────
 
     /// 支払い予定を1件挿入し（user=u/test_bot）、任意で紐付き未完了 ToDo を作る。

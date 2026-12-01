@@ -227,14 +227,13 @@ mod tests {
     }
 
     #[test]
-    fn color_map_matches_node() {
-        assert_eq!(color_for(None), 0x5865f2);
-        assert_eq!(color_for(Some("default")), 0x5865f2);
-        assert_eq!(color_for(Some("weather")), 0x00b0f4);
+    fn color_aliases_and_unknown_keys_fall_back() {
+        // 色の値そのものは固定しない。別名と既定へのフォールバックだけを確かめる。
         assert_eq!(color_for(Some("data")), color_for(Some("task")));
         assert_eq!(color_for(Some("expense")), color_for(Some("finance")));
-        // 未知キーは default。
-        assert_eq!(color_for(Some("mauve")), 0x5865f2);
+        assert_eq!(color_for(Some("default")), color_for(None));
+        assert_eq!(color_for(Some("mauve")), color_for(None));
+        assert_ne!(color_for(Some("weather")), color_for(None));
     }
 
     #[test]

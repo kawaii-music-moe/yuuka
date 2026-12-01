@@ -254,13 +254,6 @@ mod tests {
         assert_eq!(j["success"], serde_json::json!(false));
     }
 
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let (db, _path) = seed_db_at();
-        let resp = app_with(db).await.get("/api/credentials").anonymous().await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
-    }
-
     /// register: 暗号化保存 + owner 本人の全 Bot（b1・テスト用 Bot。持ち主でも system_default は除く）へ付与 + GET 一覧へ反映。
     /// 必須欠落は Node と同じ 400 `{success:false}`。
     #[tokio::test]
