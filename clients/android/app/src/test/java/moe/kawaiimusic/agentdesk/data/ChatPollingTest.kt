@@ -80,4 +80,36 @@ class ChatPollingTest {
         }
         assertTrue("delay is capped at 5s", clock.sleeps.all { it <= CHAT_POLL_MAX_DELAY_MS })
     }
+
+    @Test
+    fun reportsActivityEachPollAndIgnoresActivityErrors() = runTest {
+        val clock = Clock()
+        var calls = 0
+        val seen = mutableListOf<ChatActivity>()
+        val reply = pollForChatReply(
+            listMessages = { if (calls < 3) emptyList() else listOf(msg("9", ChatRole.Agent)) },
+            sinceId = "8",
+            sleep = clock::sleep,
+            now = { clock.now },
+            getActivity = {
+                calls++
+                when (calls) {
+                    1 -> ChatActivity("thinking")
+                    2 -> throw ApiException("404", status = 404)
+                    else -> ChatActivity("tool", "searchWeb")
+                }
+            },
+            onActivity = { seen += it },
+        )
+        assertEquals("9", reply.id)
+        assertEquals(listOf(ChatActivity("thinking"), ChatActivity("tool", "searchWeb")), seen)
+    }
+
+    @Test
+    fun describesActivityWithAgentAndToolName() {
+        assertEquals("ユウカがsearchWebを呼び出し中...", describeChatActivity("ユウカ", ChatActivity("tool", "searchWeb")))
+        assertEquals("ユウカが入力中...", describeChatActivity("ユウカ", ChatActivity("writing")))
+        assertEquals("ユウカが入力中...", describeChatActivity("ユウカ", null))
+        assertEquals("エージェントが入力中...", describeChatActivity(" ", ChatActivity("tool")))
+    }
 }

@@ -127,19 +127,19 @@ onBeforeUnmount(() => pending.value.forEach(release));
 
 <style scoped>
 /* Discord 風の角丸の入力バー。添付はバーの上にサムネイルで並べる。 */
-.composer { margin-top: 8px; border-radius: 8px; background: #2a2a2a; }
-.bar { display: flex; align-items: flex-end; gap: 2px; padding: 4px 6px; }
+.composer { margin-top: 8px; border-radius: 26px; background: #2a2a2a; border: 1px solid var(--line); }
+.bar { display: flex; align-items: flex-end; gap: 2px; padding: 4px 8px; }
 .bar textarea { flex: 1; min-width: 0; max-height: 200px; padding: 11px 6px; border: 0; resize: none; outline: 0; background: transparent; color: var(--text-high); line-height: 1.5; overflow-y: auto; }
 .bar textarea::placeholder { color: var(--text-medium); }
-.icon-button { flex: none; width: 40px; height: 40px; margin-bottom: 2px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; }
+.icon-button { flex: none; width: 40px; height: 40px; margin-bottom: 2px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; }
 .icon-button:hover:not(:disabled) { background: rgba(255,255,255,.06); }
 .icon-button:disabled { opacity: .5; cursor: default; }
 .attach { color: var(--text-medium); }
 .attach:hover:not(:disabled) { color: var(--text-high); }
 .send { color: var(--primary); }
 .file-input { display: none; }
-.pending { display: flex; gap: 8px; overflow-x: auto; margin: 0; padding: 10px 10px 4px; list-style: none; }
-.pending li { position: relative; flex: none; width: 88px; height: 88px; border-radius: 6px; overflow: hidden; background: #1d1d1d; border: 1px solid var(--line); }
+.pending { display: flex; gap: 8px; overflow-x: auto; margin: 0; padding: 12px 16px 4px; list-style: none; }
+.pending li { position: relative; flex: none; width: 88px; height: 88px; border-radius: 12px; overflow: hidden; background: #1d1d1d; border: 1px solid var(--line); }
 .pending img { width: 100%; height: 100%; object-fit: cover; }
 .pending .file { height: 100%; display: grid; place-items: center; align-content: center; gap: 4px; padding: 6px; color: var(--text-medium); }
 .pending .file small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }

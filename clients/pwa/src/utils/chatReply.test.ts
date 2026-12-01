@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ChatReplyTimeoutError } from "../api/chatPolling";
 import { ApiError } from "../api/http";
-import { describeChatError } from "./chatReply";
+import { describeChatActivity, describeChatError } from "./chatReply";
 
 const timeout = "待ちきれませんでした";
 
@@ -49,6 +49,40 @@ describe("describeChatError", () => {
 		assert.equal(
 			describeChatError("unknown", { timeout, detail: true }),
 			"メッセージを送信できませんでした。",
+		);
+	});
+});
+
+describe("describeChatActivity", () => {
+	it("shows which tool the agent is calling", () => {
+		assert.equal(
+			describeChatActivity("ユウカ", { state: "tool", tool: "searchWeb" }),
+			"ユウカがsearchWebを呼び出し中...",
+		);
+	});
+
+	it("shows typing for other states and before the first status arrives", () => {
+		for (const activity of [
+			undefined,
+			{ state: "thinking" as const },
+			{ state: "writing" as const },
+			{ state: "idle" as const },
+			{ state: "tool" as const },
+		])
+			assert.equal(
+				describeChatActivity("ユウカ", activity),
+				"ユウカが入力中...",
+			);
+	});
+
+	it("falls back to a generic name", () => {
+		assert.equal(
+			describeChatActivity(undefined, undefined),
+			"エージェントが入力中...",
+		);
+		assert.equal(
+			describeChatActivity("  ", undefined),
+			"エージェントが入力中...",
 		);
 	});
 });

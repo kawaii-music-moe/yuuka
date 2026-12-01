@@ -31,16 +31,21 @@ interface AgentGateway {
      * メッセージ（本文と添付）を送り、エージェントの応答が届くまで待って返す（`202` + 履歴のポーリング）。本文が空でも
      * 添付があれば送れる。数十秒〜数分かかりうる。同期的に拒否された場合（空・キー未設定 400 / 処理中 409 /
      * 大きすぎる 413 / レート制限 429）は [ApiException]（`serverMessage` に案内文）で即座に失敗する。
-     * 待ちきれなければ [ChatReplyTimeoutException]。
+     * 待ちきれなければ [ChatReplyTimeoutException]。`onActivity` で待機中の進行状況（ツール実行中など）を受け取れる。
      */
     suspend fun sendChatMessage(
         content: String,
         attachments: List<ChatAttachment> = emptyList(),
         onTick: ChatPollTick? = null,
+        onActivity: ChatActivityListener? = null,
     ): ChatMessage
 
     /** 送信済みだが応答待ちのターン（再起動後など）の応答を待つ。`sinceId` は最後に見えた id。 */
-    suspend fun waitForChatReply(sinceId: String, onTick: ChatPollTick? = null): ChatMessage
+    suspend fun waitForChatReply(
+        sinceId: String,
+        onTick: ChatPollTick? = null,
+        onActivity: ChatActivityListener? = null,
+    ): ChatMessage
 
     /** 音声チャットの声（ユーザー本人のもの・エージェントに依らない）。 */
     suspend fun listVoices(): List<Voice>
@@ -94,14 +99,21 @@ class HttpAgentGateway(
         api.send("POST", c("/api/client/finance/receipt"), image, slow = true)
     override suspend fun listChatMessages(): List<ChatMessage> = api.get(c("/api/client/chat/messages"))
 
-    override suspend fun sendChatMessage(content: String, attachments: List<ChatAttachment>, onTick: ChatPollTick?): ChatMessage {
+    private suspend fun getChatActivity(): ChatActivity = api.get(c("/api/client/chat/activity"))
+
+    override suspend fun sendChatMessage(
+        content: String,
+        attachments: List<ChatAttachment>,
+        onTick: ChatPollTick?,
+        onActivity: ChatActivityListener?,
+    ): ChatMessage {
         val accepted: ChatSendAccepted =
             api.send("POST", c("/api/client/chat/messages"), ChatSendInput(content, attachments), slow = attachments.isNotEmpty())
-        return pollForChatReply(::listChatMessages, accepted.sinceId, onTick)
+        return pollForChatReply(::listChatMessages, accepted.sinceId, onTick, getActivity = ::getChatActivity, onActivity = onActivity)
     }
 
-    override suspend fun waitForChatReply(sinceId: String, onTick: ChatPollTick?): ChatMessage =
-        pollForChatReply(::listChatMessages, sinceId, onTick)
+    override suspend fun waitForChatReply(sinceId: String, onTick: ChatPollTick?, onActivity: ChatActivityListener?): ChatMessage =
+        pollForChatReply(::listChatMessages, sinceId, onTick, getActivity = ::getChatActivity, onActivity = onActivity)
 
     override suspend fun listVoices(): List<Voice> = api.get("/api/client/voices")
     override suspend fun getVoiceState(id: String): ByteArray = api.requestBytes("/api/client/voices/${q(id)}/state")

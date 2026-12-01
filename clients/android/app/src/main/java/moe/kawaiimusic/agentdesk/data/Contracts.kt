@@ -203,6 +203,20 @@ data class ChatSendInput(val content: String, val attachments: List<ChatAttachme
 @Serializable
 data class ChatSendAccepted(val status: String, val sinceId: String)
 
+/**
+ * 応答待ちの進行状況（`GET /api/client/chat/activity`）。`state` は `idle` / `thinking` / `writing` / `tool`。
+ * `tool` はツール実行中（`state == "tool"`）だけ付くツール名。
+ */
+@Serializable
+data class ChatActivity(val state: String, val tool: String? = null)
+
+/** 応答待ちの表示文（「ユウカが入力中...」「ユウカがsearchWebを呼び出し中...」・PWA の describeChatActivity と同じ）。 */
+fun describeChatActivity(agentName: String?, activity: ChatActivity?): String {
+    val name = agentName?.trim()?.ifEmpty { null } ?: "エージェント"
+    val tool = activity?.tool?.takeIf { activity.state == "tool" && it.isNotEmpty() }
+    return if (tool != null) "${name}が${tool}を呼び出し中..." else "${name}が入力中..."
+}
+
 /** `GET /api/me` の `user`。 */
 @Serializable
 data class SessionUser(val discordId: String, val username: String, val role: String) {

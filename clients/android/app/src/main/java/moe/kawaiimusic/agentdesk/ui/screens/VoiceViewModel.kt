@@ -192,7 +192,7 @@ class VoiceViewModel(context: Context, private val gateway: AgentGateway, api: A
         reply = null
         phase = VoicePhase.Thinking
         slow = false
-        val message = gateway.sendChatMessage(text, emptyList()) { _, elapsedMs -> slow = elapsedMs >= SLOW_HINT_AFTER_MS }
+        val message = gateway.sendChatMessage(text, emptyList(), onTick = { _, elapsedMs -> slow = elapsedMs >= SLOW_HINT_AFTER_MS })
         reply = message
         val current = currentSpeaker()
         if (current == null) {

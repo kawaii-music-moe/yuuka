@@ -14,6 +14,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.kawaiimusic.agentdesk.data.AgentGateway
+import moe.kawaiimusic.agentdesk.data.ChatActivity
+import moe.kawaiimusic.agentdesk.data.ChatActivityListener
 import moe.kawaiimusic.agentdesk.data.ApiException
 import moe.kawaiimusic.agentdesk.data.ChatFile
 import moe.kawaiimusic.agentdesk.data.ChatMessage
@@ -54,6 +56,10 @@ class ChatViewModel(private val gateway: AgentGateway, private val resolver: Con
         private set
     var slow by mutableStateOf(false)
         private set
+
+    /** 応答待ちの進行状況（「〇〇が入力中...」「〇〇が△△を呼び出し中...」）。まだ取れていなければ null。 */
+    var activity by mutableStateOf<ChatActivity?>(null)
+        private set
     var error by mutableStateOf("")
         private set
 
@@ -80,7 +86,7 @@ class ChatViewModel(private val gateway: AgentGateway, private val resolver: Con
                 val last = messages.lastOrNull()
                 if (last?.role == ChatRole.User) {
                     pending = viewModelScope.launch {
-                        runCatching { awaitReply { tick -> gateway.waitForChatReply(last.id, tick) } }
+                        runCatching { awaitReply { tick, onActivity -> gateway.waitForChatReply(last.id, tick, onActivity) } }
                             .onFailure { if (it is CancellationException) throw it }
                     }
                 }
@@ -112,11 +118,12 @@ class ChatViewModel(private val gateway: AgentGateway, private val resolver: Con
     }
 
     /** 応答待ちの共通処理（送信直後・再開の両方）。待機中は入力を無効化しタイピング表示を出す。 */
-    private suspend fun awaitReply(wait: suspend (ChatPollTick) -> ChatMessage) {
+    private suspend fun awaitReply(wait: suspend (ChatPollTick, ChatActivityListener) -> ChatMessage) {
         sending = true
         slow = false
+        activity = null
         try {
-            val reply = wait { _, elapsedMs -> slow = elapsedMs >= SLOW_HINT_AFTER_MS }
+            val reply = wait({ _, elapsedMs -> slow = elapsedMs >= SLOW_HINT_AFTER_MS }, { activity = it })
             messages.add(reply)
         } catch (e: CancellationException) {
             throw e
@@ -126,6 +133,7 @@ class ChatViewModel(private val gateway: AgentGateway, private val resolver: Con
         } finally {
             sending = false
             slow = false
+            activity = null
             scrollSignal++
         }
     }
@@ -152,7 +160,7 @@ class ChatViewModel(private val gateway: AgentGateway, private val resolver: Con
         pending = viewModelScope.launch {
             try {
                 val attachments = withContext(Dispatchers.IO) { files.map { prepareChatAttachment(resolver, it) } }
-                awaitReply { tick -> gateway.sendChatMessage(content, attachments, tick) }
+                awaitReply { tick, onActivity -> gateway.sendChatMessage(content, attachments, tick, onActivity) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

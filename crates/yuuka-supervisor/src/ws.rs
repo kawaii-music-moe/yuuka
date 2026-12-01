@@ -541,13 +541,14 @@ fn incoming_ws_chat(
     })
 }
 
-/// ステータスコールバックを WS `status` フレームへ橋渡しする（`idle` は送らない）。
+/// ステータスコールバックを WS `status` フレームへ橋渡しする（`idle`・ツール実行中は送らない）。
 fn status_sink(tx: mpsc::UnboundedSender<Message>) -> StatusSink {
     Arc::new(move |s: BotStatus| {
         let state = match s {
             BotStatus::Thinking => "thinking",
             BotStatus::Writing => "writing",
-            BotStatus::Idle => return,
+            // ツール実行中はフレームを送らない（直前の thinking/writing のまま・デスクトップ版は未対応）。
+            BotStatus::Idle | BotStatus::CallingTool(_) => return,
         };
         let _ = tx.send(json_msg(&ServerFrame::Status { state }));
     })

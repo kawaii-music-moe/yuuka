@@ -1671,6 +1671,7 @@ fn status_bridge(sink: &StatusSink) -> StatusCb {
         let bs = match s {
             Status::Thinking => BotStatus::Thinking,
             Status::Writing => BotStatus::Writing,
+            Status::CallingTool(name) => BotStatus::CallingTool(name),
         };
         sink(bs);
     })
