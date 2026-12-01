@@ -12,6 +12,7 @@
 //! 生成して router へ注入し、web 再起動を跨いで保持する（webhook の crypto と同方式の Extension）。
 
 use yuuka_web::error::server_error;
+use yuuka_web::ADMIN_PREFIX;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -232,12 +233,12 @@ impl DeviceAuthStore {
 
         let base = &self.verification_base;
         // user_code は [0-9A-Z-] のみで URL セーフ＝encodeURIComponent は恒等。
-        // 承認画面は管理画面 SPA の `/admin/device`（`/device` は互換リダイレクトのみ）。
+        // 承認画面は管理画面 SPA の `/manage/device`（`/device`・`/admin/device` は互換リダイレクトのみ）。
         Ok(json!({
             "device_code": device_code,
             "user_code": user_code,
-            "verification_uri": format!("{base}/admin/device"),
-            "verification_uri_complete": format!("{base}/admin/device?code={user_code}"),
+            "verification_uri": format!("{base}{ADMIN_PREFIX}/device"),
+            "verification_uri_complete": format!("{base}{ADMIN_PREFIX}/device?code={user_code}"),
             "interval": POLL_INTERVAL_SECS,
             "expires_in": self.device_code_ttl_secs,
         }))
@@ -802,11 +803,11 @@ mod tests {
         assert_eq!(j["expires_in"], serde_json::json!(600));
         assert_eq!(
             j["verification_uri"],
-            serde_json::json!("https://ex.test/admin/device")
+            serde_json::json!("https://ex.test/manage/device")
         );
         assert_eq!(
             j["verification_uri_complete"],
-            serde_json::json!(format!("https://ex.test/admin/device?code={user_code}"))
+            serde_json::json!(format!("https://ex.test/manage/device?code={user_code}"))
         );
         // user_code は XXXX-XXXX。
         assert_eq!(user_code.len(), 9);

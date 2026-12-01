@@ -19,7 +19,7 @@ pnpm dev:start      # dev API（yuuka-dev.service）+ PWA・管理画面の Vite
 | URL | 中身 |
 |---|---|
 | `http://127.0.0.1:5173/` | PWA（Vue・HMR） |
-| `http://127.0.0.1:5173/admin/` | 管理画面（Svelte・HMR、内部は `127.0.0.1:7855`） |
+| `http://127.0.0.1:5173/manage/` | 管理画面（Svelte・HMR、内部は `127.0.0.1:7855`） |
 | `http://127.0.0.1:5173/api` | dev API（`127.0.0.1:3403`） |
 
 - フロントの変更は HMR で反映されます。Rust の変更は `pnpm dev:update` でビルドして dev API を入れ替えます。

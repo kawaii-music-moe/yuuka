@@ -31,7 +31,7 @@ try {
 		VITE_ADMIN_DEV_SERVER: `http://127.0.0.1:${adminPort}`,
 	});
 	console.log(
-		`Dev: http://127.0.0.1:${clientPort}/ (admin: /admin/, API: ${api})`,
+		`Dev: http://127.0.0.1:${clientPort}/ (admin: /manage/, API: ${api})`,
 	);
 } catch (error) {
 	console.error(`${error.message}\n${installHint}`);

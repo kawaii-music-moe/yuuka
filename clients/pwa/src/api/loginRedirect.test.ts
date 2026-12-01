@@ -9,20 +9,20 @@ import {
 
 describe("buildLoginUrl", () => {
 	it("points at the admin login, not the legacy /login", () => {
-		assert.equal(ADMIN_LOGIN_PATH, "/admin/login");
-		assert.ok(buildLoginUrl("/todo").startsWith("/admin/login?"));
+		assert.equal(ADMIN_LOGIN_PATH, "/manage/login");
+		assert.ok(buildLoginUrl("/todo").startsWith("/manage/login?"));
 		assert.ok(!buildLoginUrl("/todo").startsWith("/login"));
 	});
 
 	it("carries the current PWA path as an encoded returnTo", () => {
-		assert.equal(buildLoginUrl("/todo"), "/admin/login?returnTo=%2Ftodo");
-		assert.equal(buildLoginUrl("/"), "/admin/login?returnTo=%2F");
+		assert.equal(buildLoginUrl("/todo"), "/manage/login?returnTo=%2Ftodo");
+		assert.equal(buildLoginUrl("/"), "/manage/login?returnTo=%2F");
 	});
 
 	it("round-trips query strings and hashes through URLSearchParams", () => {
 		const target = "/chat?from=chat&x=a b#latest";
 		const url = new URL(buildLoginUrl(target), "http://localhost");
-		assert.equal(url.pathname, "/admin/login");
+		assert.equal(url.pathname, "/manage/login");
 		assert.equal(url.searchParams.get("returnTo"), target);
 	});
 
@@ -38,7 +38,7 @@ describe("buildLoginUrl", () => {
 			"https://evil.example/",
 			"javascript:alert(1)",
 		]) {
-			assert.equal(buildLoginUrl(value), "/admin/login", String(value));
+			assert.equal(buildLoginUrl(value), "/manage/login", String(value));
 		}
 	});
 });

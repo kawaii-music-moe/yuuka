@@ -52,7 +52,7 @@ onBeforeUnmount(() =>
         <div v-else-if="agentsLoaded && agents.length === 0" class="no-agent">
           <p>使えるエージェントがありません。管理画面で Bot を作成するか、共有してもらってください。</p>
           <!-- 管理画面は PWA のルーター外（別アプリ）なので通常のリンクで開く。 -->
-          <a class="admin-link" href="/admin/">管理画面を開く</a>
+          <a class="admin-link" href="/manage/">管理画面を開く</a>
         </div>
       </main>
     </div>

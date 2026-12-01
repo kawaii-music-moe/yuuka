@@ -29,11 +29,11 @@ entry="http://127.0.0.1:${VITE_CLIENT_PORT:-5173}"
 for _ in {1..30}; do
   systemctl --user is-active --quiet yuuka-dev-vite.service || break
   ok=1
-  for probe in /:200 /admin/:200 /api/me:401; do
+  for probe in /:200 /manage/:200 /api/me:401; do
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$entry${probe%:*}" || true)"
     [[ "$code" == "${probe##*:}" ]] || ok=0
   done
-  if (( ok )); then echo "Dev environment ready: $entry (admin: /admin/)"; exit 0; fi
+  if (( ok )); then echo "Dev environment ready: $entry (admin: /manage/)"; exit 0; fi
   sleep 1
 done
 echo 'Dev startup failed. See pnpm dev:logs:vite and pnpm dev:logs.' >&2

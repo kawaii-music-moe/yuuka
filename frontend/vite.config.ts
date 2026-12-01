@@ -41,9 +41,9 @@ const workboxWindowPath = resolveWorkboxWindow();
 
 // dev 専用・opt-in: PWA（clients/pwa の dev server）と管理画面（この dev server）を別ポートで
 // 動かす構成（`pnpm dev:client:mock`・scripts/dev-client-mock.mjs）では、共有ログイン
-// （/admin/login）後の returnTo が PWA のパス（/todo 等）になる。管理画面は base "/admin/" 配下
+// （/manage/login）後の returnTo が PWA のパス（/todo 等）になる。管理画面は base "/manage/" 配下
 // でしか配信されないため、そのままフルページ遷移すると dev server の base 外＝404 になる。
-// `VITE_PWA_DEV_SERVER` が指定されたときだけ、/admin・/api・/ws 以外の GET/HEAD をそちらへ
+// `VITE_PWA_DEV_SERVER` が指定されたときだけ、/manage・/api・/ws 以外の GET/HEAD をそちらへ
 // リダイレクトして本番（同一オリジンで PWA が / を配信）と同じ往復を再現する。
 // 未指定（`pnpm dev` 単体）では何もしない。
 function pwaDevelopmentRedirectPlugin(): Plugin | null {
@@ -57,7 +57,7 @@ function pwaDevelopmentRedirectPlugin(): Plugin | null {
 					return next();
 				const pathname = new URL(request.url ?? "/", "http://localhost")
 					.pathname;
-				const ours = /^\/(admin|api|ws)(\/|$)/.test(pathname);
+				const ours = /^\/(manage|api|ws)(\/|$)/.test(pathname);
 				if (ours) return next();
 				response.statusCode = 302;
 				response.setHeader("Location", `${pwaDevServer}${request.url}`);
@@ -67,18 +67,18 @@ function pwaDevelopmentRedirectPlugin(): Plugin | null {
 	};
 }
 
-// dev 専用: 本番の Rust は `/admin` も `/admin/` と同じく管理画面を返すが、Vite の dev server は
-// base "/admin/" と完全一致しない `/admin` を 404（"did you mean to visit /admin/"）にするため、
-// `/admin/` へリダイレクトして揃える。クエリは保持する。
+// dev 専用: 本番の Rust は `/manage` も `/manage/` と同じく管理画面を返すが、Vite の dev server は
+// base "/manage/" と完全一致しない `/manage` を 404（"did you mean to visit /manage/"）にするため、
+// `/manage/` へリダイレクトして揃える。クエリは保持する。
 function adminTrailingSlashPlugin(): Plugin {
 	return {
 		name: "yuuka-admin-trailing-slash",
 		configureServer(server) {
 			server.middlewares.use((request, response, next) => {
 				const url = new URL(request.url ?? "/", "http://localhost");
-				if (url.pathname !== "/admin") return next();
+				if (url.pathname !== "/manage") return next();
 				response.statusCode = 302;
-				response.setHeader("Location", `/admin/${url.search}`);
+				response.setHeader("Location", `/manage/${url.search}`);
 				response.end();
 			});
 		},
@@ -87,12 +87,12 @@ function adminTrailingSlashPlugin(): Plugin {
 
 export default defineConfig({
 	root: __dirname,
-	// #34: 管理画面 SPA は Rust 側で /admin 配下に nest される
+	// #34: 管理画面 SPA は Rust 側で /manage 配下に nest される
 	// （crates/yuuka-web/src/static_files.rs の ADMIN_PREFIX と一字一句一致させること）。
 	// index.html 内の public/ 直下参照（manifest/icons/theme-init.js）は %BASE_URL% で
 	// この base を反映させ、コンポーネント内の参照（materials/*）は import.meta.env.BASE_URL
 	// を使う（どちらも public/ はビルド時に書き換えられないため）。
-	base: "/admin/",
+	base: "/manage/",
 	publicDir: "public",
 	build: {
 		outDir: "../dist/public",

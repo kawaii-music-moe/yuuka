@@ -10,7 +10,7 @@ pnpm dev:logs            dev API の journal を追跡
 pnpm dev:logs:vite       バックグラウンド Vite の journal を追跡
 pnpm dev:client:mock     モック API でフロントを起動
 
-入口: http://127.0.0.1:5173/ （PWA）、/admin/ （管理画面）
+入口: http://127.0.0.1:5173/ （PWA）、/manage/ （管理画面）
 API: http://127.0.0.1:3403 （VITE_API_TARGET で変更）
 初回: pnpm install --frozen-lockfile && npm --prefix clients/pwa ci
 詳細: deploy/README.md

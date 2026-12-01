@@ -4,10 +4,10 @@
 // cleanPath/isPublicPath/isAllowedReturnPath は BASE_PATH（import.meta.env.BASE_URL）に
 // 依存しないため、通常の静的 import で検証する。
 //
-// withBasePath/resolveRoute/resolveReturnTarget は BASE_PATH（"/admin"）に依存するが、Vitest は（vite build/dev と
+// withBasePath/resolveRoute/resolveReturnTarget は BASE_PATH（"/manage"）に依存するが、Vitest は（vite build/dev と
 // 異なり）frontend/vite.config.ts の `base` を `import.meta.env.BASE_URL` へ自動反映しない
 // （実測: 素の import では常に "/" になる）。そのため該当 describe だけ `vi.stubEnv` で
-// `BASE_URL` を本番と同じ "/admin/" に固定し、`vi.resetModules()` でモジュールキャッシュを
+// `BASE_URL` を本番と同じ "/manage/" に固定し、`vi.resetModules()` でモジュールキャッシュを
 // 破棄してから router.ts を再度 import して BASE_PATH を再評価させる。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -121,8 +121,8 @@ describe("isAllowedReturnPath (open-redirect 対策・#34 症状4)", () => {
 	});
 });
 
-// ── BASE_PATH（"/admin"）依存の関数 ─────────────────────────────────────────
-describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", () => {
+// ── BASE_PATH（"/manage"）依存の関数 ─────────────────────────────────────────
+describe("with BASE_PATH=/manage (frontend/vite.config.ts の base と一致)", () => {
 	let withBasePath: (path: string) => string;
 	let resolveRoute: (input: URL | string) => {
 		view: string;
@@ -135,10 +135,10 @@ describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", (
 
 	beforeAll(async () => {
 		vi.resetModules();
-		vi.stubEnv("BASE_URL", "/admin/");
+		vi.stubEnv("BASE_URL", "/manage/");
 		// 上の describe 群が既に読み込んだ（BASE_URL="/" 時点の）router.ts とは別インスタンスとして
 		// 再評価させる（resetModules によりキャッシュが破棄され、この import で BASE_PATH が
-		// "/admin" として再計算される）。
+		// "/manage" として再計算される）。
 		const mod = await import("./router");
 		withBasePath = mod.withBasePath;
 		resolveRoute = mod.resolveRoute;
@@ -147,25 +147,25 @@ describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", (
 
 	describe("withBasePath", () => {
 		it("prefixes app-relative paths with BASE_PATH", () => {
-			expect(withBasePath("/bot/dashboard")).toBe("/admin/bot/dashboard");
-			expect(withBasePath("/login")).toBe("/admin/login");
+			expect(withBasePath("/bot/dashboard")).toBe("/manage/bot/dashboard");
+			expect(withBasePath("/login")).toBe("/manage/login");
 		});
 
 		it("maps the app root to BASE_PATH + trailing slash", () => {
-			expect(withBasePath("/")).toBe("/admin/");
+			expect(withBasePath("/")).toBe("/manage/");
 		});
 
-		it("maps the in-app admin route to BASE_PATH + /admin (no collision)", () => {
-			// アプリ相対パス "/admin"（AdminOverlay）と配信プレフィックス "/admin" は別物。
-			// withBasePath は物理 URL "/admin/admin" を返す。
-			expect(withBasePath("/admin")).toBe("/admin/admin");
+		it("maps the in-app admin route to /manage/admin", () => {
+			// アプリ相対パス "/admin"（AdminOverlay・管理者設定）は配信プレフィックス "/manage" の下に載る。
+			// 物理 URL は "/manage/admin"（以前は "/admin/admin" だった）。
+			expect(withBasePath("/admin")).toBe("/manage/admin");
 		});
 
 		it("prefixes admin section paths, including queries and fragments", () => {
 			expect(withBasePath("/admin/users?sort=name#list")).toBe(
-				"/admin/admin/users?sort=name#list",
+				"/manage/admin/users?sort=name#list",
 			);
-			expect(withBasePath("/admin/")).toBe("/admin/admin/");
+			expect(withBasePath("/admin/")).toBe("/manage/admin/");
 		});
 	});
 
@@ -173,8 +173,8 @@ describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", (
 		const toUrl = (path: string) => new URL(path, "http://localhost");
 
 		it("resolves the physical SPA root to the bots view", () => {
-			expect(resolveRoute(toUrl("/admin")).view).toBe("bots");
-			expect(resolveRoute(toUrl("/admin/")).view).toBe("bots");
+			expect(resolveRoute(toUrl("/manage")).view).toBe("bots");
+			expect(resolveRoute(toUrl("/manage/")).view).toBe("bots");
 		});
 
 		it.each(
@@ -183,7 +183,7 @@ describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", (
 			key,
 		}) => {
 			const path = withBasePath(`/admin/${key}`);
-			expect(path).toBe(`/admin/admin/${key}`);
+			expect(path).toBe(`/manage/admin/${key}`);
 			expect(resolveRoute(toUrl(path))).toEqual({
 				view: "admin",
 				params: { section: key },
@@ -195,50 +195,50 @@ describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", (
 			}
 		});
 
-		it("resolves the physical /admin/admin path to the admin view (no collision with BASE_PATH)", () => {
-			expect(resolveRoute(toUrl("/admin/admin")).view).toBe("admin");
+		it("resolves the physical /manage/admin path to the admin view", () => {
+			expect(resolveRoute(toUrl("/manage/admin")).view).toBe("admin");
 		});
 
 		it("resolves public pages under the admin prefix", () => {
-			expect(resolveRoute(toUrl("/admin/usage")).view).toBe("usage");
-			expect(resolveRoute(toUrl("/admin/terms")).view).toBe("terms");
-			expect(resolveRoute(toUrl("/admin/privacy")).view).toBe("privacy");
-			expect(resolveRoute(toUrl("/admin/tasks/guide")).view).toBe(
+			expect(resolveRoute(toUrl("/manage/usage")).view).toBe("usage");
+			expect(resolveRoute(toUrl("/manage/terms")).view).toBe("terms");
+			expect(resolveRoute(toUrl("/manage/privacy")).view).toBe("privacy");
+			expect(resolveRoute(toUrl("/manage/tasks/guide")).view).toBe(
 				"tasks-guide",
 			);
 		});
 
 		it("resolves /device and keeps the ?code= param", () => {
-			const resolved = resolveRoute(toUrl("/admin/device?code=WDJB-MJHT"));
+			const resolved = resolveRoute(toUrl("/manage/device?code=WDJB-MJHT"));
 			expect(resolved.view).toBe("device");
 			expect(resolved.params).toEqual({ code: "WDJB-MJHT" });
 		});
 
 		it("resolves bot tabs and falls back to the default tab for unknown ones", () => {
-			expect(resolveRoute(toUrl("/admin/bot/tasks")).tab).toBe("tasks");
-			expect(resolveRoute(toUrl("/admin/bot/features")).tab).toBe("features");
-			expect(resolveRoute(toUrl("/admin/bot/does-not-exist")).tab).toBe(
+			expect(resolveRoute(toUrl("/manage/bot/tasks")).tab).toBe("tasks");
+			expect(resolveRoute(toUrl("/manage/bot/features")).tab).toBe("features");
+			expect(resolveRoute(toUrl("/manage/bot/does-not-exist")).tab).toBe(
 				"dashboard",
 			);
-			expect(resolveRoute(toUrl("/admin/bot")).tab).toBe("dashboard");
+			expect(resolveRoute(toUrl("/manage/bot")).tab).toBe("dashboard");
 		});
 
 		it("does not redirect tabs removed by the settings restructure", () => {
 			// 旧 URL は転送せず、未知タブとして既定タブを開く。
 			for (const old of ["config", "devices", "mcp"]) {
-				expect(resolveRoute(toUrl(`/admin/bot/${old}`)).tab, old).toBe(
+				expect(resolveRoute(toUrl(`/manage/bot/${old}`)).tab, old).toBe(
 					"dashboard",
 				);
 			}
 		});
 
 		it("falls back to notfound for unknown paths under the admin prefix", () => {
-			expect(resolveRoute(toUrl("/admin/nope")).view).toBe("notfound");
+			expect(resolveRoute(toUrl("/manage/nope")).view).toBe("notfound");
 		});
 	});
 	describe("resolveReturnTarget (returnTo は常に物理パス)", () => {
 		it("sends PWA paths to a full-page navigation, not into the admin SPA", () => {
-			// これまで `/todo` は navigateTo で `/admin/todo`（管理画面の未知ルート→Bot 選択）に化けていた。
+			// これまで `/todo` は navigateTo で `/manage/todo` 相当（管理画面の未知ルート→Bot 選択）に化けていた。
 			expect(resolveReturnTarget("/")).toEqual({
 				kind: "external",
 				href: "/",
@@ -258,43 +258,53 @@ describe("with BASE_PATH=/admin (frontend/vite.config.ts の base と一致)", (
 		});
 
 		it("keeps admin-prefixed physical paths inside the SPA (app-relative)", () => {
-			expect(resolveReturnTarget("/admin/bot/dashboard")).toEqual({
+			expect(resolveReturnTarget("/manage/bot/dashboard")).toEqual({
 				kind: "app",
 				path: "/bot/dashboard",
 			});
-			expect(resolveReturnTarget("/admin")).toEqual({ kind: "app", path: "/" });
-			expect(resolveReturnTarget("/admin/")).toEqual({
+			expect(resolveReturnTarget("/manage")).toEqual({
 				kind: "app",
 				path: "/",
 			});
-			// 物理 `/admin/admin` は AdminOverlay（アプリ相対 `/admin`）。BASE_PATH と衝突しない。
-			expect(resolveReturnTarget("/admin/admin")).toEqual({
+			expect(resolveReturnTarget("/manage/")).toEqual({
+				kind: "app",
+				path: "/",
+			});
+			// 物理 `/manage/admin` は AdminOverlay（アプリ相対 `/admin`）。
+			expect(resolveReturnTarget("/manage/admin")).toEqual({
 				kind: "app",
 				path: "/admin",
 			});
-			expect(resolveReturnTarget("/admin/device?code=WDJB-MJHT#x")).toEqual({
+			expect(resolveReturnTarget("/manage/device?code=WDJB-MJHT#x")).toEqual({
 				kind: "app",
 				path: "/device?code=WDJB-MJHT#x",
 			});
 		});
 
 		it("does not treat look-alike prefixes as the admin SPA", () => {
-			expect(resolveReturnTarget("/administrator")).toEqual({
+			expect(resolveReturnTarget("/manager")).toEqual({
 				kind: "external",
-				href: "/administrator",
+				href: "/manager",
 			});
-			expect(resolveReturnTarget("/admin-tools/x")).toEqual({
+			expect(resolveReturnTarget("/manage-tools/x")).toEqual({
 				kind: "external",
-				href: "/admin-tools/x",
+				href: "/manage-tools/x",
+			});
+		});
+
+		it("sends old /admin/... paths to a full-page navigation (the server redirects them to /manage/...)", () => {
+			expect(resolveReturnTarget("/admin/bot/tasks")).toEqual({
+				kind: "external",
+				href: "/admin/bot/tasks",
 			});
 		});
 
 		it("normalises dot segments so the check and the real destination agree", () => {
-			expect(resolveReturnTarget("/admin/../todo")).toEqual({
+			expect(resolveReturnTarget("/manage/../todo")).toEqual({
 				kind: "external",
 				href: "/todo",
 			});
-			expect(resolveReturnTarget("/todo/../admin/bot/tasks")).toEqual({
+			expect(resolveReturnTarget("/todo/../manage/bot/tasks")).toEqual({
 				kind: "app",
 				path: "/bot/tasks",
 			});

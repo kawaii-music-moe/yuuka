@@ -69,7 +69,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
         <span>{{ props.user?.username ?? '' }}</span>
       </div>
       <div class="user-actions">
-        <a v-if="props.user?.role === 'admin'" class="icon-button" href="/admin/" title="管理画面" aria-label="管理画面を開く">
+        <a v-if="props.user?.role === 'admin'" class="icon-button" href="/manage/" title="管理画面" aria-label="管理画面を開く">
           <AppIcon name="admin_panel_settings" />
         </a>
         <button class="icon-button" type="button" title="ログアウト" aria-label="ログアウト" @click="handleLogout">

@@ -33,6 +33,9 @@ function isAdminPath(pathname) {
 	return (
 		pathname === "/login" ||
 		pathname.startsWith("/login/") ||
+		pathname === "/manage" ||
+		pathname.startsWith("/manage/") ||
+		// 旧配信先（サーバーが /manage へ転送する）
 		pathname === "/admin" ||
 		pathname.startsWith("/admin/")
 	);

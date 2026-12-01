@@ -131,7 +131,7 @@ Ctrl-C で両方停止する。`pnpm dev:admin` は管理画面だけを起動�
 
 ```text
 http://127.0.0.1:5173/          PWA（Vue・HMR）
-  /admin/  -> 127.0.0.1:7855  管理画面（Svelte・HMR）
+  /manage/  -> 127.0.0.1:7855  管理画面（Svelte・HMR）
   /api     -> 127.0.0.1:3403  dev API
 ```
 

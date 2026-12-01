@@ -114,7 +114,7 @@ async function request<T>(
 		if (!opts.isBootstrap && !isPublicPath(here)) {
 			// #34 症状4: returnTo を付けてログイン後に元の画面へ戻れるようにする
 			// （currentRoute はアプリ相対パス・query/hash は page ストアの URL から補う）。
-			// returnTo は物理パス（`/admin/...`）で渡す。PWA 等の別アプリから来る returnTo（`/todo`）と
+			// returnTo は物理パス（`/manage/...`）で渡す。PWA 等の別アプリから来る returnTo（`/todo`）と
 			// 同じ規約にそろえ、ログイン側（resolveReturnTarget）が SPA 内/外を一意に判別できるようにする。
 			const dest =
 				here === "/login"

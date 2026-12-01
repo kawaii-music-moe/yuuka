@@ -1240,7 +1240,7 @@ async fn discord_can_be_linked_later_without_merging_and_unlinked() {
 
     assert_eq!(
         link_discord(&t, &alice).await,
-        "/admin/account/profile?discord=linked"
+        "/manage/account/profile?discord=linked"
     );
     let (_, linked, _) = user_by_subject(&t.db_path, "acc-a").expect("alice");
     assert_eq!(linked.as_deref(), Some("555"));
@@ -1252,7 +1252,7 @@ async fn discord_can_be_linked_later_without_merging_and_unlinked() {
     let bob = login_session(&t, &provider, json!({ "sub": "acc-b", "name": "B" })).await;
     assert_eq!(
         link_discord(&t, &bob).await,
-        "/admin/account/profile?discord=conflict"
+        "/manage/account/profile?discord=conflict"
     );
     assert_eq!(user_by_subject(&t.db_path, "acc-b").expect("bob").1, None);
 
@@ -1272,7 +1272,7 @@ async fn discord_can_be_linked_later_without_merging_and_unlinked() {
         Some(&bob),
     )
     .await;
-    assert_eq!(location(&response), "/admin/account/profile?discord=error");
+    assert_eq!(location(&response), "/manage/account/profile?discord=error");
     assert_eq!(user_by_subject(&t.db_path, "acc-b").expect("bob").1, None);
 
     // 解除すると、通知先は Web の受信箱に切り替わる。
