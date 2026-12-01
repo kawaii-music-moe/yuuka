@@ -26,7 +26,6 @@ import {
 	SecretSetMark,
 } from "$lib/components/ui";
 import { ADMIN_SECTIONS } from "$lib/managementSections";
-import { ADMIN_ROUTE } from "$lib/router";
 import { currentUser } from "$lib/stores/session";
 import { pushToast, toastError } from "$lib/stores/toast";
 import AuditModal from "./admin/AuditModal.svelte";
@@ -287,7 +286,7 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 <ManagementOverlayShell
 	id="admin-overlay"
 	title="管理者設定"
-	base={ADMIN_ROUTE}
+	base="/admin"
 	sections={ADMIN_SECTIONS}
 >
 	{#snippet hubHeader()}

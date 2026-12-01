@@ -15,14 +15,14 @@
 // 認可・プリセット別タブフィルタ・Bot 未選択リダイレクトはここに密結合させず、
 // App.svelte / BotShell.svelte 側の認証ストア購読ガードで行う（§8 末尾）。
 //
-// #34（管理画面の /admin 移設）: 管理画面 SPA は `vite.config.ts` の `base:"/admin/"` 配下でのみ
-// 配信される（Rust 側は `crates/yuuka-web/src/static_files.rs` が `/admin` に nest）。
+// #34（管理画面の移設）: 管理画面 SPA は `vite.config.ts` の `base:"/manage/"` 配下でのみ
+// 配信される（Rust 側は `crates/yuuka-web/src/static_files.rs` が `/manage` に nest。旧 `/admin/...` は
+// サーバーが `/manage/...` へ転送する）。
 //
 // 「実URL」（location.pathname / pushState 先 / page ストア）は常に BASE_PATH を含み、
 // 「アプリ相対パス」（currentRoute ストア・navigateTo/goto の引数・resolveRoute が返す view の元）は
-// 常に BASE_PATH を含まない。境界は厳密に本ファイル内へ閉じ込める（管理者設定のアプリ相対
-// パスは物理 `/admin/admin` を避けて "/manage"＝ADMIN_ROUTE。旧 "/admin" は canonicalizeAppPath
-// で読み替える）:
+// 常に BASE_PATH を含まない。境界は厳密に本ファイル内へ閉じ込める（アプリ内ルート "/admin"＝
+// AdminOverlay は物理 URL `/manage/admin`）:
 //   - stripBasePath(): 実URL の pathname → アプリ相対パス（物理 URL 由来の入力にのみ適用する。
 //     window.location 由来（初期化・popstate・resolveRoute への page 入力）でのみ呼ぶ）
 //   - withBasePath():   アプリ相対パス → 実URL（pushState/href 用）
@@ -37,7 +37,7 @@ import { writable } from "svelte/store";
 /**
  * 管理画面 SPA の配信プレフィックス。`vite.config.ts` の `base` から導出するため、両者が
  * ズレることはない（`import.meta.env.BASE_URL` は Vite が build/dev いずれも base と一致させて
- * 注入する）。末尾スラッシュは持たない（"/admin"）。base が "/"（プレフィックス無し）のときは
+ * 注入する）。末尾スラッシュは持たない（"/manage"）。base が "/"（プレフィックス無し）のときは
  * 空文字列になり、以降の付与/剥離処理は実質 no-op になる。
  */
 const BASE_PATH = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -45,8 +45,7 @@ const BASE_PATH = import.meta.env.BASE_URL.replace(/\/$/, "");
 /**
  * 実 URL の pathname から BASE_PATH を剥がし、アプリ相対パスへ正規化する（冪等）。
  * **物理 URL（window.location 由来）にのみ**使う。navigateTo() 等が受け取るアプリ相対パス
- * （呼び出し側は BASE_PATH を付けない規約）にこれを適用すると、アプリ内に実在するルート
- * "/admin"（AdminOverlay）が BASE_PATH="/admin" と誤って一致し、"/" に潰れてしまう。
+ * （呼び出し側は BASE_PATH を付けない規約）に適用しない（アプリ相対パスの解釈が変わってしまう）。
  */
 function stripBasePath(pathname: string): string {
 	if (!BASE_PATH) return pathname;
@@ -60,34 +59,12 @@ function stripBasePath(pathname: string): string {
  * アプリ相対パス（"/bot/dashboard" 等。クエリ付きも可）に BASE_PATH を付与し、ブラウザで実際に
  * 使える URL にする。`<a href>` や pushState に使う。
  *
- * 入力は常にアプリ相対パス。管理者設定の "/admin/users" 等も BASE_PATH と同じ接頭辞を
- * 持つため、文字列から物理パスかどうかは判別できない。外部由来の物理 URL は
- * resolveReturnTarget() で先にアプリ相対パスへ変換する。
+ * 入力は常にアプリ相対パス。外部由来の物理 URL は resolveReturnTarget() で先にアプリ相対パスへ
+ * 変換する。
  */
 export function withBasePath(path: string): string {
 	if (!BASE_PATH) return path;
 	return path === "/" ? `${BASE_PATH}/` : `${BASE_PATH}${path}`;
-}
-
-/**
- * 管理者設定（AdminOverlay）のアプリ相対パス。物理 URL は `/admin/manage`。
- * 以前は "/admin" で、配信プレフィックスと重なって物理 URL が `/admin/admin` になっていた。
- */
-export const ADMIN_ROUTE = "/manage";
-
-/** 旧アプリ相対パス（物理 `/admin/admin`）。ブックマーク等の互換のため ADMIN_ROUTE へ読み替える。 */
-const LEGACY_ADMIN_ROUTE = "/admin";
-
-/**
- * 物理 URL 由来のアプリ相対パス（クエリ・ハッシュ付き可）の旧ルートを現行ルートへ読み替える。
- * `/admin`・`/admin/<key>`（＝物理 `/admin/admin...`）→ `/manage`・`/manage/<key>`。
- * navigateTo の引数（コード内のアプリ相対パス）には適用しない。
- */
-export function canonicalizeAppPath(path: string): string {
-	if (!path.startsWith(LEGACY_ADMIN_ROUTE)) return path;
-	const rest = path.slice(LEGACY_ADMIN_ROUTE.length);
-	if (rest === "" || /^[/?#]/.test(rest)) return `${ADMIN_ROUTE}${rest}`;
-	return path;
 }
 
 /** §8 対応表のルート識別子。 */
@@ -96,7 +73,7 @@ export type RouteView =
 	| "login" // /login
 	| "bot" // /bot, /bot/<tab>
 	| "integrated" // /integrated
-	| "admin" // /manage（旧 /admin）
+	| "admin" // /admin
 	| "account" // /account
 	| "device" // /device
 	| "usage" // /usage
@@ -195,14 +172,14 @@ export function isPublicPath(path: string): boolean {
  *   - 上記を通過しても、実際に `URL` でオリジン固定パースした結果が同一オリジンであること
  *     （WHATWG URL の空白/タブ除去等で `//evil.com` 相当に化けるケースへの保険）
  *
- * Node 版（e2d0fe1 `isAllowedReturnPath`）は `/admin` プレフィックスの有無をロールで
- * ゲートしていたが、当時は `/admin` と Client(PWA) が別オリジン相当の別ディレクトリだったため。
+ * Node 版（e2d0fe1 `isAllowedReturnPath`）は管理画面プレフィックスの有無をロールで
+ * ゲートしていたが、当時は管理画面と Client(PWA) が別オリジン相当の別ディレクトリだったため。
  * 現行構成では「管理画面 SPA 内のどのビューを見せるか」は App.svelte の認可ゲート
  * （`effectiveView` の admin 判定等）が別途担うため、本関数はオープンリダイレクト防止のみに
  * 専念する（ロールは見ない）。
  *
- * 「同一オリジンの絶対パス」であれば `/admin/...`（この SPA）に限らず許可する。PWA（`/`・`/todo`・
- * `/chat` 等・`clients/pwa`）も同一オリジンで配信され、共有ログイン（`/admin/login`）へ送り出した
+ * 「同一オリジンの絶対パス」であれば `/manage/...`（この SPA）に限らず許可する。PWA（`/`・`/todo`・
+ * `/chat` 等・`clients/pwa`）も同一オリジンで配信され、共有ログイン（`/manage/login`）へ送り出した
  * PWA へ戻すために必要（実際の遷移先の解釈は [`resolveReturnTarget`]）。
  */
 export function isAllowedReturnPath(path: string | null | undefined): boolean {
@@ -229,12 +206,12 @@ export type ReturnTarget =
 /**
  * `?returnTo=` を解釈する。returnTo は常に**物理パス**（クエリ・ハッシュ付き可）として扱う:
  *   - 不正・未指定（[`isAllowedReturnPath`] 不合格）→ アプリのホーム
- *   - `BASE_PATH`（`/admin`）配下 → BASE_PATH を剥がしたアプリ相対パスで SPA 内遷移
- *     （`/admin/bot/dashboard` → `/bot/dashboard`。旧 `/admin/admin` → `/manage`＝AdminOverlay）
+ *   - `BASE_PATH`（`/manage`）配下 → BASE_PATH を剥がしたアプリ相対パスで SPA 内遷移
+ *     （`/manage/bot/dashboard` → `/bot/dashboard`。`/manage/admin` → `/admin`＝AdminOverlay）
  *   - それ以外（PWA の `/todo` 等）→ フルページ遷移。PWA は別バンドルのため SPA 内遷移では
- *     戻れず、`/admin/todo` として未知ルート（Bot 選択）に化けていた
+ *     戻れず、`/manage/todo` として未知ルート（Bot 選択）に化けていた
  *
- * パスは WHATWG URL で正規化した値（`/admin/../todo` → `/todo`）を使うので、判定と実遷移先がずれない。
+ * パスは WHATWG URL で正規化した値（`/manage/../todo` → `/todo`）を使うので、判定と実遷移先がずれない。
  */
 export function resolveReturnTarget(
 	returnTo: string | null | undefined,
@@ -248,9 +225,7 @@ export function resolveReturnTarget(
 	if (withinBase) {
 		return {
 			kind: "app",
-			path: canonicalizeAppPath(
-				`${stripBasePath(url.pathname)}${url.search}${url.hash}`,
-			),
+			path: `${stripBasePath(url.pathname)}${url.search}${url.hash}`,
 		};
 	}
 	return {
@@ -263,7 +238,7 @@ export function resolveReturnTarget(
 /** 現パス（cleanPath 正規化済み・アプリ相対）。物理 URL からは stripBasePath を経由する。 */
 export const currentRoute = writable<string>(
 	typeof window !== "undefined"
-		? cleanPath(canonicalizeAppPath(stripBasePath(window.location.pathname)))
+		? cleanPath(stripBasePath(window.location.pathname))
 		: "/",
 );
 
@@ -289,7 +264,7 @@ export function resolveRoute(input: URL | string): ResolvedRoute {
 						: "http://localhost",
 				)
 			: input;
-	const cp = cleanPath(canonicalizeAppPath(stripBasePath(url.pathname)));
+	const cp = cleanPath(stripBasePath(url.pathname));
 
 	// 公開ページ
 	if (cp === "/usage") return { view: "usage" };
@@ -301,11 +276,10 @@ export function resolveRoute(input: URL | string): ResolvedRoute {
 	if (cp === "/login") return { view: "login" };
 	// 全体管理ページ: ハブ（/integrated 等）と個別セクション（/integrated/<key> 等）。
 	// セクションの解決は ManagementOverlayShell が currentRoute から行う。
-	const mgmt = cp.match(/^\/(integrated|manage|account)(?:\/([\w-]+))?$/);
+	const mgmt = cp.match(/^\/(integrated|admin|account)(?:\/([\w-]+))?$/);
 	if (mgmt) {
 		return {
-			view:
-				mgmt[1] === "manage" ? "admin" : (mgmt[1] as "integrated" | "account"),
+			view: mgmt[1] as "integrated" | "admin" | "account",
 			params: mgmt[2] ? { section: mgmt[2] } : {},
 		};
 	}
@@ -370,19 +344,10 @@ export function initRouter(): () => void {
 	if (typeof window === "undefined") return () => {};
 	// window.location は物理 URL（BASE_PATH を含む）→ stripBasePath でアプリ相対化してから
 	// applyRoute に渡す（applyRoute はアプリ相対パスを前提とする）。
-	// 旧 URL（`/admin/admin...`）は現行 URL へ replaceState で書き換えてから適用する。
 	const applyFromLocation = () => {
-		const { pathname, search, hash } = window.location;
-		const appPath = stripBasePath(pathname) + search;
-		const canonical = canonicalizeAppPath(appPath);
-		if (canonical !== appPath) {
-			window.history.replaceState(
-				window.history.state,
-				"",
-				withBasePath(canonical) + hash,
-			);
-		}
-		applyRoute(canonical);
+		applyRoute(
+			stripBasePath(window.location.pathname) + window.location.search,
+		);
 	};
 	window.addEventListener("popstate", applyFromLocation);
 	// 初期ルートを反映

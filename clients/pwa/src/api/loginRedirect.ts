@@ -1,16 +1,16 @@
 /**
  * 共有ログイン画面（管理画面 SPA）への導線。
  *
- * 管理画面は `/admin/` 配下でのみ配信される（`frontend/vite.config.ts` の `base: '/admin/'`・
+ * 管理画面は `/manage/` 配下でのみ配信される（`frontend/vite.config.ts` の `base: "/manage/"`・
  * Rust 側の `ADMIN_PREFIX`）。旧構成で共有ログインが居た `/login` はサーバー側に本体ルートが
- * 無く（互換リダイレクトのみ）、PWA からは最初から `/admin/login` を指す。
+ * 無く（互換リダイレクトのみ）、PWA からは最初から `/manage/login` を指す。
  *
  * `returnTo` は「同一オリジンの物理パス（+クエリ+ハッシュ）」。ログイン後、管理画面側は
- * `/admin/...` ならアプリ内遷移、それ以外（= この PWA のパス）ならフルページ遷移で戻す。
+ * `/manage/...` ならアプリ内遷移、それ以外（= この PWA のパス）ならフルページ遷移で戻す。
  * 管理画面側でも検証される（オープンリダイレクト対策）が、ここでも同一オリジンの絶対パス
  * 以外は渡さない。
  */
-export const ADMIN_LOGIN_PATH = "/admin/login";
+export const ADMIN_LOGIN_PATH = "/manage/login";
 
 /** 同一オリジンの絶対パスか（`//host`・`/\host`・スキーム付き・相対パスは不可）。 */
 function isSameOriginPath(path: string): boolean {

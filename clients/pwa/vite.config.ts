@@ -17,26 +17,33 @@ function adminLoginRedirectPlugin(): Plugin {
 			server.middlewares.use((request, response, next) => {
 				const url = new URL(request.url ?? "/", "http://localhost");
 				const pathname = url.pathname;
-				if (pathname === "/admin") {
-					// 本番の Rust は `/admin` も `/admin/` と同じく管理画面を返すが、frontend の dev server は
-					// base `/admin/` と完全一致しない `/admin` を 404 にする（クエリ付きは下の proxy にも
-					// 一致せず PWA 側に落ちる）ため、`/admin/` へ寄せる。クエリは保持する。
+				// オリジンを付けない相対リダイレクトにして、トンネル等の公開ホスト名で開いたときに
+				// localhost へ飛ばされないようにする。クエリ（`returnTo` 等）は保持する。
+				const redirect = (location: string) => {
 					response.statusCode = 302;
-					response.setHeader("Location", `/admin/${url.search}`);
+					response.setHeader("Location", location);
 					response.end();
+				};
+				if (pathname === "/manage") {
+					// 本番の Rust は `/manage` も `/manage/` と同じく管理画面を返すが、frontend の dev server は
+					// base `/manage/` と完全一致しない `/manage` を 404 にする（クエリ付きは下の proxy にも
+					// 一致せず PWA 側に落ちる）ため、`/manage/` へ寄せる。
+					redirect(`/manage/${url.search}`);
+					return;
+				}
+				if (pathname === "/admin" || pathname.startsWith("/admin/")) {
+					// 旧配信先 `/admin...` は本番の互換リダイレクトと同様に `/manage...` へ写す。
+					const rest = pathname.slice("/admin".length) || "/";
+					redirect(`/manage${rest}${url.search}`);
 					return;
 				}
 				if (pathname !== "/login" && !pathname.startsWith("/login/"))
 					return next();
 
-				// 旧共有ログインのパス `/login` は本番の `GET /login` → `/admin/login` 互換
-				// リダイレクトと同様に `/admin/login` へ写す（管理画面 SPA は `base: '/admin/'`
-				// 配下でしか配信されない）。クエリ（`returnTo` 等）は保持する。
-				// オリジンを付けない相対リダイレクトにして、トンネル等の公開ホスト名で開いたときに
-				// localhost へ飛ばされないようにする。
-				response.statusCode = 302;
-				response.setHeader("Location", `/admin${request.url}`);
-				response.end();
+				// 旧共有ログインのパス `/login` は本番の `GET /login` → `/manage/login` 互換
+				// リダイレクトと同様に `/manage/login` へ写す（管理画面 SPA は `base: "/manage/"`
+				// 配下でしか配信されない）。
+				redirect(`/manage${request.url}`);
 			});
 		},
 	};
@@ -63,12 +70,12 @@ export default defineConfig({
 		// ホスト名をハードコードしないよう true にしている（dev server 専用・本番ビルドには影響しない）。
 		allowedHosts: true,
 		proxy: {
-			// `/admin` 配下は frontend の dev server へ透過プロキシして同一オリジンに見せる
-			// （本番も同一オリジンで Rust が /admin を配信する）。別オリジンへ redirect すると
+			// `/manage` 配下は frontend の dev server へ透過プロキシして同一オリジンに見せる
+			// （本番も同一オリジンで Rust が /manage を配信する）。別オリジンへ redirect すると
 			// トンネル経由のアクセスでも localhost:5174 へ飛ばされてしまう。frontend は
-			// `base: '/admin/'` なので `/@vite/client`・`/src/...`・HMR の WebSocket も
-			// すべて `/admin/` 配下になり、この Client のモジュールグラフとは衝突しない。
-			"^/admin(/|$)": { target: adminDevServer, changeOrigin: true, ws: true },
+			// `base: "/manage/"` なので `/@vite/client`・`/src/...`・HMR の WebSocket も
+			// すべて `/manage/` 配下になり、この Client のモジュールグラフとは衝突しない。
+			"^/manage(/|$)": { target: adminDevServer, changeOrigin: true, ws: true },
 			"/api": {
 				target: process.env.VITE_API_PROXY_TARGET ?? "http://localhost:3000",
 				changeOrigin: true,

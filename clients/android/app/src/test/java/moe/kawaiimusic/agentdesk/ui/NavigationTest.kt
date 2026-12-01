@@ -14,7 +14,7 @@ class NavigationTest {
         assertEquals(Screen.Calendar, Screen.fromHref("/calendar?month=2026-08#d15"))
         assertEquals(Screen.Chat, Screen.fromHref("/"))
         assertEquals(Screen.Notes, Screen.fromHref("/notes/"))
-        assertNull(Screen.fromHref("/admin/"))
+        assertNull(Screen.fromHref("/manage/"))
     }
 
     @Test

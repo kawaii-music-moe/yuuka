@@ -10,15 +10,20 @@
 //! - パストラバーサルは `ServeDir` が正規化してルート外を弾く。
 //!
 //! **配信パス（#34）**: フロント（`frontend/`・管理画面 SPA）は `vite.config.ts` の
-//! `base: "/admin/"` に合わせて [`ADMIN_PREFIX`] 配下にのみ載せる（`nest_service`）。ルート
-//! `"/"` は PWA（[`mount_pwa`]・issue #33）が明示ルートとして配信する。`/admin` 以外の
+//! `base: "/manage/"` に合わせて [`ADMIN_PREFIX`] 配下にのみ載せる（`nest_service`）。ルート
+//! `"/"` は PWA（[`mount_pwa`]・issue #33）が明示ルートとして配信する。`/manage` 以外の
 //! 未登録パスは本サービスの対象外＝素の 404（以前はどんな未知パスも index.html(200) を返していたが、
-//! それは `/admin` 移設前の名残で、PWA 領域を誤って呑み込む状態だった）。
+//! それは管理画面移設前の名残で、PWA 領域を誤って呑み込む状態だった）。
 //!
-//! **旧 `/login`（互換）**: `/admin` 移設前、共有ログインは `/login`（ルート直下）にあった。現在は
-//! `/admin/login`（管理画面 SPA 内のルート）にしか存在しないため、ブックマークや旧ビルドの PWA
+//! **旧 `/admin`（互換）**: 管理画面は以前 `/admin` 配下で配信していた（物理 URL `/admin/admin` が
+//! 生じるため `/manage` へ移した）。ブックマーク・旧ビルドの Android アプリ・発行済みの承認 URL が
+//! 切れないよう、`GET /admin`・`/admin/...` をクエリごと `/manage/...` へ転送する
+//! （[`legacy_admin_redirect`]）。
+//!
+//! **旧 `/login`（互換）**: 管理画面の移設前、共有ログインは `/login`（ルート直下）にあった。現在は
+//! `/manage/login`（管理画面 SPA 内のルート）にしか存在しないため、ブックマークや旧ビルドの PWA
 //! （`/login?returnTo=…` へ送っていた）が 404 にならないよう、`GET /login`・`/login/` を
-//! クエリ（`returnTo` 等）ごと `/admin/login` へリダイレクトする（[`legacy_login_redirect`]）。
+//! クエリ（`returnTo` 等）ごと `/manage/login` へリダイレクトする（[`legacy_login_redirect`]）。
 //!
 //! セキュリティヘッダ（CSP/Referrer/HSTS/nosniff/X-Frame）は `apply_common_layers` が
 //! 全応答へ付与する（本モジュールは `Cache-Control` のみ担当）。
@@ -56,16 +61,19 @@ pub const SITE_VERIFICATION_PLACEHOLDER: &str = "<!-- GOOGLE_SITE_VERIFICATION -
 /// 管理画面 SPA の配信プレフィックス。`frontend/vite.config.ts` の `base` と一字一句一致させる
 /// こと（ズレると資産 404・deep link 崩壊に直結する）。OAuth コールバック等サーバ側リダイレクト
 /// 先の構築にも使う（[`crate::static_files`] 外からは `yuuka_web::ADMIN_PREFIX` で参照）。
-pub const ADMIN_PREFIX: &str = "/admin";
+pub const ADMIN_PREFIX: &str = "/manage";
+
+/// 管理画面 SPA の旧配信プレフィックス。配下へのアクセスは [`ADMIN_PREFIX`] へ転送する。
+const LEGACY_ADMIN_PREFIX: &str = "/admin";
 
 /// `dist_dir`（例 `dist/public`）を管理画面 SPA として [`ADMIN_PREFIX`] 配下に `nest_service` で載せる。
 ///
-/// API ルートは明示登録されており `/admin` はそれと衝突しないため（`yuuka-admin` の API は全て
+/// API ルートは明示登録されており `/manage` はそれと衝突しないため（`yuuka-admin` の API は全て
 /// `/api/admin/*`）、この呼び出し順は問わない。ルート `"/"` は本関数では触らない ── PWA
 /// （[`mount_pwa`]）が明示ルートとして配信する面であり、[`mount_pwa`] と組み合わせない呼び出し
 /// （PWA 未配線）では単に [`top_level_fallback`] の 404 に落ちる。
 ///
-/// 旧共有ログインのパス `GET /login`・`/login/` だけは例外的に `/admin/login` へ互換リダイレクトする
+/// 旧共有ログインのパス `GET /login`・`/login/` だけは例外的に `/manage/login` へ互換リダイレクトする
 /// （[`legacy_login_redirect`]）。
 ///
 /// `google_site_verification`（`Config::google_site_verification`）を渡すと、管理画面の
@@ -91,6 +99,9 @@ where
         .route("/login/", get(legacy_login_redirect))
         .route("/device", get(legacy_device_redirect))
         .route("/device/", get(legacy_device_redirect))
+        .route(LEGACY_ADMIN_PREFIX, get(legacy_admin_redirect))
+        .route("/admin/", get(legacy_admin_redirect))
+        .route("/admin/{*rest}", get(legacy_admin_redirect))
         .nest_service(ADMIN_PREFIX, admin_service)
         .fallback_service(service_fn(move |req: Request| {
             let dist = dist_for_fallback.clone();
@@ -98,10 +109,10 @@ where
         }))
 }
 
-/// 旧共有ログイン `/login` → `/admin/login` の互換リダイレクト先 URL。
+/// 旧共有ログイン `/login` → `/manage/login` の互換リダイレクト先 URL。
 ///
 /// クエリは**そのまま**引き継ぐ（PWA が付ける `returnTo`・`/device` 由来の値等。値の検証は移動先の
-/// 管理画面 SPA が `returnTo` ごとに行う）。移動先は常に固定の `/admin/login` で始まり、`Host` や
+/// 管理画面 SPA が `returnTo` ごとに行う）。移動先は常に固定の `/manage/login` で始まり、`Host` や
 /// リクエスト由来の値をパス側へ持ち込まないため、オープンリダイレクトにならない。
 fn legacy_login_target(uri: &Uri) -> String {
     admin_target("login", uri)
@@ -116,26 +127,47 @@ fn admin_target(page: &str, uri: &Uri) -> String {
     }
 }
 
-/// `GET /login`・`/login/` → `/admin/login`（クエリ保持・307）。恒久化しない（`308`/`301` は
+/// `GET /login`・`/login/` → `/manage/login`（クエリ保持・307）。恒久化しない（`308`/`301` は
 /// ブラウザにキャッシュされ、将来ログインの居場所が変わったときに戻せない）。
 async fn legacy_login_redirect(uri: Uri) -> Redirect {
     Redirect::temporary(&legacy_login_target(&uri))
 }
 
-/// `GET /device`・`/device/` → `/admin/device`（クエリ保持・307）。端末承認画面は管理画面の
-/// `/admin` 移設で `/admin/device` に移った。移設前のサーバーが返した承認 URL（`?code=` 付き）を
+/// `GET /device`・`/device/` → `/manage/device`（クエリ保持・307）。端末承認画面は管理画面の
+/// 移設で `/manage/device` に移った。移設前のサーバーが返した承認 URL（`?code=` 付き）を
 /// 開いた場合や、ブックマークから来た場合のための互換。
 async fn legacy_device_redirect(uri: Uri) -> Redirect {
     Redirect::temporary(&admin_target("device", &uri))
 }
 
-/// `/admin` にマッチしなかった全リクエストの最終フォールバック（`"/"` を含む ── PWA が未配線
+/// 旧配信先 `/admin...` → `/manage...` の移動先。パスの残り（`/admin` 以降）とクエリをそのまま付ける
+/// （`/admin/admin/users` → `/manage/admin/users`）。移動先は常に固定の `/manage` で始まるため、
+/// `//host` のようなスキーム相対 URL にはならない（オープンリダイレクトにならない）。
+fn legacy_admin_target(uri: &Uri) -> String {
+    let rest = uri
+        .path()
+        .strip_prefix(LEGACY_ADMIN_PREFIX)
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or("/");
+    match uri.query() {
+        Some(query) => format!("{ADMIN_PREFIX}{rest}?{query}"),
+        None => format!("{ADMIN_PREFIX}{rest}"),
+    }
+}
+
+/// `GET /admin`・`/admin/...` → `/manage...`（クエリ保持・307）。[`legacy_login_redirect`] と同じ
+/// 理由で恒久リダイレクトにはしない。
+async fn legacy_admin_redirect(uri: Uri) -> Redirect {
+    Redirect::temporary(&legacy_admin_target(&uri))
+}
+
+/// `/manage` にマッチしなかった全リクエストの最終フォールバック（`"/"` を含む ── PWA が未配線
 /// （[`mount_pwa`] 未呼び出し）の場合はここへ落ちる）。
 ///
-/// `/api/*` は（`/admin` 配下同様）明示 JSON 404 を維持する（B6 parity・`/admin` 移設の前後で
+/// `/api/*` は（`/manage` 配下同様）明示 JSON 404 を維持する（B6 parity・管理画面移設の前後で
 /// API 未実装 404 の挙動が変わらないように）。それ以外は真の 404（`dist/404.html`）を返し、
 /// 管理画面 SPA を呑み込まない（旧実装は未知パスを何でも index.html(200) にフォールバックしていたが、
-/// それは `/admin` 分離前の名残であり、PWA 領域（issue #33）を誤って管理画面が横取りしてしまう）。
+/// それは 管理画面分離前の名残であり、PWA 領域（issue #33）を誤って管理画面が横取りしてしまう）。
 async fn top_level_fallback(dist: &Path, req: Request) -> Response {
     let path = req.uri().path().to_owned();
     if path.starts_with("/api/") {
@@ -154,7 +186,7 @@ async fn top_level_fallback(dist: &Path, req: Request) -> Response {
 
 /// Node `serveStaticFile` の写像: `ServeDir` で配信し、未存在は拡張子で分岐、最後に Cache-Control。
 ///
-/// `index.html`（`/admin`・`/admin/`・`/admin/index.html`）と SPA フォールバックは
+/// `index.html`（`/manage`・`/manage/`・`/manage/index.html`）と SPA フォールバックは
 /// [`index_response`] で読み直して meta を差し込む（`ServeDir` の precompressed を使わない）。
 async fn serve_static(dist: &Path, meta: Option<&str>, req: Request) -> Response {
     let path = req.uri().path().to_owned();
@@ -167,7 +199,7 @@ async fn serve_static(dist: &Path, meta: Option<&str>, req: Request) -> Response
         return api_not_found();
     }
 
-    // `nest_service` がプレフィックスを剥がすため `/admin`・`/admin/` はここでは `/` になる。
+    // `nest_service` がプレフィックスを剥がすため `/manage`・`/manage/` はここでは `/` になる。
     // GET/HEAD 以外は従来どおり ServeDir（405）に任せる。
     let is_index = matches!(path.as_str(), "" | "/" | "/index.html");
     if is_index && matches!(*req.method(), Method::GET | Method::HEAD) {
@@ -347,7 +379,7 @@ const PWA_SHELL_ROUTES: [&str; 8] = [
 /// （issue #33: Rust に `/api/client/*` は移植したが、PWA 自体を配信するルートが無いと
 /// ブラウザから開けない）。
 ///
-/// Node が明示許可する面だけを再現し、それ以外（`/admin`・`/login`・未登録の `/api/*` 等）には
+/// Node が明示許可する面だけを再現し、それ以外（`/manage`・`/login`・未登録の `/api/*` 等）には
 /// 一切踏み込まない:
 /// - **シェルルート**（[`PWA_SHELL_ROUTES`]・Vue Router のクライアントサイドルート）→
 ///   `index.html`（`no-cache, no-store, must-revalidate`）
@@ -362,7 +394,7 @@ const PWA_SHELL_ROUTES: [&str; 8] = [
 /// 本関数は**明示 `route`/`nest_service` のみ**を積み、[`mount_static`]（admin SPA・
 /// `fallback_service` ベース）とは独立に同一ルータへ組み合わせられる: axum は明示ルートを
 /// `fallback_service` より必ず優先するため、登録順に関わらず PWA が上記の固定パス群だけを
-/// 横取りし、`/admin` を含む残りは admin 側の fallback へ従来どおり落ちる。
+/// 横取りし、`/manage` を含む残りは admin 側の fallback へ従来どおり落ちる。
 ///
 /// `google_site_verification` を渡すとシェル（`/` を含む）の `index.html` へ meta を差し込む。
 /// Google のサイト所有権確認はトップ `/` を見に行くため、こちらが本命の差し込み先。
@@ -613,7 +645,7 @@ mod tests {
     #[tokio::test]
     async fn hashed_asset_gets_immutable_cache() {
         let dir = dist();
-        let resp = get_resp(dir.path(), "/admin/assets/app-BIDAdKj3.js").await;
+        let resp = get_resp(dir.path(), "/manage/assets/app-BIDAdKj3.js").await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
             cache_control(&resp).as_deref(),
@@ -625,7 +657,7 @@ mod tests {
     async fn short_hash_asset_is_not_immutable() {
         // 6 文字ハッシュは Node 正規表現 {8,} に一致しない → no-cache（境界の凍結）。
         let dir = dist();
-        let resp = get_resp(dir.path(), "/admin/assets/app-abc123.js").await;
+        let resp = get_resp(dir.path(), "/manage/assets/app-abc123.js").await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
             cache_control(&resp).as_deref(),
@@ -637,7 +669,7 @@ mod tests {
     async fn missing_asset_is_404_not_immutable() {
         // M-3(a): /assets の未存在は 404 で、immutable を付けない。
         let dir = dist();
-        let resp = get_resp(dir.path(), "/admin/assets/missing-BIDAdKj3.js").await;
+        let resp = get_resp(dir.path(), "/manage/assets/missing-BIDAdKj3.js").await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             cache_control(&resp).as_deref(),
@@ -650,10 +682,10 @@ mod tests {
         // M-3(b): 非ハッシュ資産は no-cache（古い SPA シェル残留＝白画面の防止）。
         let dir = dist();
         for uri in [
-            "/admin/index.html",
-            "/admin/manifest.json",
-            "/admin",
-            "/admin/",
+            "/manage/index.html",
+            "/manage/manifest.json",
+            "/manage",
+            "/manage/",
         ] {
             let resp = get_resp(dir.path(), uri).await;
             assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
@@ -667,9 +699,9 @@ mod tests {
 
     #[tokio::test]
     async fn extensionless_unknown_falls_back_to_index_html() {
-        // /admin 配下の拡張子なし未知パスは index.html を 200 で返す（SPA ルーティング・deep link）。
+        // /manage 配下の拡張子なし未知パスは index.html を 200 で返す（SPA ルーティング・deep link）。
         let dir = dist();
-        let resp = get_resp(dir.path(), "/admin/dashboard/tasks").await;
+        let resp = get_resp(dir.path(), "/manage/dashboard/tasks").await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
             cache_control(&resp).as_deref(),
@@ -686,9 +718,9 @@ mod tests {
         // M-3(c): 拡張子付きの未存在は index.html を返さず 404（SW 更新・欠落検知を壊さない）。
         let dir = dist();
         for uri in [
-            "/admin/old-removed.js",
-            "/admin/sw-missing.js",
-            "/admin/style.css",
+            "/manage/old-removed.js",
+            "/manage/sw-missing.js",
+            "/manage/style.css",
         ] {
             let resp = get_resp(dir.path(), uri).await;
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "uri={uri}");
@@ -706,7 +738,7 @@ mod tests {
 
     #[tokio::test]
     async fn path_outside_admin_is_404_not_admin_shell() {
-        // #34/#74: `/admin` 移設後は "/admin" 以外の未知パスを管理画面 index.html で呑み込まない
+        // #34/#74: 管理画面移設後は "/manage" 以外の未知パスを管理画面 index.html で呑み込まない
         // （旧実装はどんな未知パスも SPA にフォールバックし、PWA 領域〔issue #33〕を横取りしていた）。
         // "/" もこの対象 ── `mount_static` 単独（PWA 未配線）では [`super::mount_pwa`] が無いため
         // 暫定リダイレクトはもう存在せず、他の未登録パスと同じく 404 に落ちる
@@ -735,17 +767,17 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_login_redirects_to_admin_login_preserving_query() {
-        // 旧共有ログイン `/login`（PWA・ブックマーク）は `/admin/login` へ。`returnTo` 等のクエリは
+        // 旧共有ログイン `/login`（PWA・ブックマーク）は `/manage/login` へ。`returnTo` 等のクエリは
         // 一字一句そのまま引き継ぐ（PWA は `returnTo=%2Ftodo` を付けてくる）。
         let dir = dist();
         for (uri, expected) in [
-            ("/login", "/admin/login"),
-            ("/login/", "/admin/login"),
-            ("/login?", "/admin/login?"),
-            ("/login?returnTo=%2Ftodo", "/admin/login?returnTo=%2Ftodo"),
+            ("/login", "/manage/login"),
+            ("/login/", "/manage/login"),
+            ("/login?", "/manage/login?"),
+            ("/login?returnTo=%2Ftodo", "/manage/login?returnTo=%2Ftodo"),
             (
                 "/login?returnTo=%2Fchat%3Ffrom%3Dchat%23latest&x=1",
-                "/admin/login?returnTo=%2Fchat%3Ffrom%3Dchat%23latest&x=1",
+                "/manage/login?returnTo=%2Fchat%3Ffrom%3Dchat%23latest&x=1",
             ),
         ] {
             let resp = get_resp(dir.path(), uri).await;
@@ -756,15 +788,15 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_device_redirects_to_admin_device_preserving_code() {
-        // 端末承認画面は `/admin/device`。旧 URL `/device?code=…` はクエリごと転送する。
+        // 端末承認画面は `/manage/device`。旧 URL `/device?code=…` はクエリごと転送する。
         let dir = dist();
         for (uri, expected) in [
-            ("/device", "/admin/device"),
-            ("/device/", "/admin/device"),
-            ("/device?code=WDJB-MJHT", "/admin/device?code=WDJB-MJHT"),
+            ("/device", "/manage/device"),
+            ("/device/", "/manage/device"),
+            ("/device?code=WDJB-MJHT", "/manage/device?code=WDJB-MJHT"),
             (
                 "/device?code=//evil.example",
-                "/admin/device?code=//evil.example",
+                "/manage/device?code=//evil.example",
             ),
         ] {
             let resp = get_resp(dir.path(), uri).await;
@@ -774,8 +806,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_admin_prefix_redirects_to_manage_preserving_path_and_query() {
+        // 旧配信先 `/admin...`（ブックマーク・旧 Android アプリ・発行済みの承認 URL）は `/manage...` へ。
+        let dir = dist();
+        for (uri, expected) in [
+            ("/admin", "/manage/"),
+            ("/admin/", "/manage/"),
+            ("/admin?x=1", "/manage/?x=1"),
+            (
+                "/admin/login?returnTo=%2Ftodo",
+                "/manage/login?returnTo=%2Ftodo",
+            ),
+            (
+                "/admin/device?code=WDJB-MJHT",
+                "/manage/device?code=WDJB-MJHT",
+            ),
+            ("/admin/admin", "/manage/admin"),
+            ("/admin/admin/users", "/manage/admin/users"),
+            (
+                "/admin/account/profile?discord=linked",
+                "/manage/account/profile?discord=linked",
+            ),
+            ("/admin//evil.example", "/manage//evil.example"),
+        ] {
+            let resp = get_resp(dir.path(), uri).await;
+            assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT, "uri={uri}");
+            assert_eq!(location(&resp).as_deref(), Some(expected), "uri={uri}");
+        }
+        // 似た名前のパスは転送しない。
+        for uri in ["/administrator", "/admins/x"] {
+            let resp = get_resp(dir.path(), uri).await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "uri={uri}");
+        }
+    }
+
+    #[tokio::test]
     async fn legacy_login_redirect_never_leaves_the_admin_login_path() {
-        // オープンリダイレクトにならない: 移動先は常に `/admin/login` 固定始まり。ホスト差し替え風の
+        // オープンリダイレクトにならない: 移動先は常に `/manage/login` 固定始まり。ホスト差し替え風の
         // クエリ（`//evil.example`・`https://…`）もクエリ内に留まりパス側へは出ない。
         let dir = dist();
         for uri in [
@@ -787,10 +854,10 @@ mod tests {
             let resp = get_resp(dir.path(), uri).await;
             assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT, "uri={uri}");
             let loc = location(&resp).expect("location");
-            assert!(loc.starts_with("/admin/login"), "uri={uri} loc={loc}");
+            assert!(loc.starts_with("/manage/login"), "uri={uri} loc={loc}");
             assert!(!loc.starts_with("//"), "uri={uri} loc={loc}");
             let path = loc.split('?').next().unwrap_or_default();
-            assert_eq!(path, "/admin/login", "uri={uri} loc={loc}");
+            assert_eq!(path, "/manage/login", "uri={uri} loc={loc}");
         }
     }
 
@@ -997,12 +1064,12 @@ mod pwa_tests {
 
     #[tokio::test]
     async fn admin_and_api_routes_are_not_shadowed_by_pwa() {
-        // /admin* は PWA のシェルルートに含まれないため、従来どおり admin 側の fallback（index.html）
+        // /manage* は PWA のシェルルートに含まれないため、従来どおり admin 側の fallback（index.html）
         // へ落ちる。/api/me も明示ルートとして生き続ける（PWA が横取りしない）。
         let pwa = pwa_dist();
         let admin = admin_dist();
 
-        let admin_resp = get_resp(pwa.path(), admin.path(), "/admin").await;
+        let admin_resp = get_resp(pwa.path(), admin.path(), "/manage").await;
         assert_eq!(admin_resp.status(), StatusCode::OK);
         let admin_text = body_text(admin_resp).await;
         assert!(admin_text.contains("ADMIN-SHELL"), "body={admin_text}");
@@ -1171,14 +1238,14 @@ mod site_verification_tests {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    /// 管理画面の index.html（直接・`/admin`・SPA フォールバック）と PWA シェル（`/` 他）の全経路。
+    /// 管理画面の index.html（直接・`/manage`・SPA フォールバック）と PWA シェル（`/` 他）の全経路。
     const INDEX_URIS: [&str; 6] = [
         "/",
         "/chat",
-        "/admin",
-        "/admin/",
-        "/admin/index.html",
-        "/admin/dashboard/tasks",
+        "/manage",
+        "/manage/",
+        "/manage/index.html",
+        "/manage/dashboard/tasks",
     ];
 
     #[tokio::test]
@@ -1208,7 +1275,7 @@ mod site_verification_tests {
                 !text.contains("<!-- GOOGLE_SITE_VERIFICATION -->"),
                 "uri={uri} body={text}"
             );
-            let shell = if uri.starts_with("/admin") {
+            let shell = if uri.starts_with("/manage") {
                 "ADMIN-SHELL"
             } else {
                 "PWA-SHELL"
@@ -1224,7 +1291,7 @@ mod site_verification_tests {
             for uri in INDEX_URIS {
                 let resp = get_with(app(pwa.path(), admin.path(), value), uri, None).await;
                 assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
-                let expected = if uri.starts_with("/admin") {
+                let expected = if uri.starts_with("/manage") {
                     ADMIN_INDEX
                 } else {
                     PWA_INDEX
@@ -1238,7 +1305,7 @@ mod site_verification_tests {
     async fn value_is_escaped_as_html_attribute() {
         let (pwa, admin) = (pwa_dist(), admin_dist());
         let value = r#"x"><script>alert('1')</script>&"#;
-        for uri in ["/", "/admin/"] {
+        for uri in ["/", "/manage/"] {
             let resp = get_with(app(pwa.path(), admin.path(), Some(value)), uri, None).await;
             let text = body_text(resp).await;
             assert!(
@@ -1259,10 +1326,10 @@ mod site_verification_tests {
         fs::write(admin.path().join("index.html.br"), "STALE-BR").expect("br");
         fs::write(admin.path().join("index.html.gz"), "STALE-GZ").expect("gz");
         for uri in [
-            "/admin",
-            "/admin/",
-            "/admin/index.html",
-            "/admin/dashboard/tasks",
+            "/manage",
+            "/manage/",
+            "/manage/index.html",
+            "/manage/dashboard/tasks",
         ] {
             let resp = get_with(
                 app(pwa.path(), admin.path(), Some("abc123-XYZ_")),
@@ -1281,7 +1348,7 @@ mod site_verification_tests {
         fs::write(admin.path().join("manifest.json.gz"), "GZ-MANIFEST").expect("gz");
         let resp = get_with(
             app(pwa.path(), admin.path(), Some("abc123-XYZ_")),
-            "/admin/manifest.json",
+            "/manage/manifest.json",
             Some("gzip"),
         )
         .await;

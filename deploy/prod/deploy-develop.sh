@@ -107,7 +107,7 @@ verify() {
   }
   check 'PWA のシェル' 200 /
   check '音声画面' 200 /voice
-  check '管理画面' 200 /admin/
+  check '管理画面' 200 /manage/
   check '未ログインの API は 401' 401 /api/me
   local model="" dir
   for dir in "$ROOT"/data/tts-models/*/; do
