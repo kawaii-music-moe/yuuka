@@ -1,6 +1,11 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import { ApiError, agentGateway, type ChatMessage } from "@/api";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import {
+	ApiError,
+	agentGateway,
+	type ChatActivity,
+	type ChatMessage,
+} from "@/api";
 import { selectedAgent } from "@/api/agents";
 import AgentAvatar from "@/components/AgentAvatar.vue";
 import AppIcon from "@/components/AppIcon.vue";
@@ -11,7 +16,11 @@ import PageState from "@/components/PageState.vue";
 import ReferenceCard from "@/components/ReferenceCard.vue";
 import { useAsyncState } from "@/composables/useAsyncState";
 import { prepareChatAttachment } from "@/utils/chatAttachments";
-import { describeChatError, SLOW_REPLY_HINT_MS } from "@/utils/chatReply";
+import {
+	describeChatActivity,
+	describeChatError,
+	SLOW_REPLY_HINT_MS,
+} from "@/utils/chatReply";
 import { time } from "@/utils/format";
 
 const messages = ref<ChatMessage[]>([]);
@@ -20,6 +29,11 @@ const composer = ref<InstanceType<typeof ChatComposer>>();
 const { loading, error, run } = useAsyncState();
 const sending = ref(false);
 const slow = ref(false);
+// 応答待ちの進行状況（「〇〇が入力中...」「〇〇が△△を呼び出し中...」）。
+const activity = ref<ChatActivity>();
+const typingLabel = computed(() =>
+	describeChatActivity(selectedAgent.value?.name, activity.value),
+);
 const thread = ref<HTMLElement>();
 // 応答待ち（ポーリング）を、画面を離れたときに止めるための AbortController。
 let pending: AbortController | undefined;
@@ -37,6 +51,7 @@ async function awaitReply(
 	wait: (options: {
 		signal: AbortSignal;
 		onTick: (info: { elapsedMs: number }) => void;
+		onActivity: (activity: ChatActivity) => void;
 	}) => Promise<ChatMessage>,
 ) {
 	pending?.abort();
@@ -44,11 +59,15 @@ async function awaitReply(
 	pending = controller;
 	sending.value = true;
 	slow.value = false;
+	activity.value = undefined;
 	try {
 		const reply = await wait({
 			signal: controller.signal,
 			onTick: ({ elapsedMs }) => {
 				slow.value = elapsedMs >= SLOW_REPLY_HINT_MS;
+			},
+			onActivity: (next) => {
+				if (pending === controller) activity.value = next;
 			},
 		});
 		messages.value.push(reply);
@@ -60,6 +79,7 @@ async function awaitReply(
 		if (pending === controller) {
 			sending.value = false;
 			slow.value = false;
+			activity.value = undefined;
 			pending = undefined;
 			await scrollToLatest();
 		}
@@ -144,7 +164,7 @@ onBeforeUnmount(() => pending?.abort());
           <ReferenceCard v-for="reference in message.references" :key="`${message.id}-${reference.href}`" :reference="reference" />
         </div>
       </article>
-      <div v-if="sending" class="typing" role="status"><span></span><span></span><span></span> エージェントが入力中<em v-if="slow">（時間がかかっています。しばらくお待ちください）</em></div>
+      <div v-if="sending" class="typing" role="status"><span></span><span></span><span></span> {{ typingLabel }}<em v-if="slow">（時間がかかっています。しばらくお待ちください）</em></div>
     </div>
     <ChatComposer ref="composer" :disabled="sending" @send="send" />
   </section>

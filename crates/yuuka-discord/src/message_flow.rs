@@ -1289,11 +1289,18 @@ async fn fetch_inline_media(
 
 /// [`StatusSink`] を作る（プレゼンス更新を spawn 先から送る）。
 fn make_status_sink(sender: MessageSender) -> StatusSink {
-    Arc::new(move |status: BotStatus| match build_presence(status) {
-        Ok(presence) => {
-            let _ = sender.command(&presence);
+    Arc::new(move |status: BotStatus| {
+        // ツール呼び出しのたびにプレゼンスを送るとゲートウェイの送信枠を消費するだけなので送らない
+        // （プレゼンスは直前の「考え中/書き込み中」のまま）。
+        if matches!(status, BotStatus::CallingTool(_)) {
+            return;
         }
-        Err(e) => tracing::debug!(error = %e, "presence 構築に失敗"),
+        match build_presence(status) {
+            Ok(presence) => {
+                let _ = sender.command(&presence);
+            }
+            Err(e) => tracing::debug!(error = %e, "presence 構築に失敗"),
+        }
     })
 }
 

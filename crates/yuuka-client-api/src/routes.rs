@@ -38,7 +38,7 @@ use tokio::time::timeout;
 use yuuka_core::datetime::{browser_local_to_db, db_to_utc_iso};
 use yuuka_core::{BotId, UserId, UserScope};
 use yuuka_discord::{
-    rate_limit_message, IncomingChat, InlineMedia, RateLimiter, RichEmbed, StatusSink,
+    rate_limit_message, BotStatus, IncomingChat, InlineMedia, RateLimiter, RichEmbed, StatusSink,
 };
 use yuuka_finance::dto::{Expense, NewExpense};
 use yuuka_finance::repo::ExpenseRepo;
@@ -59,10 +59,11 @@ use yuuka_web::{resolve_scope, AppState, AuthenticatedUser, Db, DomainError, Sco
 
 use crate::date_util::{day_start, next_day_start, parse_local_date, parse_local_month};
 use crate::dto::{
-    CalendarEventView, ChatAttachmentInput, ChatEmbedFieldView, ChatEmbedView, ChatFileView,
-    ChatMessageView, ChatSendAccepted, ChatSendInput, FinanceSummaryView, NewCalendarEventInput,
-    NewTodoInput, NewTransactionInput, ReceiptScanInput, SettingsUpdate, SettingsView,
-    SharedNoteUpdate, SharedNoteView, StatusView, TodoPatch, TodoView, TransactionView,
+    CalendarEventView, ChatActivityView, ChatAttachmentInput, ChatEmbedFieldView, ChatEmbedView,
+    ChatFileView, ChatMessageView, ChatSendAccepted, ChatSendInput, FinanceSummaryView,
+    NewCalendarEventInput, NewTodoInput, NewTransactionInput, ReceiptScanInput, SettingsUpdate,
+    SettingsView, SharedNoteUpdate, SharedNoteView, StatusView, TodoPatch, TodoView,
+    TransactionView,
 };
 use crate::error::ClientApiError;
 use crate::references::infer_reference;
@@ -113,6 +114,7 @@ pub fn routes_with(
             "/api/client/chat/messages",
             get(chat_history).post(chat_send),
         )
+        .route("/api/client/chat/activity", get(chat_activity))
         .route("/api/client/chat/attachments/{id}", get(chat_attachment))
         .merge(crate::voices::routes())
         .merge(crate::tts_proxy::routes())
@@ -169,6 +171,14 @@ struct Slot {
     /// 受理（ユーザー発言の永続化）済みなら、そのターンの `sinceId`。`None` は受理前
     /// （事前チェック〜永続化の間）で、この間は必ず「進行中」として扱う。
     since_id: Option<i64>,
+    /// ターンの進行状況（[`InFlightGuard::activity_sink`] が更新・[`chat_activity`] が返す）。
+    /// `None` はまだ何も通知されていない（受理直後）で、「考え中」として扱う。
+    activity: Option<BotStatus>,
+}
+
+/// `user_id × bot_id` の枠のキー（改行は Discord ID / Bot ID に現れないため、区切りとして衝突しない）。
+fn slot_key(user_id: &str, bot_id: &str) -> String {
+    format!("{bot_id}\n{user_id}")
 }
 
 impl InFlightState {
@@ -180,6 +190,7 @@ impl InFlightState {
             Slot {
                 token,
                 since_id: None,
+                activity: None,
             },
         );
         token
@@ -189,6 +200,33 @@ impl InFlightState {
 impl InFlightTurns {
     fn lock(&self) -> std::sync::MutexGuard<'_, InFlightState> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 進行中ターンの状況（[`chat_activity`] 用）。枠が無ければ `idle`。
+    fn activity(&self, user_id: &str, bot_id: &str) -> ChatActivityView {
+        let state = self.lock();
+        let Some(slot) = state.slots.get(&slot_key(user_id, bot_id)) else {
+            return ChatActivityView {
+                state: "idle",
+                tool: None,
+            };
+        };
+        match &slot.activity {
+            Some(BotStatus::Writing) => ChatActivityView {
+                state: "writing",
+                tool: None,
+            },
+            // 表示用に名前空間（`mcp:` 等）は落とす。
+            Some(BotStatus::CallingTool(name)) => ChatActivityView {
+                state: "tool",
+                tool: Some(name.rsplit(':').next().unwrap_or(name).to_owned()),
+            },
+            // 受理直後・考え中・（ターン末尾の）待機通知は、枠が残っている限り「考え中」として見せる。
+            None | Some(BotStatus::Thinking | BotStatus::Idle) => ChatActivityView {
+                state: "thinking",
+                tool: None,
+            },
+        }
     }
 
     fn guard(&self, key: &str, token: u64) -> InFlightGuard {
@@ -204,8 +242,7 @@ impl InFlightTurns {
     /// 枠が埋まっていても、保持するターンが既に終端行を永続化済みなら引き継ぐ（型のドキュメント参照）。
     /// 保持者が実行中・受理前・確認の読み取り失敗のときは `None`（呼び出し側は 409 を返す）。
     async fn acquire(&self, db: &Db, user_id: &str, bot_id: &str) -> Option<InFlightGuard> {
-        // 改行は Discord ID / Bot ID に現れないため、区切りとして衝突しない。
-        let key = &format!("{bot_id}\n{user_id}");
+        let key = &slot_key(user_id, bot_id);
         let (holder_token, since_id) = {
             let mut state = self.lock();
             match state.slots.get(key) {
@@ -267,6 +304,22 @@ impl InFlightGuard {
                 slot.since_id = Some(since_id);
             }
         }
+    }
+
+    /// ターンの進行状況（考え中・ツール実行中・書き込み中）をこの枠へ書き込む [`StatusSink`]。
+    /// 枠が既に新しいターンへ引き継がれていれば何もしない（次のターンの表示を上書きしない）。
+    fn activity_sink(&self) -> StatusSink {
+        let state = self.state.clone();
+        let key = self.key.clone();
+        let token = self.token;
+        Arc::new(move |status: BotStatus| {
+            let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(slot) = state.slots.get_mut(&key) {
+                if slot.token == token {
+                    slot.activity = Some(status);
+                }
+            }
+        })
     }
 
     /// この枠がまだ自分のものか（完了済みとして新しいターンに引き継がれていないか）。
@@ -929,6 +982,18 @@ async fn finance_receipt(
     }
 }
 
+/// `GET /api/client/chat/activity`（応答待ちの進行状況）。
+///
+/// 応答を待つ間、クライアントは履歴と合わせてこれをポーリングし、「〇〇が入力中...」
+/// 「〇〇が△△を呼び出し中...」を出す。状況はメモリ内の [`InFlightTurns`] にだけあり、再起動後や
+/// 別プロセスのターンは `idle` に見える（表示が「入力中」に戻るだけで、応答の検知には影響しない）。
+async fn chat_activity(
+    ClientScope(scope): ClientScope,
+    Extension(in_flight): Extension<InFlightTurns>,
+) -> Json<ChatActivityView> {
+    Json(in_flight.activity(scope.user_id().as_str(), scope.bot_id().as_str()))
+}
+
 /// `GET /api/client/chat/messages`（チャット履歴・issue #41）。
 ///
 /// `POST /api/client/chat/messages`（[`chat_send`]）が `202 Accepted` を返した後、クライアントは
@@ -1294,8 +1359,9 @@ async fn run_pwa_turn_in_background(job: PwaTurnJob) {
         turn_timeout,
     } = job;
 
-    // PWA は status（thinking/writing）フレームを消費する経路を持たない（ポーリングのみ）ため no-op。
-    let status: StatusSink = Arc::new(|_| {});
+    // 進行状況（考え中・ツール実行中・書き込み中）は in-flight の枠へ書き、クライアントは
+    // `GET /api/client/chat/activity`（[`chat_activity`]）をポーリングして表示する。
+    let status = guard.activity_sink();
     let outcome = timeout(
         turn_timeout,
         engine.secretary_turn_pwa(permit, incoming, &status),
@@ -1594,6 +1660,48 @@ mod tests {
         message_log::add_pwa_notice(db, "u1", BOT_ID, "notice")
             .await
             .unwrap();
+    }
+
+    /// 進行状況: 枠が無ければ idle、受理直後は thinking、ツール実行中はツール名付きの tool。
+    /// 引き継がれた古いターンの通知は新しいターンの表示を上書きしない。
+    #[tokio::test]
+    async fn activity_follows_the_turn_status_of_the_current_slot() {
+        let (db, _path) = fresh_db();
+        let in_flight = InFlightTurns::default();
+        let view = |state: &'static str, tool: Option<&str>| ChatActivityView {
+            state,
+            tool: tool.map(str::to_owned),
+        };
+        assert_eq!(in_flight.activity("u1", BOT_ID), view("idle", None));
+
+        let (old_guard, _) = start_turn(&in_flight, &db).await;
+        let old_sink = old_guard.activity_sink();
+        assert_eq!(in_flight.activity("u1", BOT_ID), view("thinking", None));
+        old_sink(BotStatus::CallingTool("searchWeb".to_owned()));
+        assert_eq!(
+            in_flight.activity("u1", BOT_ID),
+            view("tool", Some("searchWeb"))
+        );
+        old_sink(BotStatus::CallingTool("mcp:mcp3_echo".to_owned()));
+        assert_eq!(
+            in_flight.activity("u1", BOT_ID),
+            view("tool", Some("mcp3_echo")),
+            "名前空間は表示しない"
+        );
+        old_sink(BotStatus::Writing);
+        assert_eq!(in_flight.activity("u1", BOT_ID), view("writing", None));
+        // 別エージェントの枠とは独立。
+        assert_eq!(in_flight.activity("u1", "mybot"), view("idle", None));
+
+        // 応答がコミットされ、次の送信が枠を引き継いだ後は、古いターンの通知を無視する。
+        persist_reply(&db).await;
+        let new_guard = in_flight.acquire(&db, "u1", BOT_ID).await.expect("reclaim");
+        old_sink(BotStatus::CallingTool("stale".to_owned()));
+        assert_eq!(in_flight.activity("u1", BOT_ID), view("thinking", None));
+
+        drop(old_guard);
+        drop(new_guard);
+        assert_eq!(in_flight.activity("u1", BOT_ID), view("idle", None));
     }
 
     /// 実行中（終端行が無い）のターンの枠は、受理前でも受理後でも、そして以前のターンの応答が履歴に

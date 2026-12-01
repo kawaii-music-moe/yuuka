@@ -74,13 +74,16 @@ pub struct Speaker {
     pub display_name: String,
 }
 
-/// Bot プレゼンス状態（現行 `setBotStatus` の 3 値）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Bot プレゼンス状態（現行 `setBotStatus` の 3 値 + ツール実行中）。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotStatus {
     /// 考え中（dnd + カスタムアクティビティ）。
     Thinking,
     /// 書き込み中（online + カスタムアクティビティ）。
     Writing,
+    /// ツール（関数）を実行中。値はツール名。PWA/Android の進捗表示（「〇〇が△△を呼び出し中...」）用で、
+    /// Discord プレゼンスと WS `status` フレームはこれを送らない（従来どおり考え中/書き込み中のまま）。
+    CallingTool(String),
     /// 待機（online・アクティビティ無し）。
     Idle,
 }

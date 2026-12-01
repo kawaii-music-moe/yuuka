@@ -16,6 +16,12 @@ import type {
 	Voice,
 } from "./contracts";
 
+/** 応答待ちの間に受け取れるもの（経過時間・進行状況）と中断。 */
+export type ChatWaitOptions = Pick<
+	ChatPollOptions,
+	"onTick" | "onActivity" | "signal"
+>;
+
 /** UI が依存する唯一の API 契約。バックエンド仕様変更時は adapter だけを変更する。 */
 export interface AgentGateway {
 	getHealth(): Promise<HealthStatus>;
@@ -48,12 +54,12 @@ export interface AgentGateway {
 	sendChatMessage(
 		content: string,
 		attachments: ChatAttachment[],
-		options?: Pick<ChatPollOptions, "onTick" | "signal">,
+		options?: ChatWaitOptions,
 	): Promise<ChatMessage>;
 	/** 送信済みだが応答待ちのターン（リロード後など）の応答を待つ。`sinceId` は最後に見えた id。 */
 	waitForChatReply(
 		sinceId: string,
-		options?: Pick<ChatPollOptions, "onTick" | "signal">,
+		options?: ChatWaitOptions,
 	): Promise<ChatMessage>;
 	/** 音声チャットの声（ユーザー本人のもの・エージェントに依らない）。 */
 	listVoices(): Promise<Voice[]>;
