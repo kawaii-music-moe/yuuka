@@ -206,6 +206,18 @@ pub struct ChatSendAccepted {
     pub since_id: String,
 }
 
+/// `GET /api/client/chat/activity`（応答待ちの間に「〇〇が入力中...」「〇〇が△△を呼び出し中...」を出す）。
+///
+/// 進行中のターンが無ければ `state: "idle"`。受理直後〜最初の生成中は `"thinking"`、ツール実行中は
+/// `"tool"`（`tool` にツール名）、ツール結果を受けて返答を生成している間は `"writing"`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatActivityView {
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+}
+
 /// `GET /api/client/chat/messages` の 1 件（`ChatMessage`）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

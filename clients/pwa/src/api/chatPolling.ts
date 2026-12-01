@@ -1,4 +1,4 @@
-import type { ChatMessage } from "./contracts";
+import type { ChatActivity, ChatMessage } from "./contracts";
 import { ApiError } from "./http";
 
 /**
@@ -31,6 +31,10 @@ export type ChatPollOptions = {
 	maxWaitMs?: number;
 	/** 各ポーリングの直前に呼ばれる（経過時間に応じた「時間がかかっています」表示用）。 */
 	onTick?: (info: { attempt: number; elapsedMs: number }) => void;
+	/** 進行状況の取得（`GET /api/client/chat/activity`）。各ポーリングで履歴の前に読む。 */
+	getActivity?: () => Promise<ChatActivity>;
+	/** 進行状況が取れるたびに呼ばれる（「〇〇が△△を呼び出し中...」表示用）。 */
+	onActivity?: (activity: ChatActivity) => void;
 };
 
 const defaultSleep = (ms: number, signal?: AbortSignal) =>
@@ -64,6 +68,8 @@ export async function pollForChatReply(
 		sinceId,
 		signal,
 		onTick,
+		getActivity,
+		onActivity,
 		maxWaitMs = CHAT_POLL_MAX_WAIT_MS,
 	} = options;
 	const sleep = options.sleep ?? defaultSleep;
@@ -75,6 +81,14 @@ export async function pollForChatReply(
 		if (elapsedMs >= maxWaitMs) throw new ChatReplyTimeoutError(elapsedMs);
 		onTick?.({ attempt, elapsedMs });
 		await sleep(Math.min(delay, Math.max(0, maxWaitMs - elapsedMs)), signal);
+		if (getActivity && onActivity) {
+			// 進行状況は表示のためだけなので、取れなくても応答待ちは続ける（古いサーバーは 404）。
+			try {
+				onActivity(await getActivity());
+			} catch {
+				if (signal?.aborted) throw signal.reason;
+			}
+		}
 		try {
 			const reply = (await listMessages()).find((message) =>
 				isReplyAfter(message, sinceId),

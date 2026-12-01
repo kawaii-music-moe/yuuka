@@ -387,6 +387,34 @@ mod loop_tests {
         assert_eq!(records[1].2, ToolOutcomeStatus::Error);
     }
 
+    /// ステータスは「考え中 → ツールごとに呼び出し中（ツール名付き） → 書き込み中」の順に通知される。
+    #[tokio::test]
+    async fn notifies_each_tool_call_by_name_before_writing() {
+        let backend = FakeBackend::new(success_and_failure_script());
+        let provider = FakeProvider::new();
+        let statuses = Arc::new(Mutex::new(Vec::new()));
+        let recorded = statuses.clone();
+        let mut contents = vec![Content::user_text("牛乳と fail を追加して")];
+        let opts = LoopOptions {
+            on_status: Some(Arc::new(move |s: Status| recorded.lock().unwrap().push(s))),
+            ..LoopOptions::default()
+        };
+
+        run_function_calling_loop(&backend, &provider, "sys", &mut contents, &ctx(), &opts)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *statuses.lock().unwrap(),
+            vec![
+                Status::Thinking,
+                Status::CallingTool("native:add_todo".to_owned()),
+                Status::CallingTool("native:add_todo".to_owned()),
+                Status::Writing,
+            ]
+        );
+    }
+
     /// 記録に失敗してもターンは失敗せず、ツール結果の返送と最終応答はそのまま続く。
     #[tokio::test]
     async fn outcome_sink_failure_does_not_fail_turn() {

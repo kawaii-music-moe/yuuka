@@ -29,10 +29,12 @@ pub const COMPLETION_CORRECTION_PROMPT: &str = "【システム検証】あな�
 操作する必要がない、あるいは実行できない場合は、完了したかのように装わず、その旨を正直に伝えてください。";
 
 /// ループ中のステータス（現行 `onStatusChange` 相当）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Thinking,
     Writing,
+    /// ツール（関数）を実行している最中。値はツール名（`functionCall.name`）。
+    CallingTool(String),
 }
 
 /// ステータス通知コールバック（省略可）。
@@ -370,6 +372,7 @@ pub async fn run_function_calling_loop(
             if let Some(recorder) = &opts.action_recorder {
                 recorder.record(ctx.user_id.as_str(), &fc.name, &fc.args);
             }
+            notify(opts, Status::CallingTool(fc.name.clone()));
             let started = Instant::now();
             let response =
                 dispatch_one(provider, ctx, &fc.name, fc.args.clone(), &mut result).await;

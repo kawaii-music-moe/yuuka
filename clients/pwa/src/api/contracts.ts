@@ -113,6 +113,14 @@ export type ChatMessage = {
  */
 export type ChatSendAccepted = { status: "pending"; sinceId: string };
 /**
+ * 応答待ちの進行状況（`GET /api/client/chat/activity`）。進行中のターンが無ければ `idle`。
+ * `tool` はツール実行中（`state: 'tool'`）だけ付くツール名。
+ */
+export type ChatActivity = {
+	state: "idle" | "thinking" | "writing" | "tool";
+	tool?: string;
+};
+/**
  * 音声チャットの声（`GET /api/client/voices`・Irodori-TTS の話者条件）。ユーザー本人のもので、エージェントには
  * 依らない。話者条件の本体（f32 の tokens × 768）は `GET /api/client/voices/:id/state` で取得する。
  */

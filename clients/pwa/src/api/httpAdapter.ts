@@ -1,8 +1,9 @@
 import type { ReceiptImage } from "../utils/receiptImage";
 import { withSelectedAgent } from "./agents";
-import { type ChatPollOptions, pollForChatReply } from "./chatPolling";
+import { pollForChatReply } from "./chatPolling";
 import type {
 	AgentSettings,
+	ChatActivity,
 	ChatAttachment,
 	ChatMessage,
 	ChatSendAccepted,
@@ -13,7 +14,7 @@ import type {
 	Transaction,
 	Voice,
 } from "./contracts";
-import type { AgentGateway } from "./gateway";
+import type { AgentGateway, ChatWaitOptions } from "./gateway";
 import { request, requestBytes, requestEmpty } from "./http";
 
 // `/api/client/*` は選択中エージェント（Bot）のデータを読み書きする（`?botId=`・`agents.ts`）。
@@ -22,6 +23,8 @@ const clientRequest = <T>(path: string, init?: RequestInit) =>
 
 const listChatMessages = () =>
 	clientRequest<ChatMessage[]>("/api/client/chat/messages");
+const getChatActivity = () =>
+	clientRequest<ChatActivity>("/api/client/chat/activity");
 
 // このファイルだけが未確定の HTTP req/res 形式を知る。画面・状態管理層は Gateway のみを利用する。
 export const httpAgentGateway: AgentGateway = {
@@ -81,7 +84,7 @@ export const httpAgentGateway: AgentGateway = {
 	sendChatMessage: async (
 		content: string,
 		attachments: ChatAttachment[],
-		options?: Pick<ChatPollOptions, "onTick" | "signal">,
+		options?: ChatWaitOptions,
 	) => {
 		const accepted = await clientRequest<ChatSendAccepted>(
 			"/api/client/chat/messages",
@@ -93,15 +96,18 @@ export const httpAgentGateway: AgentGateway = {
 		);
 		return pollForChatReply({
 			listMessages: listChatMessages,
+			getActivity: getChatActivity,
 			sinceId: accepted.sinceId,
 			...options,
 		});
 	},
-	waitForChatReply: (
-		sinceId: string,
-		options?: Pick<ChatPollOptions, "onTick" | "signal">,
-	) =>
-		pollForChatReply({ listMessages: listChatMessages, sinceId, ...options }),
+	waitForChatReply: (sinceId: string, options?: ChatWaitOptions) =>
+		pollForChatReply({
+			listMessages: listChatMessages,
+			getActivity: getChatActivity,
+			sinceId,
+			...options,
+		}),
 	// 声はユーザー本人のもの（`?botId=` を付けない）。
 	listVoices: () => request<Voice[]>("/api/client/voices"),
 	getVoiceState: (id: string) =>

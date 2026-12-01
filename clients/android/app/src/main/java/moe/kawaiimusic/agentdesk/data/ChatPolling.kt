@@ -26,6 +26,11 @@ fun interface ChatPollTick {
     fun onTick(attempt: Int, elapsedMs: Long)
 }
 
+/** 進行状況が取れるたびに呼ばれる（「〇〇が△△を呼び出し中...」表示用）。 */
+fun interface ChatActivityListener {
+    fun onActivity(activity: ChatActivity)
+}
+
 /** id は文字列化された整数（`message_logs.id`）。数値として比較する。 */
 fun isReplyAfter(message: ChatMessage, sinceId: String): Boolean {
     if (message.role != ChatRole.Agent) return false
@@ -41,6 +46,9 @@ suspend fun pollForChatReply(
     maxWaitMs: Long = CHAT_POLL_MAX_WAIT_MS,
     sleep: suspend (Long) -> Unit = { delay(it) },
     now: () -> Long = System::currentTimeMillis,
+    /** 進行状況の取得（`GET /api/client/chat/activity`）。各ポーリングで履歴の前に読む。 */
+    getActivity: (suspend () -> ChatActivity)? = null,
+    onActivity: ChatActivityListener? = null,
 ): ChatMessage {
     val startedAt = now()
     var delayMs = CHAT_POLL_INITIAL_DELAY_MS.toDouble()
@@ -50,6 +58,15 @@ suspend fun pollForChatReply(
         if (elapsedMs >= maxWaitMs) throw ChatReplyTimeoutException(elapsedMs)
         onTick?.onTick(attempt, elapsedMs)
         sleep(minOf(delayMs.toLong(), maxOf(0L, maxWaitMs - elapsedMs)))
+        if (getActivity != null && onActivity != null) {
+            // 進行状況は表示のためだけなので、取れなくても応答待ちは続ける（古いサーバーは 404）。
+            try {
+                onActivity.onActivity(getActivity())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
         try {
             val reply = listMessages().firstOrNull { isReplyAfter(it, sinceId) }
             if (reply != null) return reply

@@ -63,6 +63,7 @@ import moe.kawaiimusic.agentdesk.data.Agent
 import moe.kawaiimusic.agentdesk.data.ChatMessage
 import moe.kawaiimusic.agentdesk.data.ChatReference
 import moe.kawaiimusic.agentdesk.data.ChatRole
+import moe.kawaiimusic.agentdesk.data.describeChatActivity
 import moe.kawaiimusic.agentdesk.ui.Screen
 import moe.kawaiimusic.agentdesk.ui.components.AgentAvatar
 import moe.kawaiimusic.agentdesk.ui.components.ChatRichContent
@@ -117,7 +118,9 @@ fun ChatScreen(
                 items(viewModel.messages, key = { it.id }) { message ->
                     MessageRow(message, agent, openReference, resolveUrl, token)
                 }
-                if (viewModel.sending) item(key = "typing") { Typing(viewModel.slow) }
+                if (viewModel.sending) {
+                    item(key = "typing") { Typing(describeChatActivity(agent?.name, viewModel.activity), viewModel.slow) }
+                }
             }
         }
         Composer(viewModel)
@@ -180,10 +183,10 @@ private fun UserAvatar() {
 private val ButtonLift = 4.dp
 
 @Composable
-private fun Typing(slow: Boolean) {
+private fun Typing(label: String, slow: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         repeat(3) { Box(Modifier.size(5.dp).background(AgentColors.TextMedium, CircleShape)) }
-        Text(" エージェントが入力中", fontSize = 12.sp, color = AgentColors.TextMedium)
+        Text(" $label", fontSize = 12.sp, color = AgentColors.TextMedium)
         if (slow) Text("（時間がかかっています。しばらくお待ちください）", fontSize = 12.sp, color = AgentColors.TextMedium)
     }
 }
