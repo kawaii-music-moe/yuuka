@@ -69,11 +69,20 @@ describe("describeChatActivity", () => {
 			{ state: "idle" as const },
 			{ state: "tool" as const },
 		])
-			assert.equal(describeChatActivity("ユウカ", activity), "ユウカが入力中...");
+			assert.equal(
+				describeChatActivity("ユウカ", activity),
+				"ユウカが入力中...",
+			);
 	});
 
 	it("falls back to a generic name", () => {
-		assert.equal(describeChatActivity(undefined, undefined), "エージェントが入力中...");
-		assert.equal(describeChatActivity("  ", undefined), "エージェントが入力中...");
+		assert.equal(
+			describeChatActivity(undefined, undefined),
+			"エージェントが入力中...",
+		);
+		assert.equal(
+			describeChatActivity("  ", undefined),
+			"エージェントが入力中...",
+		);
 	});
 });
