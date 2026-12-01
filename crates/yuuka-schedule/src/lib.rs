@@ -39,23 +39,21 @@ pub fn export_bindings(base_dir: &Path) -> Result<(), ts_rs::ExportError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
     use std::sync::Arc;
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
 
     use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-    use yuuka_core::{AuthError, BotId, UserId, UserScope};
+    use yuuka_core::{BotId, UserId, UserScope};
     use yuuka_db::map_sqlite;
-    use yuuka_types::{Role, SessionUser};
+
     use yuuka_web::test_support::{with_bot_query, TEST_BOT_ID};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_web::{AppState, WebConfig};
 
     use crate::dto::NewSchedule;
     use crate::repo::ScheduleRepo;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     // schedules テーブル: CREATE TABLE 定義 + 移行で後付けされる bot_id 列を含む。
     const SCHEDULES_DDL: &str = "DROP TABLE IF EXISTS schedules; CREATE TABLE schedules (
@@ -73,19 +71,8 @@ mod tests {
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );";
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_schedule_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let mut conn = rusqlite::Connection::open(&path).expect("seed db");
-            // Install the isolated unit schema after migrating the real schema (SD07).
-            yuuka_db::run_migrations(&mut conn).expect("migrate before unit fixture");
-            conn.execute_batch(SCHEDULES_DDL).expect("create schedules");
-        }
-        Db::open(&path).expect("open db")
+    fn seed_db() -> TestDb {
+        TestDb::with_unit_ddl(&[SCHEDULES_DDL])
     }
 
     fn scope(user: &str) -> UserScope {
@@ -266,32 +253,16 @@ mod tests {
         assert!(!repo.delete(&scope("u"), created.id).await.unwrap());
     }
 
-    struct FakeAuth {
-        user: SessionUser,
-    }
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| self.user.clone()))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    async fn app() -> axum::Router {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
+    async fn app() -> TestApp {
+        let auth = FakeAuth::default().into_backend();
         let db = seed_db();
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
-        let state = AppState::new(auth, WebConfig::default(), db);
-        with_bot_query(super::routes().with_state(state), TEST_BOT_ID)
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db)
     }
 
     #[tokio::test]
@@ -306,36 +277,12 @@ mod tests {
             .expect("eval start")
         };
         let body = serde_json::json!({ "title": "standup", "startAt": start }).to_string();
-        let add = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/schedules/add")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(add.status(), StatusCode::OK);
+        let add = app.post("/api/schedules/add").json(body).await;
+        assert_eq!(add.status, StatusCode::OK);
 
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/schedules?days=7")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/schedules?days=7").await;
+        assert_eq!(list.status, StatusCode::OK);
+        let j = list.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["schedules"][0]["title"], serde_json::json!("standup"));
         // 内部・Google 同期列は露出しない（構造的フェイルクローズ）。
@@ -348,17 +295,8 @@ mod tests {
 
     #[tokio::test]
     async fn route_requires_auth() {
-        let resp = app()
-            .await
-            .oneshot(
-                Request::builder()
-                    .uri("/api/schedules")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let resp = app().await.get("/api/schedules").anonymous().await;
+        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
     }
 
     /// M-12 golden: `POST /api/schedules/delete` は `200 {success:<bool>}`（`deletedId` 無し）。
@@ -367,67 +305,30 @@ mod tests {
     async fn route_delete_returns_bare_success_without_deleted_id() {
         let app = app().await;
         let add = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/schedules/add")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"title":"del-me","startAt":"2999-01-01 09:00:00"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(add.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(add.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/schedules/add")
+            .json(r#"{"title":"del-me","startAt":"2999-01-01 09:00:00"}"#)
+            .await;
+        assert_eq!(add.status, StatusCode::OK);
+        let j = add.json();
         let id = j["schedule"]["id"].as_i64().expect("id");
 
         let del = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/schedules/delete")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"id":{id}}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(del.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(del.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/schedules/delete")
+            .json(format!(r#"{{"id":{id}}}"#))
+            .await;
+        assert_eq!(del.status, StatusCode::OK);
+        let j = del.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert!(j["deletedId"].is_null());
         assert!(j["deleted_id"].is_null());
 
         // 二重削除（該当無）→ 200 {success:false}（404 にしない）。
         let del2 = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/schedules/delete")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"id":{id}}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(del2.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(del2.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/schedules/delete")
+            .json(format!(r#"{{"id":{id}}}"#))
+            .await;
+        assert_eq!(del2.status, StatusCode::OK);
+        let j = del2.json();
         assert_eq!(j["success"], serde_json::json!(false));
     }
 
@@ -495,24 +396,19 @@ mod tests {
 
     #[tokio::test]
     async fn route_add_and_delete_sync_with_google_like_the_tools() {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
+        let auth = FakeAuth::default().into_backend();
         let db = seed_db();
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
         let google = Arc::new(RecordingGoogle::default());
-        let app = with_bot_query(
+        let app = TestApp::from_router(with_bot_query(
             super::routes_with_calendar(Some(google.clone())).with_state(AppState::new(
                 auth,
                 WebConfig::default(),
-                db.clone(),
+                db.db(),
             )),
             TEST_BOT_ID,
-        );
+        ))
+        .keep_db(db.clone());
         let post = |uri: &'static str, body: String| {
             Request::builder()
                 .method("POST")
@@ -524,18 +420,13 @@ mod tests {
         };
 
         let add = app
-            .clone()
             .oneshot(post(
                 "/api/schedules/add",
                 r#"{"title":"歯医者","startAt":"2999-01-01 09:00:00"}"#.to_owned(),
             ))
-            .await
-            .unwrap();
-        assert_eq!(add.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(add.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .await;
+        assert_eq!(add.status, StatusCode::OK);
+        let j = add.json();
         let id = j["schedule"]["id"].as_i64().expect("id");
         // 応答の形は変えない（Google 同期列は露出しない）。
         assert!(j["schedule"]["google_event_id"].is_null());
@@ -553,9 +444,8 @@ mod tests {
 
         let del = app
             .oneshot(post("/api/schedules/delete", format!(r#"{{"id":{id}}}"#)))
-            .await
-            .unwrap();
-        assert_eq!(del.status(), StatusCode::OK);
+            .await;
+        assert_eq!(del.status, StatusCode::OK);
         assert_eq!(
             *google.deleted.lock().unwrap(),
             vec![("main@g".to_owned(), "ev1".to_owned())]

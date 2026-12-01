@@ -377,14 +377,12 @@ impl Tool for GetRecentActionHistoryTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use rusqlite::Connection;
+    use yuuka_test_support::TestDb;
+
     use yuuka_core::{BotId, UserId};
 
     use super::*;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     const PLAYBOOKS_DDL: &str = "DROP TABLE IF EXISTS playbooks; CREATE TABLE playbooks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -400,19 +398,8 @@ mod tests {
         UNIQUE(user_id, bot_id, name)
     );";
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_playbook_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let mut conn = Connection::open(&path).unwrap();
-            // Install the isolated unit schema after migrating the real schema (SD07).
-            yuuka_db::run_migrations(&mut conn).expect("migrate before unit fixture");
-            conn.execute_batch(PLAYBOOKS_DDL).unwrap();
-        }
-        Db::open(&path).unwrap()
+    fn seed_db() -> TestDb {
+        TestDb::with_unit_ddl(&[PLAYBOOKS_DDL])
     }
 
     fn ctx() -> ToolContext {
@@ -429,7 +416,7 @@ mod tests {
     #[tokio::test]
     async fn save_find_run_delete_roundtrip() {
         let db = seed_db();
-        let tools = tools(db, None).unwrap();
+        let tools = tools(db.db(), None).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -506,7 +493,7 @@ mod tests {
     #[tokio::test]
     async fn save_validates_required_fields() {
         let db = seed_db();
-        let tools = tools(db, None).unwrap();
+        let tools = tools(db.db(), None).unwrap();
         let save = find(&tools, "savePlaybook");
 
         // title 欠落 → fail。
@@ -527,7 +514,7 @@ mod tests {
     #[tokio::test]
     async fn find_empty_reports_message() {
         let db = seed_db();
-        let tools = tools(db, None).unwrap();
+        let tools = tools(db.db(), None).unwrap();
         let list = find(&tools, "findPlaybooks");
 
         // 無し・query 無し。
@@ -548,7 +535,7 @@ mod tests {
     #[tokio::test]
     async fn scope_isolation_across_users() {
         let db = seed_db();
-        let tools = tools(db, None).unwrap();
+        let tools = tools(db.db(), None).unwrap();
         let save = find(&tools, "savePlaybook");
         let list = find(&tools, "findPlaybooks");
 
@@ -566,7 +553,7 @@ mod tests {
     async fn recent_action_history_reads_recorder() {
         let db = seed_db();
         let recorder = Arc::new(ActionRecorder::new());
-        let tools = tools(db, Some(Arc::clone(&recorder))).unwrap();
+        let tools = tools(db.db(), Some(Arc::clone(&recorder))).unwrap();
         let hist = find(&tools, "getRecentActionHistory");
 
         // 記録が無ければ「履歴なし」分岐（count 0・案内文）。
@@ -598,7 +585,7 @@ mod tests {
     #[tokio::test]
     async fn recent_action_history_empty_without_recorder() {
         let db = seed_db();
-        let tools = tools(db, None).unwrap();
+        let tools = tools(db.db(), None).unwrap();
         let hist = find(&tools, "getRecentActionHistory");
         let out = hist.call(&ctx(), json!({})).await.unwrap();
         assert_eq!(out.payload["success"], true);

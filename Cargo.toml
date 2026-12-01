@@ -44,6 +44,7 @@ members = [
     "crates/yuuka-browser",
     "crates/yuuka-chart",
     "crates/yuuka-synapse",
+    "crates/yuuka-test-support",
     "xtask",
 ]
 exclude = [
@@ -173,3 +174,4 @@ yuuka-browser    = { path = "crates/yuuka-browser" }
 yuuka-chart      = { path = "crates/yuuka-chart" }
 yuuka-services   = { path = "crates/yuuka-services" }
 yuuka-synapse    = { path = "crates/yuuka-synapse" }
+yuuka-test-support = { path = "crates/yuuka-test-support" }  # テスト専用（dev-dependencies のみ）

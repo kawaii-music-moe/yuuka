@@ -1102,25 +1102,14 @@ pub async fn reply_chain(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use super::get_bot_usage_series;
-    use yuuka_web::Db;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    fn seed_db() -> (Db, std::path::PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_msglog_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         (db, path)
     }
 

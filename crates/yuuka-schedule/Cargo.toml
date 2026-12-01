@@ -23,6 +23,7 @@ yuuka-google.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 tower = { workspace = true, features = ["util"] }
 tempfile = "3"

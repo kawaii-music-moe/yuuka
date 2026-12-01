@@ -5,8 +5,8 @@
 //! `users` 行の無いユーザーには作らない（404）・保存数の上限で 409。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use yuuka_test_support::TestDb;
 
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
@@ -25,24 +25,15 @@ use yuuka_tools::ToolRegistry;
 use yuuka_types::{Role, SessionUser};
 use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
 
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
 const ALICE: &str = "alice";
 const BOB: &str = "bob";
 /// 認証は通るが `users` 行が存在しないユーザー。
 const GHOST: &str = "ghost";
 
-fn fresh_db() -> (Db, std::path::PathBuf) {
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "yuuka_client_api_voices_it_{}_{n}.sqlite",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    {
-        rusqlite::Connection::open(&path).expect("seed file");
-    }
-    (Db::open(&path).expect("open db"), path)
+fn fresh_db() -> (TestDb, std::path::PathBuf) {
+    let db = TestDb::migrated();
+    let path = db.path().to_path_buf();
+    (db, path)
 }
 
 struct FakeAuth;
@@ -155,7 +146,7 @@ fn create_body(name: &str, tokens: usize) -> Value {
 #[tokio::test]
 async fn voices_require_authentication() {
     let (db, _path) = fresh_db();
-    let app = app(db);
+    let app = app(db.db());
     let (status, _) = call(&app, "GET", "/api/client/voices", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = call(
@@ -173,7 +164,7 @@ async fn voices_require_authentication() {
 async fn create_list_fetch_update_delete() {
     let (db, path) = fresh_db();
     seed_user(&path, ALICE);
-    let app = app(db);
+    let app = app(db.db());
 
     let (status, body) = call(
         &app,
@@ -237,7 +228,7 @@ async fn other_users_cannot_see_or_touch_a_voice() {
     let (db, path) = fresh_db();
     seed_user(&path, ALICE);
     seed_user(&path, BOB);
-    let app = app(db);
+    let app = app(db.db());
     let (_, body) = call(
         &app,
         "POST",
@@ -270,7 +261,7 @@ async fn other_users_cannot_see_or_touch_a_voice() {
 async fn rejects_invalid_input() {
     let (db, path) = fresh_db();
     seed_user(&path, ALICE);
-    let app = app(db);
+    let app = app(db.db());
     let mut wrong_size = create_body("x", 2);
     wrong_size["mask"] = json!([true, true, true]);
     let mut empty_name = create_body("x", 2);
@@ -286,7 +277,7 @@ async fn rejects_invalid_input() {
 #[tokio::test]
 async fn user_without_row_gets_404() {
     let (db, _path) = fresh_db();
-    let app = app(db);
+    let app = app(db.db());
     let (status, _) = call(
         &app,
         "POST",
@@ -302,7 +293,7 @@ async fn user_without_row_gets_404() {
 async fn limits_the_number_of_voices() {
     let (db, path) = fresh_db();
     seed_user(&path, ALICE);
-    let app = app(db);
+    let app = app(db.db());
     for i in 0..MAX_VOICES_PER_USER {
         let (status, _) = call(
             &app,

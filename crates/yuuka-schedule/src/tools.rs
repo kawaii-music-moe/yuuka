@@ -356,14 +356,13 @@ impl Tool for DeleteScheduleTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use rusqlite::Connection;
     use yuuka_core::{BotId, UserId};
 
     use super::*;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     // lib.rs のテスト DDL を再利用（bot_id / google_* / created_at 既定を含む）。
     const SCHEDULES_DDL: &str = "DROP TABLE IF EXISTS schedules; CREATE TABLE schedules (
@@ -381,19 +380,8 @@ mod tests {
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );";
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_schedule_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let mut conn = Connection::open(&path).unwrap();
-            // Install the isolated unit schema after migrating the real schema (SD07).
-            yuuka_db::run_migrations(&mut conn).expect("migrate before unit fixture");
-            conn.execute_batch(SCHEDULES_DDL).unwrap();
-        }
-        Db::open(&path).unwrap()
+    fn seed_db() -> TestDb {
+        TestDb::with_unit_ddl(&[SCHEDULES_DDL])
     }
 
     fn ctx() -> ToolContext {
@@ -421,7 +409,7 @@ mod tests {
     #[tokio::test]
     async fn add_list_delete_roundtrip() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -473,7 +461,7 @@ mod tests {
     #[tokio::test]
     async fn add_validates_required_and_explicit_remind() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addSchedule");
 
         // title / start_at 欠落 → fail。
@@ -497,7 +485,7 @@ mod tests {
     #[tokio::test]
     async fn add_normalizes_iso_datetimes_and_rejects_unparsable() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addSchedule");
 
         // Gemini が返す ISO 8601（T 区切り・オフセット付き）は保存形式へ揃える。
@@ -531,7 +519,7 @@ mod tests {
     #[tokio::test]
     async fn scope_isolation_across_users() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addSchedule");
         let list = find(&tools, "listSchedules");
 
@@ -632,7 +620,7 @@ mod tests {
             linked: true,
             ..FakeGoogle::default()
         });
-        let tools = google_tools(db.clone(), google.clone());
+        let tools = google_tools(db.db(), google.clone());
         let add = find(&tools, "addSchedule");
         let out = add
             .call(&ctx(), json!({"title": "歯医者", "start_at": "2026-05-28T10:00:00", "calendar_id": "work@g"}))
@@ -670,7 +658,8 @@ mod tests {
 
         // 連携なし: Yuuka にだけ保存し、同期したとは言わない。
         let google = Arc::new(FakeGoogle::default());
-        let tools = google_tools(seed_db(), google.clone());
+        let db = seed_db();
+        let tools = google_tools(db.db(), google.clone());
         let out = find(&tools, "addSchedule")
             .call(
                 &ctx(),
@@ -692,7 +681,8 @@ mod tests {
             fail_insert: true,
             ..FakeGoogle::default()
         });
-        let tools = google_tools(seed_db(), google);
+        let db = seed_db();
+        let tools = google_tools(db.db(), google);
         let out = find(&tools, "addSchedule")
             .call(
                 &ctx(),
@@ -711,7 +701,7 @@ mod tests {
             linked: true,
             ..FakeGoogle::default()
         });
-        let tools = google_tools(db, google.clone());
+        let tools = google_tools(db.db(), google.clone());
         let out = find(&tools, "addSchedule")
             .call(
                 &ctx(),
@@ -756,7 +746,7 @@ mod tests {
             import: true,
             ..FakeGoogle::default()
         });
-        let tools = google_tools(db.clone(), google.clone());
+        let tools = google_tools(db.db(), google.clone());
         let list = find(&tools, "listSchedules");
 
         // 同じタイトル・日時の未紐付けの予定は紐付け、無いものは新規に取り込む。
@@ -792,7 +782,8 @@ mod tests {
             ..FakeGoogle::default()
         });
         *google.events.lock().unwrap() = vec![event("g9", "取り込まれない", at(1, 9))];
-        let tools = google_tools(seed_db(), google);
+        let db = seed_db();
+        let tools = google_tools(db.db(), google);
         let out = find(&tools, "listSchedules")
             .call(&ctx(), json!({}))
             .await

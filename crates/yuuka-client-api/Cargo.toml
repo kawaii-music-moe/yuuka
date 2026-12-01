@@ -32,6 +32,7 @@ ring.workspace = true                  # 音声生成サーバーへの要求の
 hex.workspace = true                   # 署名する本文の SHA-256 の hex（音声生成サーバーの Node と同じ表現）
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 yuuka-timeline.workspace = true        # R13: real conversation-save integration
 tower = { workspace = true, features = ["util"] }
 tempfile = "3"

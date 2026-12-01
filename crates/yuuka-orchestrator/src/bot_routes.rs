@@ -519,46 +519,18 @@ fn str_field(body: &Value, key: &str) -> String {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use yuuka_test_support::{send, FakeAuth, TestApp, TestDb};
 
-    use axum::body::{to_bytes, Body};
-    use axum::http::{Request, StatusCode};
+    use axum::http::StatusCode;
     use secrecy::SecretString;
-    use tower::ServiceExt;
-    use yuuka_core::AuthError;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, WebConfig};
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct FakeAuth;
-
-    #[async_trait::async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            let known = ["owner", "other"];
-            Ok(known.contains(&token).then(|| SessionUser {
-                user_id: token.to_owned(),
-                username: token.to_owned(),
-                role: Role::User,
-            }))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
+    fn auth() -> FakeAuth {
+        FakeAuth::users(&["owner", "other"])
     }
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_botroutes_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         {
             let conn = rusqlite::Connection::open(&path).expect("seed conn");
             for uid in ["owner", "other"] {
@@ -573,39 +545,8 @@ mod tests {
         db
     }
 
-    fn app() -> axum::Router {
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), seed_db());
-        super::routes().with_state(state)
-    }
-
-    async fn send(
-        app: &axum::Router,
-        method: &str,
-        uri: &str,
-        token: &str,
-        body: &str,
-    ) -> (StatusCode, Value) {
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header("cookie", format!("__Host-yuuka-session={token}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_owned()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let json = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        (status, json)
+    fn app() -> TestApp {
+        TestApp::with_auth(super::routes(), auth(), seed_db())
     }
 
     #[derive(Default)]
@@ -661,8 +602,11 @@ mod tests {
             .unwrap();
         let live = Arc::new(AccountLive::default());
         *live.name.lock().unwrap() = "Discord".into();
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db.clone());
-        let app = routes_with(Arc::new(NullBotViewRuntime), None, live.clone()).with_state(state);
+        let app = TestApp::with_auth(
+            routes_with(Arc::new(NullBotViewRuntime), None, live.clone()),
+            auth(),
+            db.clone(),
+        );
         let read = || bot_repo::get_bot_detail(&db, "sync-bot");
 
         // OFF 保存は Discord に依存しない。
@@ -867,22 +811,11 @@ mod tests {
         assert_eq!(st, StatusCode::FORBIDDEN);
         // 所有者削除（管理画面と同じ `?botId=`・body/Content-Type 無し）。
         let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("DELETE")
-                    .uri(format!("/api/bots?botId={bot_id}"))
-                    .header("cookie", "__Host-yuuka-session=owner")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: Value = serde_json::from_slice(&bytes).unwrap();
+            .delete(format!("/api/bots?botId={bot_id}"))
+            .token("owner")
+            .await;
+        assert_eq!(resp.status, StatusCode::OK);
+        let j = resp.json();
         assert_eq!(j["success"], true);
         // 一覧は 1 件に。
         let (_st, j) = send(&app, "GET", "/api/bots", "owner", "").await;

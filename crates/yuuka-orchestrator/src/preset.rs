@@ -197,21 +197,11 @@ pub(crate) async fn set_system_setting(db: &Db, key: &str, value: &str) -> Resul
 mod tests {
     use super::*;
     use yuuka_core::CapabilitySet;
+    use yuuka_test_support::TestDb;
 
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_preset_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         {
             let conn = rusqlite::Connection::open(&path).expect("seed conn");
             conn.execute(

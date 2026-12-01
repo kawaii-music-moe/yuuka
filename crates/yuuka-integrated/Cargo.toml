@@ -21,6 +21,7 @@ serde_json.workspace = true
 async-trait.workspace = true
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 tower = { workspace = true, features = ["util"] }
 # route テスト（oneshot + FakeAuth）で `SessionUser`/`Role` を構築するため。yuuka-credential テスト

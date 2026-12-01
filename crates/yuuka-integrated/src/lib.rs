@@ -126,64 +126,39 @@ pub fn routes(runtime: Arc<IntegratedRuntime>) -> Router<AppState> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
+    use std::sync::Arc;
+    use yuuka_test_support::{
+        user as test_user, FakeAuth, TestApp, TestDb, TestResponse, GOOD_TOKEN,
+    };
+
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use rusqlite::{params, Connection};
     use serde_json::Value;
-    use tower::ServiceExt;
-    use yuuka_core::AuthError;
+
     use yuuka_google::NullCalendar;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+
+    use yuuka_web::{AppState, WebConfig};
 
     use crate::{IntegratedRuntime, NullBotLifecycle};
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct FakeAuth {
-        user: SessionUser,
-    }
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| self.user.clone()))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    fn fresh_db() -> (Db, std::path::PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_integrated_route_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        drop(Connection::open(&path).expect("create db file"));
-        let db = Db::open(&path).expect("open db");
+    fn fresh_db() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         (db, path)
     }
 
-    fn app_for(db: Db, user: &str) -> axum::Router {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: user.to_owned(),
-                username: user.to_owned(),
-                role: Role::User,
-            },
-        });
-        let state = AppState::new(auth, WebConfig::default(), db);
+    fn app_for(db: TestDb, user: &str) -> TestApp {
+        let auth = FakeAuth::none()
+            .session(GOOD_TOKEN, test_user(user))
+            .into_backend();
+        let state = AppState::new(auth, WebConfig::default(), db.db());
         let rt = Arc::new(IntegratedRuntime::new(
             Arc::new(NullBotLifecycle),
             Arc::new(NullCalendar),
         ));
-        super::routes(rt).with_state(state)
+        TestApp::from_router(super::routes(rt).with_state(state)).keep_db(db)
     }
 
     fn seed_user(path: &std::path::Path, user: &str) {
@@ -208,11 +183,8 @@ mod tests {
             .expect("seed bot");
     }
 
-    async fn body_json(resp: axum::response::Response) -> Value {
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+    async fn body_json(resp: TestResponse) -> Value {
+        resp.json()
     }
 
     #[tokio::test]
@@ -224,17 +196,8 @@ mod tests {
         seed_bot(&path, "b1", "owner", Some("ENC"));
         let app = app_for(db, "owner");
 
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/integrated/overview")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        let resp = app.get("/api/integrated/overview").await;
+        assert_eq!(resp.status, StatusCode::OK);
         let j = body_json(resp).await;
         assert_eq!(j["success"], Value::Bool(true));
         let bots = j["bots"].as_array().unwrap();
@@ -260,18 +223,10 @@ mod tests {
         let app = app_for(db, "owner");
 
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/integrated/bots/start")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{\"botId\":\"system_default\"}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            .post("/api/integrated/bots/start")
+            .json("{\"botId\":\"system_default\"}")
+            .await;
+        assert_eq!(resp.status, StatusCode::FORBIDDEN);
         let j = body_json(resp).await;
         assert_eq!(j["message"], "このBotを操作する権限がありません。");
     }
@@ -289,19 +244,11 @@ mod tests {
         let app = app_for(db, "owner");
 
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/integrated/bots/start")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{\"botId\":\"b1\"}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+            .post("/api/integrated/bots/start")
+            .json("{\"botId\":\"b1\"}")
+            .await;
         // Null シーム start→false ⇒ 502・running/connected false（正直な縮退）。
-        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(resp.status, StatusCode::BAD_GATEWAY);
         let j = body_json(resp).await;
         assert_eq!(j["success"], Value::Bool(false));
         assert_eq!(
@@ -325,18 +272,10 @@ mod tests {
         let app = app_for(db, "owner");
 
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/integrated/bots/stop")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{\"botId\":\"b1\"}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+            .post("/api/integrated/bots/stop")
+            .json("{\"botId\":\"b1\"}")
+            .await;
+        assert_eq!(resp.status, StatusCode::OK);
         let j = body_json(resp).await;
         assert_eq!(j["message"], "停止しました。");
         let stopped: i64 = Connection::open(&path)
@@ -363,19 +302,10 @@ mod tests {
 
         // clear-history 200。
         let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/integrated/bots/clear-history")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{\"botId\":\"b1\"}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+            .post("/api/integrated/bots/clear-history")
+            .json("{\"botId\":\"b1\"}")
+            .await;
+        assert_eq!(resp.status, StatusCode::OK);
         let j = body_json(resp).await;
         assert_eq!(
             j["message"],
@@ -395,20 +325,10 @@ mod tests {
 
         // grants/credential: 存在しない service → 404。
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/integrated/grants/credential")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        "{\"botId\":\"b1\",\"serviceName\":\"ghost\",\"granted\":true}",
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            .post("/api/integrated/grants/credential")
+            .json("{\"botId\":\"b1\",\"serviceName\":\"ghost\",\"granted\":true}")
+            .await;
+        assert_eq!(resp.status, StatusCode::NOT_FOUND);
         let j = body_json(resp).await;
         assert_eq!(j["message"], "対象の認証情報が見つかりません。");
     }
@@ -444,34 +364,23 @@ mod tests {
         };
 
         let resp = app
-            .clone()
             .oneshot(post(
                 "/api/integrated/grants/mcp",
                 "{\"botId\":\"system_default\",\"serverId\":7,\"granted\":true}",
             ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            .await;
+        assert_eq!(resp.status, StatusCode::FORBIDDEN);
         let resp = app
-            .clone()
             .oneshot(post(
                 "/api/integrated/grants/credential",
                 "{\"botId\":\"system_default\",\"serviceName\":\"github\",\"granted\":true}",
             ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            .await;
+        assert_eq!(resp.status, StatusCode::FORBIDDEN);
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/integrated/bots/mcp?botId=system_default")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            .get("/api/integrated/bots/mcp?botId=system_default")
+            .await;
+        assert_eq!(resp.status, StatusCode::FORBIDDEN);
 
         // 操作したユーザーを持ち主にした system_default 行が作られていない。
         let n: i64 = conn

@@ -470,30 +470,20 @@ impl Tool for DeleteDayPlanBlockTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use rusqlite::Connection;
     use yuuka_core::{BotId, UserId};
 
     use super::*;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
     // 実効スキーマは `Db::open`（= run_migrations）が V17__baseline.sql を丸ごと適用して作る
     // （timeline_records + cross-domain の expenses/todos を含む・部分 DDL は idx_todos_parent と
     // 衝突するため使わない・lib.rs テストと同方針）。
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_timeline_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = Connection::open(&path).unwrap();
-            drop(conn);
-        }
-        let db = Db::open(&path).unwrap();
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         // expenses/todos は users への FK を張るため、テスト対象ユーザーを先に作る。
         {
             let conn = Connection::open(&path).unwrap();
@@ -527,7 +517,7 @@ mod tests {
     #[tokio::test]
     async fn add_records_and_persists() {
         let db = seed_db();
-        let tools = tools(db.clone()).unwrap();
+        let tools = tools(db.db()).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -580,7 +570,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let tools = tools(db.clone()).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTimelineRecord");
 
         let out = add
@@ -610,7 +600,7 @@ mod tests {
     async fn expense_type_double_registers_to_expenses() {
         // type=expense: expenses へ二次登録し expense_id を連結（Node addExpenseRecord）。
         let db = seed_db();
-        let tools = tools(db.clone()).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTimelineRecord");
 
         let out = add
@@ -661,7 +651,7 @@ mod tests {
     #[tokio::test]
     async fn add_validates_date_and_type() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTimelineRecord");
 
         // date 欠落 → fail。
@@ -686,7 +676,7 @@ mod tests {
     #[tokio::test]
     async fn scope_isolation_across_users() {
         let db = seed_db();
-        let tools = tools(db.clone()).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTimelineRecord");
 
         add.call(
@@ -707,7 +697,7 @@ mod tests {
     #[tokio::test]
     async fn day_plan_create_list_delete() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let create = find(&tools, "createDayPlanBlock");
         let list = find(&tools, "listDayPlan");
         let delete = find(&tools, "deleteDayPlanBlock");
@@ -770,7 +760,7 @@ mod tests {
             mime_type: "image/png".to_owned(),
             data_base64: "AQID".to_owned(),
         }];
-        let tools = tools(db.clone()).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTimelineRecord");
         let args = json!({"date":"2026-10-20","type":"media","attachment_indexes":[0,0]});
         let first = add.call(&ctx, args.clone()).await.unwrap();

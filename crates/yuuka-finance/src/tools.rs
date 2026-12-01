@@ -1645,14 +1645,12 @@ impl Tool for LinkPlannedPaymentReminderTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use rusqlite::Connection;
+    use yuuka_test_support::TestDb;
+
     use yuuka_core::{BotId, UserId};
 
     use super::*;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     // lib.rs の #[cfg(test)] と同一の実効スキーマ（migrations.ts + bot_id ALTER）。
     const EXPENSES_DDL: &str = "DROP TABLE IF EXISTS expenses; CREATE TABLE expenses (
@@ -1729,23 +1727,14 @@ mod tests {
         source_id TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));";
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_finance_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let mut conn = Connection::open(&path).unwrap();
-            // Install the isolated unit schema after migrating the real schema (SD07).
-            yuuka_db::run_migrations(&mut conn).expect("migrate before unit fixture");
-            conn.execute_batch(EXPENSES_DDL).unwrap();
-            conn.execute_batch(BUDGET_LIMITS_DDL).unwrap();
-            conn.execute_batch(PLANNED_PAYMENTS_DDL).unwrap();
-            yuuka_db::test_support::execute_unit_ddl(&conn, TODOS_DDL).unwrap();
-            conn.execute_batch(REMINDERS_DDL).unwrap();
-        }
-        Db::open(&path).unwrap()
+    fn seed_db() -> TestDb {
+        TestDb::with_unit_ddl(&[
+            EXPENSES_DDL,
+            BUDGET_LIMITS_DDL,
+            PLANNED_PAYMENTS_DDL,
+            TODOS_DDL,
+            REMINDERS_DDL,
+        ])
     }
 
     fn ctx() -> ToolContext {
@@ -1762,7 +1751,7 @@ mod tests {
     #[tokio::test]
     async fn receipt_source_is_saved_by_existing_tool_and_scoped() {
         let db = seed_db();
-        let tool_set = tools(db.clone()).unwrap();
+        let tool_set = tools(db.db()).unwrap();
         let add = find(&tool_set, "addExpense");
         for (source, expected) in [
             (Some("receipt_ocr"), "receipt_ocr"),
@@ -1791,7 +1780,7 @@ mod tests {
     #[tokio::test]
     async fn update_and_delete_expense() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addExpense");
         let update = find(&tools, "updateExpense");
         let delete = find(&tools, "deleteExpense");
@@ -1855,7 +1844,7 @@ mod tests {
     #[tokio::test]
     async fn add_then_list_roundtrip() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -1913,7 +1902,7 @@ mod tests {
     #[tokio::test]
     async fn add_validates_amount_category_and_date() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addExpense");
 
         // amount 欠落 → fail。
@@ -1956,7 +1945,7 @@ mod tests {
     #[tokio::test]
     async fn scope_isolation_across_users() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addExpense");
         let list = find(&tools, "listRecentExpenses");
 
@@ -1973,7 +1962,7 @@ mod tests {
     #[tokio::test]
     async fn monthly_summary_breakdown_and_budget_tools() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addExpense");
         let summary = find(&tools, "getMonthlySummary");
         let breakdown = find(&tools, "getCategoryBreakdown");
@@ -2063,7 +2052,7 @@ mod tests {
     #[tokio::test]
     async fn planned_payment_lifecycle() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addPlannedPayment");
         let list = find(&tools, "listPlannedPayments");
         let settle = find(&tools, "settlePlannedPayment");
@@ -2131,7 +2120,7 @@ mod tests {
     #[tokio::test]
     async fn settle_with_existing_expense_does_not_record_again() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add_expense = find(&tools, "addExpense");
         let list_expenses = find(&tools, "listRecentExpenses");
         let add = find(&tools, "addPlannedPayment");
@@ -2234,7 +2223,7 @@ mod tests {
     #[tokio::test]
     async fn settlement_candidates_match_by_category_amount_date() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addPlannedPayment");
         let candidates = find(&tools, "findSettlementCandidates");
 
@@ -2301,7 +2290,7 @@ mod tests {
     // 実際の SQLite 読み出しエラーでも確定済みの記帳を失敗扱いにしない。
     async fn assert_expense_survives_supplement_failure(fault: SupplementFault) {
         let db = seed_db();
-        let tool_set = tools(db.clone()).unwrap();
+        let tool_set = tools(db.db()).unwrap();
         find(&tool_set, "setBudgetLimit")
             .call(&ctx(), json!({"category": "食費", "limit_amount": 10000}))
             .await
@@ -2385,7 +2374,7 @@ mod tests {
     #[tokio::test]
     async fn add_expense_reports_budget_usage_of_its_month() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addExpense");
         let set_budget = find(&tools, "setBudgetLimit");
 
@@ -2454,7 +2443,7 @@ mod tests {
     #[tokio::test]
     async fn add_expense_suggests_settlement_candidates() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addExpense");
         let add_plan = find(&tools, "addPlannedPayment");
 
@@ -2507,7 +2496,7 @@ mod tests {
     #[tokio::test]
     async fn link_planned_payment_todo() {
         let db = seed_db();
-        let tools = tools(db.clone()).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addPlannedPayment");
         let link = find(&tools, "linkPlannedPaymentTodo");
         let list = find(&tools, "listPlannedPayments");
@@ -2561,7 +2550,7 @@ mod tests {
     #[tokio::test]
     async fn link_planned_payment_reminder() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addPlannedPayment");
         let link = find(&tools, "linkPlannedPaymentReminder");
         let list = find(&tools, "listPlannedPayments");
@@ -2624,7 +2613,7 @@ mod tests {
     #[tokio::test]
     async fn settle_and_cancel_stop_linked_reminder() {
         let db = seed_db();
-        let tools = tools(db.clone()).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add_expense = find(&tools, "addExpense");
         let add = find(&tools, "addPlannedPayment");
         let link = find(&tools, "linkPlannedPaymentReminder");

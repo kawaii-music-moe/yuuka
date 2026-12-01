@@ -1618,51 +1618,19 @@ fn js_positive_int(v: &Value) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+
     use std::sync::Arc;
+    use yuuka_test_support::{admin, send, FakeAuth, TestApp, TestDb};
 
-    use axum::body::{to_bytes, Body};
-    use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-    use yuuka_core::AuthError;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, WebConfig};
+    use axum::http::StatusCode;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct FakeAuth;
-
-    #[async_trait::async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            let known = ["owner", "admin", "other"];
-            Ok(known.contains(&token).then(|| SessionUser {
-                user_id: token.to_owned(),
-                username: token.to_owned(),
-                role: if token == "admin" {
-                    Role::Admin
-                } else {
-                    Role::User
-                },
-            }))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
+    fn auth() -> FakeAuth {
+        FakeAuth::users(&["owner", "other"]).session("admin", admin("admin"))
     }
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_botattr_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         {
             let conn = rusqlite::Connection::open(&path).expect("seed conn");
             for (uid, role) in [("owner", "user"), ("admin", "admin"), ("other", "user")] {
@@ -1689,39 +1657,8 @@ mod tests {
         db
     }
 
-    fn app() -> axum::Router {
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), seed_db());
-        super::routes().with_state(state)
-    }
-
-    async fn send(
-        app: &axum::Router,
-        method: &str,
-        uri: &str,
-        token: &str,
-        body: &str,
-    ) -> (StatusCode, Value) {
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header("cookie", format!("__Host-yuuka-session={token}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_owned()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let json = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        (status, json)
+    fn app() -> TestApp {
+        TestApp::with_auth(super::routes(), auth(), seed_db())
     }
 
     #[tokio::test]
@@ -2184,8 +2121,11 @@ mod tests {
     #[tokio::test]
     async fn llm_settings_validate_authorize_and_preserve_key() {
         let db = seed_db();
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db.clone());
-        let app = super::routes_with(None, Arc::new(NullDiscordLive)).with_state(state);
+        let app = TestApp::with_auth(
+            super::routes_with(None, Arc::new(NullDiscordLive)),
+            auth(),
+            db.clone(),
+        );
         let path = "/api/bots/assistant/llm";
         bot_repo::update_bot_gemini_key(
             &db,
@@ -2245,8 +2185,11 @@ mod tests {
         use secrecy::SecretString;
         use yuuka_crypto::SystemCrypto;
         let crypto = Arc::new(SystemCrypto::new(SecretString::from("test-secret-xyz")).unwrap());
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), seed_db());
-        let app = super::routes_with(Some(crypto), Arc::new(NullDiscordLive)).with_state(state);
+        let app = TestApp::with_auth(
+            super::routes_with(Some(crypto), Arc::new(NullDiscordLive)),
+            auth(),
+            seed_db(),
+        );
 
         // 形式不正 → 400。
         let (st, _) = send(
@@ -2446,19 +2389,9 @@ mod tests {
     #[tokio::test]
     async fn usage_route_surfaces_real_counts() {
         // message_logs を持つ DB を組み、route が実カウントを返すことを確認する。
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_botattr_usage_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
+        let db = TestDb::migrated();
         {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
+            let conn = db.conn();
             conn.execute(
                 "INSERT OR IGNORE INTO users (id, username, salt, role) \
                  VALUES ('owner', 'owner', 'x', 'user')",
@@ -2480,8 +2413,7 @@ mod tests {
                 .expect("seed log");
             }
         }
-        let app =
-            super::routes().with_state(AppState::new(Arc::new(FakeAuth), WebConfig::default(), db));
+        let app = TestApp::with_auth(super::routes(), auth(), db.clone());
 
         let (st, j) = send(&app, "GET", "/api/bots/usage?botId=b1&days=1", "owner", "").await;
         assert_eq!(st, StatusCode::OK);

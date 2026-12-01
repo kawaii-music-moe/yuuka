@@ -10,6 +10,7 @@
 )]
 
 use std::sync::Arc;
+use yuuka_test_support::TestDb;
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
@@ -26,9 +27,7 @@ use yuuka_orchestrator::{ChatEngine, GeminiFactory};
 use yuuka_supervisor::{build_app, ws_routes};
 use yuuka_tools::ToolRegistry;
 use yuuka_types::{Role, SessionUser};
-use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
-
-static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+use yuuka_web::{AppState, AuthBackend, WebConfig};
 
 /// Bearer トークン "good" で固定ユーザーを返す fake 認証。
 struct FakeAuth;
@@ -99,13 +98,9 @@ impl GeminiFactory for FakeFactory {
 }
 
 /// users 行に暗号化 Gemini キーを seed して DB を返す。
-fn seeded_db() -> (Db, Arc<SystemCrypto>) {
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("yuuka_ws_it_{}_{n}.sqlite", std::process::id()));
-    {
-        rusqlite::Connection::open(&path).unwrap();
-    }
-    let db = Db::open(&path).unwrap();
+fn seeded_db() -> (TestDb, Arc<SystemCrypto>) {
+    let db = TestDb::migrated();
+    let path = db.path().to_path_buf();
     let crypto =
         Arc::new(SystemCrypto::new(SecretString::from("ws-test-secret".to_owned())).unwrap());
     let enc = crypto.encrypt_text("fake-key").unwrap();
@@ -137,7 +132,7 @@ fn seeded_db() -> (Db, Arc<SystemCrypto>) {
 async fn ws_chat_ready_then_msg_returns_done() {
     let (db, crypto) = seeded_db();
     let engine = Arc::new(ChatEngine::new(
-        db.clone(),
+        db.db(),
         Some(crypto),
         ToolRegistry::new(),
         Arc::new(FakeFactory {
@@ -147,7 +142,7 @@ async fn ws_chat_ready_then_msg_returns_done() {
         Arc::new(yuuka_mcp::NullMcpClient),
         None,
     ));
-    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db);
+    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db.db());
     let app = build_app(
         state,
         axum::Router::new(),
@@ -240,7 +235,7 @@ async fn ws_chat_ready_then_msg_returns_done() {
 async fn ws_chat_rejects_cookie_only_auth() {
     let (db, crypto) = seeded_db();
     let engine = Arc::new(ChatEngine::new(
-        db.clone(),
+        db.db(),
         Some(crypto),
         ToolRegistry::new(),
         Arc::new(FakeFactory {
@@ -250,7 +245,7 @@ async fn ws_chat_rejects_cookie_only_auth() {
         Arc::new(yuuka_mcp::NullMcpClient),
         None,
     ));
-    let state = AppState::new(Arc::new(CookieAndBearerAuth), WebConfig::default(), db);
+    let state = AppState::new(Arc::new(CookieAndBearerAuth), WebConfig::default(), db.db());
     let app = build_app(
         state,
         axum::Router::new(),
@@ -341,7 +336,7 @@ type WsStream =
 async fn ws_buttons_round_trip_and_reject_forged_or_replayed_actions() {
     let (db, crypto) = seeded_db();
     let engine = Arc::new(ChatEngine::new(
-        db.clone(),
+        db.db(),
         Some(crypto.clone()),
         ToolRegistry::new(),
         Arc::new(FakeFactory {
@@ -352,14 +347,14 @@ async fn ws_buttons_round_trip_and_reject_forged_or_replayed_actions() {
         None,
     ));
     let deps = yuuka_discord::interaction::ComponentInteractionDeps {
-        membership: Arc::new(yuuka_orchestrator::DbMembership::new(db.clone())),
+        membership: Arc::new(yuuka_orchestrator::DbMembership::new(db.db())),
         directory: Arc::new(yuuka_orchestrator::DbBotDirectory::new(
-            db.clone(),
+            db.db(),
             Some(crypto),
         )),
         dm: Arc::new(yuuka_orchestrator::NullMemberDmSender),
     };
-    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db);
+    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db.db());
     let app =
         yuuka_supervisor::ws_routes_with_interactions(engine, 20, deps, true).with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -496,7 +491,7 @@ async fn ws_heavy_plan_sends_interim_then_deferred_done_then_push() {
         .and_then(|p| p.with_tool(Arc::new(PlainTool("lookupB"))))
         .unwrap();
     let engine = Arc::new(ChatEngine::new(
-        db.clone(),
+        db.db(),
         Some(crypto.clone()),
         ToolRegistry::new().with_provider(Arc::new(provider)),
         Arc::new(HeavyPlanFactory(Arc::new(HeavyPlanBackend {
@@ -507,14 +502,14 @@ async fn ws_heavy_plan_sends_interim_then_deferred_done_then_push() {
         None,
     ));
     let deps = yuuka_discord::interaction::ComponentInteractionDeps {
-        membership: Arc::new(yuuka_orchestrator::DbMembership::new(db.clone())),
+        membership: Arc::new(yuuka_orchestrator::DbMembership::new(db.db())),
         directory: Arc::new(yuuka_orchestrator::DbBotDirectory::new(
-            db.clone(),
+            db.db(),
             Some(crypto),
         )),
         dm: Arc::new(yuuka_orchestrator::NullMemberDmSender),
     };
-    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db);
+    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db.db());
     let app =
         yuuka_supervisor::ws_routes_with_interactions(engine, 20, deps, false).with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

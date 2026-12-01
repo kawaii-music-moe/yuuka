@@ -358,55 +358,24 @@ fn ok_message(message: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
     use std::sync::{Arc, Mutex};
+    use yuuka_test_support::{admin, send, FakeAuth, TestApp, TestDb};
 
     use async_trait::async_trait;
-    use axum::body::{to_bytes, Body};
-    use axum::http::{Request, StatusCode};
-    use serde_json::Value;
-    use tower::ServiceExt;
-    use yuuka_core::AuthError;
-    use yuuka_discord::{DecidedRequest, DmMessageRef, MemberDecision, MemberDmSender};
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
+    use axum::http::StatusCode;
+
+    use yuuka_discord::{DecidedRequest, DmMessageRef, MemberDecision, MemberDmSender};
 
     // トークン == discord_id。admin だけ role=admin。
-    struct FakeAuth;
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            let known = ["u", "owner", "admin", "other"];
-            Ok(known.contains(&token).then(|| SessionUser {
-                user_id: token.to_owned(),
-                username: token.to_owned(),
-                role: if token == "admin" {
-                    Role::Admin
-                } else {
-                    Role::User
-                },
-            }))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
+    fn auth() -> FakeAuth {
+        FakeAuth::users(&["u", "owner", "other"]).session("admin", admin("admin"))
     }
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_member_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         {
             let conn = rusqlite::Connection::open(&path).expect("seed conn");
             for (uid, role) in [
@@ -432,9 +401,8 @@ mod tests {
         db
     }
 
-    fn app() -> axum::Router {
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), seed_db());
-        super::routes().with_state(state)
+    fn app() -> TestApp {
+        TestApp::with_auth(super::routes(), auth(), seed_db())
     }
 
     /// 受付 DM の記録（宛先オーナー, bot 名, 申請者ラベル, ギルドラベル, note, 申請 ID）。
@@ -508,39 +476,8 @@ mod tests {
         }
     }
 
-    fn app_with(dm: Arc<FakeMemberDm>) -> axum::Router {
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), seed_db());
-        super::routes_with(dm).with_state(state)
-    }
-
-    async fn send(
-        app: &axum::Router,
-        method: &str,
-        uri: &str,
-        token: &str,
-        body: &str,
-    ) -> (StatusCode, Value) {
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header("cookie", format!("__Host-yuuka-session={token}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_owned()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let json = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        (status, json)
+    fn app_with(dm: Arc<FakeMemberDm>) -> TestApp {
+        TestApp::with_auth(super::routes_with(dm), auth(), seed_db())
     }
 
     #[tokio::test]

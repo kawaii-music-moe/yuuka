@@ -1256,14 +1256,12 @@ impl Tool for ApplyTaskPrioritiesTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use rusqlite::Connection;
+    use yuuka_test_support::TestDb;
+
     use yuuka_core::{BotId, UserId};
 
     use super::*;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     const TODOS_DDL: &str =
         "DROP TABLE IF EXISTS todos; CREATE TABLE todos (list TEXT NOT NULL DEFAULT '個人',
@@ -1288,20 +1286,8 @@ mod tests {
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );";
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_todo_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let mut conn = Connection::open(&path).unwrap();
-            // Install the isolated unit schema after migrating the real schema (SD07).
-            yuuka_db::run_migrations(&mut conn).expect("migrate before unit fixture");
-            yuuka_db::test_support::execute_unit_ddl(&conn, TODOS_DDL).unwrap();
-            conn.execute_batch(PROGRESS_LOGS_DDL).unwrap();
-        }
-        Db::open(&path).unwrap()
+    fn seed_db() -> TestDb {
+        TestDb::with_unit_ddl(&[TODOS_DDL, PROGRESS_LOGS_DDL])
     }
 
     fn ctx() -> ToolContext {
@@ -1318,7 +1304,7 @@ mod tests {
     #[tokio::test]
     async fn add_list_complete_delete_roundtrip() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -1366,7 +1352,7 @@ mod tests {
     #[tokio::test]
     async fn add_validates_title_and_routine() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTodo");
 
         // title 欠落 → fail。
@@ -1405,7 +1391,7 @@ mod tests {
     #[tokio::test]
     async fn scope_isolation_across_users() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTodo");
         let list = find(&tools, "listTodos");
 
@@ -1422,7 +1408,7 @@ mod tests {
     #[tokio::test]
     async fn subtask_update_progress_and_detail_flow() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTodo");
         let add_sub = find(&tools, "addSubtask");
         let update = find(&tools, "updateTodo");
@@ -1508,7 +1494,7 @@ mod tests {
     async fn tag_tools_and_usage_guide() {
         let db = seed_db();
         let seed = db.clone();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let list_tags = find(&tools, "listTodoTags");
         let by_tag = find(&tools, "listTasksByTag");
         let guide = find(&tools, "getTaskUsageGuide");
@@ -1565,7 +1551,7 @@ mod tests {
     #[tokio::test]
     async fn edit_tags_and_stop_routine() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTodo");
         let edit_tags = find(&tools, "editTodoTags");
         let stop_routine = find(&tools, "stopTodoRoutine");
@@ -1654,7 +1640,7 @@ mod tests {
     #[tokio::test]
     async fn organize_then_apply_priorities_flow() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTodo");
         let complete = find(&tools, "completeTodo");
         let organize = find(&tools, "organizeTaskPriorities");

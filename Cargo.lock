@@ -4226,6 +4226,7 @@ dependencies = [
  "yuuka-core",
  "yuuka-crypto",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4253,6 +4254,7 @@ dependencies = [
  "yuuka-core",
  "yuuka-crypto",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4267,6 +4269,7 @@ dependencies = [
  "tokio",
  "yuuka-core",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4290,6 +4293,7 @@ dependencies = [
  "yuuka-core",
  "yuuka-db",
  "yuuka-outbound",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4356,6 +4360,7 @@ dependencies = [
  "yuuka-persona",
  "yuuka-personal",
  "yuuka-schedule",
+ "yuuka-test-support",
  "yuuka-timeline",
  "yuuka-todo",
  "yuuka-tools",
@@ -4373,6 +4378,7 @@ dependencies = [
  "tokio",
  "yuuka-core",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-web",
 ]
 
@@ -4413,6 +4419,7 @@ dependencies = [
  "yuuka-core",
  "yuuka-crypto",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4483,6 +4490,7 @@ dependencies = [
  "ts-rs",
  "yuuka-core",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4542,6 +4550,7 @@ dependencies = [
  "yuuka-core",
  "yuuka-db",
  "yuuka-google",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4571,6 +4580,7 @@ dependencies = [
  "yuuka-crypto",
  "yuuka-db",
  "yuuka-outbound",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4602,6 +4612,7 @@ dependencies = [
  "yuuka-mcp",
  "yuuka-richcontent",
  "yuuka-synapse",
+ "yuuka-test-support",
  "yuuka-tools",
  "yuuka-types",
  "yuuka-web",
@@ -4631,6 +4642,7 @@ dependencies = [
  "ts-rs",
  "yuuka-core",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4650,6 +4662,7 @@ dependencies = [
  "ts-rs",
  "yuuka-core",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4669,6 +4682,7 @@ dependencies = [
  "ts-rs",
  "yuuka-core",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4689,6 +4703,7 @@ dependencies = [
  "ts-rs",
  "yuuka-core",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4721,6 +4736,7 @@ dependencies = [
  "yuuka-core",
  "yuuka-db",
  "yuuka-google",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4768,6 +4784,7 @@ dependencies = [
  "yuuka-db",
  "yuuka-gemini",
  "yuuka-google",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
  "zip",
@@ -4824,6 +4841,7 @@ dependencies = [
  "yuuka-services",
  "yuuka-settings",
  "yuuka-synapse",
+ "yuuka-test-support",
  "yuuka-timeline",
  "yuuka-todo",
  "yuuka-tools",
@@ -4844,6 +4862,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "yuuka-test-support"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+ "yuuka-core",
+ "yuuka-db",
+ "yuuka-types",
+ "yuuka-web",
+]
+
+[[package]]
 name = "yuuka-timeline"
 version = "0.1.0"
 dependencies = [
@@ -4860,6 +4895,7 @@ dependencies = [
  "ts-rs",
  "yuuka-core",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4880,6 +4916,7 @@ dependencies = [
  "ts-rs",
  "yuuka-core",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
 ]
@@ -4947,6 +4984,7 @@ dependencies = [
  "yuuka-core",
  "yuuka-crypto",
  "yuuka-db",
+ "yuuka-test-support",
  "yuuka-todo",
  "yuuka-types",
  "yuuka-web",

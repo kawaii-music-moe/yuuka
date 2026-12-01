@@ -122,54 +122,20 @@ fn parse_leading_int(s: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use async_trait::async_trait;
-    use axum::body::{to_bytes, Body};
-    use axum::http::{Request, StatusCode};
+    use axum::http::StatusCode;
     use serde_json::Value;
-    use tower::ServiceExt;
-    use yuuka_core::AuthError;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_test_support::{user, FakeAuth, TestApp, TestDb};
 
     use crate::sha256_hex;
 
-    struct FakeAuth;
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            }))
-        }
-        async fn desktop_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            // Bearer 経路: "tok-a" のみ本人。
-            Ok((token == "tok-a").then(|| SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            }))
-        }
+    /// Cookie `good` と Bearer `tok-a` がどちらもユーザー `u`。
+    fn auth() -> FakeAuth {
+        FakeAuth::default().desktop("tok-a", user("u"))
     }
 
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_device_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         {
             let conn = rusqlite::Connection::open(&path).expect("seed conn");
             for uid in ["u", "other"] {
@@ -203,39 +169,24 @@ mod tests {
         db
     }
 
-    fn app() -> axum::Router {
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), seed_db());
-        super::routes().with_state(state)
+    fn app() -> TestApp {
+        TestApp::with_auth(super::routes(), auth(), seed_db())
     }
 
     async fn send(
-        app: &axum::Router,
+        app: &TestApp,
         method: &str,
         uri: &str,
         auth_header: (&str, &str),
         body: &str,
     ) -> (StatusCode, Value) {
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header(auth_header.0, auth_header.1)
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_owned()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let json = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        (status, json)
+        let res = app
+            .request(method, uri)
+            .anonymous()
+            .header(auth_header.0, auth_header.1)
+            .json(body)
+            .await;
+        (res.status, res.json_or_null())
     }
 
     #[tokio::test]

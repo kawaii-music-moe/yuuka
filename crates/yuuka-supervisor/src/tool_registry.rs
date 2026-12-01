@@ -121,16 +121,14 @@ fn all_domain_tools(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use rusqlite::Connection;
+    use yuuka_test_support::TestDb;
+
     use serde_json::json;
     use yuuka_core::{BotId, ToolContext, ToolName, ToolProvider, UserId};
     use yuuka_gemini::{run_function_calling_loop, Content, GenerateContentResponse, LoopOptions};
 
     use super::*;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     // 参照系ツールの dispatch に必要な最小スキーマ（addTodo の縦スライス検証用に todos のみ）。
     const DDL: &str =
@@ -143,19 +141,8 @@ mod tests {
         repeat_rule TEXT, repeat_until TEXT, repeat_count INTEGER,
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL);";
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_registry_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let mut conn = Connection::open(&path).unwrap();
-            // Install the isolated unit schema after migrating the real schema (SD07).
-            yuuka_db::run_migrations(&mut conn).expect("migrate before unit fixture");
-            conn.execute_batch(DDL).unwrap();
-        }
-        Db::open(&path).unwrap()
+    fn seed_db() -> TestDb {
+        TestDb::with_raw_unit_ddl(&[DDL])
     }
 
     fn ctx() -> ToolContext {

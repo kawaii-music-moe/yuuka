@@ -375,28 +375,19 @@ pub async fn upsert_default_bot_token(
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use rusqlite::Connection;
     use yuuka_crypto::Encrypted;
-    use yuuka_web::Db;
 
     use super::*;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
     /// `Db::open`（= run_migrations）が V17 baseline を丸ごと適用し、admin が触る全表
     /// （users/bots/audit_logs/system_settings）を作る。返り値はハンドルとパス。
-    fn fresh_db() -> (Db, PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_admin_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        // Rust は存在しない DB を作らない（P0-4）。raw 接続で空ファイルを作ってから migrate する。
-        drop(Connection::open(&path).expect("create db file"));
-        let db = Db::open(&path).expect("open db");
+    fn fresh_db() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         (db, path)
     }
 

@@ -483,49 +483,21 @@ fn int_field(body: &Value, key: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
-    use axum::body::{to_bytes, Body};
-    use axum::http::{Request, StatusCode};
+    use std::sync::Arc;
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
+
+    use axum::http::StatusCode;
     use secrecy::SecretString;
     use serde_json::Value;
-    use tower::ServiceExt;
-    use yuuka_core::AuthError;
+
     use yuuka_crypto::SystemCrypto;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
+    use yuuka_web::WebConfig;
 
-    struct FakeAuth;
-
-    #[async_trait::async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            }))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_webhook_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         {
             let conn = rusqlite::Connection::open(&path).expect("seed conn");
             conn.execute(
@@ -542,43 +514,33 @@ mod tests {
         db
     }
 
-    fn app() -> axum::Router {
+    fn app() -> TestApp {
         let crypto = Arc::new(SystemCrypto::new(SecretString::from("test-secret-xyz")).unwrap());
         let config = WebConfig {
             base_url: Some("https://x.test/".to_owned()),
             ..WebConfig::default()
         };
-        let state = AppState::new(Arc::new(FakeAuth), config, seed_db());
-        super::routes_with(Some(crypto), Arc::new(super::NullWebhookProcessor)).with_state(state)
+        TestApp::with_config(
+            super::routes_with(Some(crypto), Arc::new(super::NullWebhookProcessor)),
+            FakeAuth::default(),
+            config,
+            seed_db(),
+        )
     }
 
     async fn send(
-        app: &axum::Router,
+        app: &TestApp,
         method: &str,
         uri: &str,
         cookie: bool,
         body: &str,
     ) -> (StatusCode, Value) {
-        let mut req = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header("content-type", "application/json");
-        if cookie {
-            req = req.header("cookie", "__Host-yuuka-session=good");
-        }
-        let resp = app
-            .clone()
-            .oneshot(req.body(Body::from(body.to_owned())).unwrap())
-            .await
-            .unwrap();
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let json = if bytes.is_empty() {
-            Value::Null
+        let token = if cookie {
+            yuuka_test_support::GOOD_TOKEN
         } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+            ""
         };
-        (status, json)
+        yuuka_test_support::send(app, method, uri, token, body).await
     }
 
     #[tokio::test]

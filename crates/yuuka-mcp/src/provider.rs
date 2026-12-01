@@ -637,16 +637,15 @@ mod tests {
 #[cfg(test)]
 mod provider_tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+
     use std::sync::Mutex;
+    use yuuka_test_support::TestDb;
 
     use rusqlite::{params, Connection};
     use yuuka_core::{BotId, CapabilitySet, TurnMode, UserId};
 
     use super::*;
     use crate::{AuthorizationCallback, AuthorizationStart};
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     /// call_tool の呼び出しを記録し、名前ごとに固定応答を返す fake クライアント。
     #[derive(Default)]
@@ -703,15 +702,9 @@ mod provider_tests {
         }
     }
 
-    fn fresh_db() -> (Db, PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_mcp_provider_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        drop(Connection::open(&path).expect("create db file"));
-        let db = Db::open(&path).expect("open db");
+    fn fresh_db() -> (TestDb, PathBuf) {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         // 全テスト共通の FK 充足: alice ユーザー + alice の Bot。
         seed_base(&path);
         (db, path)
@@ -804,7 +797,7 @@ mod provider_tests {
         grant(&path, BOT, "alice", sid);
 
         let client = Arc::new(FakeMcpClient::default());
-        let provider = McpProvider::discover(db, client, BOT).await;
+        let provider = McpProvider::discover(db.db(), client, BOT).await;
 
         let decls = provider.list(&secretary_ctx());
         // name 空は落とす → 1 ツール。名前は `mcp:mcp{id}_echo`。
@@ -831,7 +824,8 @@ mod provider_tests {
         );
         grant(&path, BOT, "alice", sid);
 
-        let provider = McpProvider::discover(db, Arc::new(FakeMcpClient::default()), BOT).await;
+        let provider =
+            McpProvider::discover(db.db(), Arc::new(FakeMcpClient::default()), BOT).await;
         let names: Vec<String> = provider
             .list(&secretary_ctx())
             .iter()
@@ -871,7 +865,7 @@ mod provider_tests {
             .unwrap()
             .insert("echo".to_owned(), "hello-from-tool".to_owned());
 
-        let provider = McpProvider::discover(db, client.clone(), BOT).await;
+        let provider = McpProvider::discover(db.db(), client.clone(), BOT).await;
         let ctx = secretary_ctx();
         let name = ToolName::namespaced("mcp", &format!("mcp{sid}_echo")).unwrap();
 
@@ -898,7 +892,7 @@ mod provider_tests {
         grant(&path, BOT, "alice", sid);
 
         let client = Arc::new(FakeMcpClient::default());
-        let provider = McpProvider::discover(db, client, BOT).await;
+        let provider = McpProvider::discover(db.db(), client, BOT).await;
         let name = ToolName::namespaced("mcp", &format!("mcp{sid}_boom")).unwrap();
         let out = provider
             .invoke(&name, json!({}), &secretary_ctx())
@@ -917,7 +911,7 @@ mod provider_tests {
         let sid = seed_server(&path, Some("alice"), "MyMcp", r#"[{"name":"echo"}]"#, 1);
         grant(&path, BOT, "alice", sid);
         let client = Arc::new(FakeMcpClient::default());
-        let provider = McpProvider::discover(db, client.clone(), BOT).await;
+        let provider = McpProvider::discover(db.db(), client.clone(), BOT).await;
         let name = ToolName::namespaced("mcp", &format!("mcp{sid}_echo")).unwrap();
 
         // 汎用モードでは MCP ツールは list に出ない。
@@ -945,7 +939,7 @@ mod provider_tests {
         let sid = seed_server(&path, Some("alice"), "Off", r#"[{"name":"echo"}]"#, 0);
         grant(&path, BOT, "alice", sid);
         let client = Arc::new(FakeMcpClient::default());
-        let provider = McpProvider::discover(db, client, BOT).await;
+        let provider = McpProvider::discover(db.db(), client, BOT).await;
         assert_eq!(provider.list(&secretary_ctx()).len(), 0);
     }
 
@@ -958,7 +952,7 @@ mod provider_tests {
         grant(&path, "system_default", "alice", sid);
 
         let client = Arc::new(FakeMcpClient::default());
-        let provider = McpProvider::discover(db, client, "system_default").await;
+        let provider = McpProvider::discover(db.db(), client, "system_default").await;
         let mut ctx = secretary_ctx();
         ctx.bot_id = BotId::system_default();
         assert!(provider.list(&ctx).is_empty());
@@ -970,7 +964,7 @@ mod provider_tests {
         let sid = seed_server(&path, Some("alice"), "MyMcp", r#"[{"name":"echo"}]"#, 1);
         grant(&path, BOT, "alice", sid);
         let client = Arc::new(FakeMcpClient::default());
-        let provider = McpProvider::discover(db, client.clone(), BOT).await;
+        let provider = McpProvider::discover(db.db(), client.clone(), BOT).await;
         // 探索後にサーバーを無効化 → 呼び出し時の再検証で弾く（§4.4.3）。
         raw(&path)
             .execute(

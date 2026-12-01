@@ -147,57 +147,27 @@ pub fn build_app(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
+
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use axum::Router;
+
     use tower::ServiceExt;
-    use yuuka_core::AuthError;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
 
-    struct FakeAuth;
+    use yuuka_web::{AppState, WebConfig};
 
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            }))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    static TEST_DB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    fn test_db() -> Db {
-        let seq = TEST_DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_sup_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed");
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY AUTOINCREMENT, \
+    fn test_db() -> TestDb {
+        let db = TestDb::with_ddl(&["CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY AUTOINCREMENT, \
                  user_id TEXT NOT NULL, bot_id TEXT NOT NULL DEFAULT 'system_default', \
                  title TEXT NOT NULL, description TEXT, due_date TEXT, start_date TEXT, \
                  priority TEXT, tags TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'open', \
                  progress INTEGER NOT NULL DEFAULT 0, parent_id INTEGER, linked_payment_id INTEGER, \
                  due_reminded INTEGER NOT NULL DEFAULT 0, repeat_rule TEXT, repeat_until TEXT, \
-                 repeat_count INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
-            )
-            .expect("ddl");
-        }
-        let db = Db::open(&path).expect("open"); // migrations で users 表を作成。
-                                                 // /api/me は DB からユーザーを再取得する（P3-5）。FakeAuth のユーザー "u" を seed する
-                                                 // （V17 実スキーマの NOT NULL: username/salt を充足）。
+                 repeat_count INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);"]);
+        let path = db.path().to_path_buf();
+        // /api/me は DB からユーザーを再取得する（P3-5）。FakeAuth のユーザー "u" を seed する
+        // （V17 実スキーマの NOT NULL: username/salt を充足）。
         {
             let conn = rusqlite::Connection::open(&path).expect("open users");
             conn.execute(
@@ -210,7 +180,7 @@ mod tests {
         db
     }
 
-    fn app() -> Router {
+    fn app() -> TestApp {
         build_test_app(None, None)
     }
 
@@ -220,7 +190,7 @@ mod tests {
     fn build_test_app(
         dist_dir: Option<&std::path::Path>,
         pwa_dist_dir: Option<&std::path::Path>,
-    ) -> Router {
+    ) -> TestApp {
         // 認証発行ルータ（in-memory セッション・DM 未配線・暗号なし）を組んで merge を検証する。
         let runtime = std::sync::Arc::new(yuuka_auth::AuthRuntime::new(
             yuuka_auth::SessionStore::in_memory(),
@@ -256,7 +226,7 @@ mod tests {
         // 実 API キーなしで安全に使える。
         let db = test_db();
         let client_api_engine = std::sync::Arc::new(yuuka_orchestrator::ChatEngine::new(
-            db.clone(),
+            db.db(),
             None,
             yuuka_tools::ToolRegistry::new(),
             std::sync::Arc::new(yuuka_orchestrator::RealGeminiFactory),
@@ -265,9 +235,13 @@ mod tests {
             None,
         ));
         let client_api_rate_limiter: std::sync::Arc<dyn yuuka_discord::RateLimiter> =
-            std::sync::Arc::new(yuuka_orchestrator::InMemoryRateLimiter::new(db.clone()));
-        super::build_app(
-            AppState::new(Arc::new(FakeAuth), WebConfig::default(), db),
+            std::sync::Arc::new(yuuka_orchestrator::InMemoryRateLimiter::new(db.db()));
+        let router = super::build_app(
+            AppState::new(
+                FakeAuth::default().into_backend(),
+                WebConfig::default(),
+                db.db(),
+            ),
             yuuka_auth::routes(runtime),
             yuuka_admin::routes(admin_runtime),
             yuuka_settings::routes(settings_runtime),
@@ -308,13 +282,15 @@ mod tests {
             yuuka_briefing::routes(),
             dist_dir,
             pwa_dist_dir,
-        )
+        );
+        TestApp::from_router(router).keep_db(db)
     }
 
     #[tokio::test]
     async fn merged_app_serves_framework_and_domain_routes() {
         // framework route /api/me（web）。
         let me = app()
+            .router()
             .oneshot(
                 Request::builder()
                     .uri("/api/me")
@@ -328,6 +304,7 @@ mod tests {
 
         // domain route /api/tasks（todo）— 認証必須が効く。
         let tasks_unauth = app()
+            .router()
             .oneshot(
                 Request::builder()
                     .uri("/api/tasks")
@@ -339,6 +316,7 @@ mod tests {
         assert_eq!(tasks_unauth.status(), StatusCode::UNAUTHORIZED);
 
         let tasks = app()
+            .router()
             .oneshot(
                 Request::builder()
                     .uri("/api/tasks")
@@ -356,6 +334,7 @@ mod tests {
     async fn csrf_layer_applies_to_domain_post() {
         // 共通レイヤ（CSRF）がドメイン POST にも被さる: Cookie×cross-site → 403。
         let resp = app()
+            .router()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -409,6 +388,7 @@ mod tests {
         // mount）でルータを組み立てる。axum は `Router::route` で GET が重複登録された時点で panic
         // するため、本ヘルパー呼び出し自体が「重複ルートでビルドが壊れていないか」を毎回検証する。
         build_test_app(Some(admin_dir), Some(pwa_dir))
+            .router()
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
             .unwrap()
@@ -422,6 +402,7 @@ mod tests {
         body: &str,
     ) -> axum::response::Response {
         build_test_app(Some(admin_dir), Some(pwa_dir))
+            .router()
             .oneshot(
                 Request::builder()
                     .method("POST")

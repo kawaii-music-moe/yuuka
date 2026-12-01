@@ -26,6 +26,7 @@ zip.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tower = { workspace = true, features = ["util"] }
 tempfile = "3"
 

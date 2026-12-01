@@ -149,76 +149,29 @@ async fn download(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
-    use axum::body::{to_bytes, Body};
-    use axum::http::{Request, StatusCode};
+    use yuuka_test_support::{TestApp, TestDb};
+
+    use axum::http::StatusCode;
     use serde_json::Value;
-    use tower::ServiceExt;
-    use yuuka_core::AuthError;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
 
-    struct FakeAuth;
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            }))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
+    fn test_db() -> TestDb {
+        TestDb::migrated()
     }
 
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    fn test_db() -> Db {
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_desktopdist_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        Db::open(&path).expect("open")
+    fn app(dir: std::path::PathBuf) -> TestApp {
+        TestApp::new(super::routes_in(dir), test_db())
     }
 
-    fn app(dir: std::path::PathBuf) -> axum::Router {
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), test_db());
-        super::routes_in(dir).with_state(state)
-    }
-
-    async fn get(app: &axum::Router, uri: &str) -> (StatusCode, Vec<u8>) {
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri(uri)
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        (status, bytes.to_vec())
+    async fn get(app: &TestApp, uri: &str) -> (StatusCode, Vec<u8>) {
+        let res = app.get(uri).await;
+        (res.status, res.body.to_vec())
     }
 
     #[tokio::test]
     async fn info_reports_unavailable_when_missing() {
-        let dir = std::env::temp_dir().join(format!("yuuka_dl_missing_{}", std::process::id()));
-        let app = app(dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let app = app(tmp.path().join("missing"));
         let (st, body) = get(&app, "/api/desktop/info").await;
         assert_eq!(st, StatusCode::OK);
         let j: Value = serde_json::from_slice(&body).unwrap();
@@ -233,10 +186,8 @@ mod tests {
 
     #[tokio::test]
     async fn info_and_download_when_present() {
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("yuuka_dl_present_{}_{seq}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         std::fs::write(dir.join("yuuka-desktop.exe"), b"MZ\x00\x01binary").unwrap();
         std::fs::write(dir.join("version.txt"), "1.2.3\n").unwrap();
 
@@ -252,7 +203,5 @@ mod tests {
         let (st, bytes) = get(&app, "/api/desktop/download").await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(bytes, b"MZ\x00\x01binary");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

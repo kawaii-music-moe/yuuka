@@ -797,20 +797,17 @@ mod tests {
     // ── ルート統合テスト（oneshot・FakeAuth・NullMcpClient・seeded temp DB） ─────
 
     mod routes_it {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::sync::Arc;
 
-        use axum::body::{to_bytes, Body};
-        use axum::http::{Request, StatusCode};
+        use std::sync::Arc;
+        use yuuka_test_support::{TestApp, TestDb};
+
+        use axum::http::StatusCode;
         use serde_json::Value;
-        use tower::ServiceExt;
         use yuuka_core::AuthError;
         use yuuka_types::{Role, SessionUser};
-        use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+        use yuuka_web::{AppState, AuthBackend, WebConfig};
 
         use crate::{routes, McpRuntime, NullMcpClient};
-
-        static SEQ: AtomicU64 = AtomicU64::new(0);
 
         /// サーバー 1 の tools_cache: 画面付き（dash）・画面専用（save）・画面なし（plain）・
         /// AI 専用の画面付き（model_only）。
@@ -842,15 +839,9 @@ mod tests {
             }
         }
 
-        fn seed_db() -> Db {
-            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "yuuka_mcp_route_test_{}_{seq}.sqlite",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_file(&path);
-            drop(rusqlite::Connection::open(&path).expect("create empty"));
-            let db = Db::open(&path).expect("open");
+        fn seed_db() -> TestDb {
+            let db = TestDb::migrated();
+            let path = db.path().to_path_buf();
             {
                 let conn = rusqlite::Connection::open(&path).expect("seed conn");
                 conn.execute(
@@ -870,54 +861,23 @@ mod tests {
             db
         }
 
-        fn app() -> axum::Router {
+        fn app() -> TestApp {
             app_with(WebConfig::default())
         }
 
-        fn app_with(config: WebConfig) -> axum::Router {
-            let state = AppState::new(Arc::new(FakeAuth), config, seed_db());
+        fn app_with(config: WebConfig) -> TestApp {
+            let db = seed_db();
+            let state = AppState::new(Arc::new(FakeAuth), config, db.db());
             let rt = Arc::new(McpRuntime::new(None, Arc::new(NullMcpClient)));
-            routes(rt).with_state(state)
+            TestApp::from_router(routes(rt).with_state(state)).keep_db(db)
         }
 
-        async fn get(app: &axum::Router, uri: &str, token: &str) -> (StatusCode, Value) {
-            let mut b = Request::builder().method("GET").uri(uri);
-            if !token.is_empty() {
-                b = b.header("cookie", format!("__Host-yuuka-session={token}"));
-            }
-            let resp = app
-                .clone()
-                .oneshot(b.body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            let status = resp.status();
-            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-            let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            (status, json)
+        async fn get(app: &TestApp, uri: &str, token: &str) -> (StatusCode, Value) {
+            yuuka_test_support::send(app, "GET", uri, token, "").await
         }
 
-        async fn post(
-            app: &axum::Router,
-            uri: &str,
-            token: &str,
-            body: &str,
-        ) -> (StatusCode, Value) {
-            let mut b = Request::builder()
-                .method("POST")
-                .uri(uri)
-                .header("content-type", "application/json");
-            if !token.is_empty() {
-                b = b.header("cookie", format!("__Host-yuuka-session={token}"));
-            }
-            let resp = app
-                .clone()
-                .oneshot(b.body(Body::from(body.to_owned())).unwrap())
-                .await
-                .unwrap();
-            let status = resp.status();
-            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-            let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            (status, json)
+        async fn post(app: &TestApp, uri: &str, token: &str, body: &str) -> (StatusCode, Value) {
+            yuuka_test_support::send(app, "POST", uri, token, body).await
         }
 
         #[tokio::test]
@@ -1105,25 +1065,15 @@ mod tests {
             assert_eq!(st, StatusCode::BAD_GATEWAY);
         }
 
-        async fn location_of(app: &axum::Router, uri: &str) -> (StatusCode, String) {
-            let resp = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri(uri)
-                        .header("cookie", "__Host-yuuka-session=alice")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
+        async fn location_of(app: &TestApp, uri: &str) -> (StatusCode, String) {
+            let resp = app.get(uri).token("alice").await;
             let location = resp
-                .headers()
+                .headers
                 .get("location")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or_default()
                 .to_owned();
-            (resp.status(), location)
+            (resp.status, location)
         }
 
         #[tokio::test]
@@ -1209,29 +1159,14 @@ mod tests {
                 base_url: Some("https://yuuka.example".to_owned()),
                 ..WebConfig::default()
             });
-            let resp = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri("/mcp-apps/sandbox")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(resp.status(), StatusCode::OK);
-            let csp = resp.headers()["content-security-policy"]
+            let resp = app.get("/mcp-apps/sandbox").anonymous().await;
+            assert_eq!(resp.status, StatusCode::OK);
+            let csp = resp.headers["content-security-policy"]
                 .to_str()
                 .unwrap()
                 .to_owned();
             assert!(csp.contains("frame-ancestors https://yuuka.example"));
-            let html = String::from_utf8(
-                to_bytes(resp.into_body(), usize::MAX)
-                    .await
-                    .unwrap()
-                    .to_vec(),
-            )
-            .unwrap();
+            let html = String::from_utf8(resp.body.to_vec()).unwrap();
             assert!(html.contains(r#"content="https://yuuka.example""#));
         }
     }

@@ -9,9 +9,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use yuuka_test_support::TestDb;
 
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
@@ -32,20 +32,10 @@ use yuuka_tools::ToolRegistry;
 use yuuka_types::{Role, SessionUser};
 use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
 
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
 /// migrations 適用済みの一時 DB（本番 open は CREATE しないので先にファイルを作る）。
-fn fresh_db() -> (Db, std::path::PathBuf) {
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "yuuka_client_api_chat_it_{}_{n}.sqlite",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    {
-        rusqlite::Connection::open(&path).expect("seed file");
-    }
-    let db = Db::open(&path).expect("open db");
+fn fresh_db() -> (TestDb, std::path::PathBuf) {
+    let db = TestDb::migrated();
+    let path = db.path().to_path_buf();
     (db, path)
 }
 
@@ -376,8 +366,8 @@ async fn requires_auth() {
         SystemCrypto::new(SecretString::from("chat-send-test-secret".to_owned())).unwrap(),
     );
     seed_user_with_key(&path, &crypto, "u1");
-    let engine = engine_with(db.clone(), Some(crypto), "unused");
-    let app = app(engine, db);
+    let engine = engine_with(db.db(), Some(crypto), "unused");
+    let app = app(engine, db.db());
 
     // Cookie 無し（未認証）→ 401。
     let (status, _) = post_chat(&app, None, "hello").await;
@@ -395,8 +385,8 @@ async fn system_default_bot_cannot_be_chatted_with() {
         SystemCrypto::new(SecretString::from("chat-send-test-secret".to_owned())).unwrap(),
     );
     seed_user_with_key(&path, &crypto, "u1");
-    let engine = engine_with(db.clone(), Some(crypto), "unused");
-    let app = app(engine, db);
+    let engine = engine_with(db.db(), Some(crypto), "unused");
+    let app = app(engine, db.db());
 
     // `botId` 未指定（＝システム Bot）も明示指定も 403。送信も履歴取得もできない。
     for uri in [
@@ -434,8 +424,8 @@ async fn empty_content_is_rejected_with_bad_request() {
         SystemCrypto::new(SecretString::from("chat-send-test-secret".to_owned())).unwrap(),
     );
     seed_user_with_key(&path, &crypto, "u1");
-    let engine = engine_with(db.clone(), Some(crypto), "unused");
-    let app = app(engine, db);
+    let engine = engine_with(db.db(), Some(crypto), "unused");
+    let app = app(engine, db.db());
 
     let (status, body) = post_chat(&app, Some("u1"), "   ").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -450,8 +440,8 @@ async fn missing_gemini_key_is_rejected_before_calling_the_engine() {
     let crypto = Arc::new(
         SystemCrypto::new(SecretString::from("chat-send-test-secret".to_owned())).unwrap(),
     );
-    let engine = engine_with(db.clone(), Some(crypto), "unused");
-    let app = app(engine, db);
+    let engine = engine_with(db.db(), Some(crypto), "unused");
+    let app = app(engine, db.db());
 
     let (status, body) = post_chat(&app, Some("u1"), "こんにちは").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -479,8 +469,8 @@ async fn rate_limit_rejects_after_default_per_minute_quota() {
         SystemCrypto::new(SecretString::from("chat-send-test-secret".to_owned())).unwrap(),
     );
     seed_user_with_key(&path, &crypto, "u1");
-    let engine = engine_with(db.clone(), Some(crypto), "了解しました！");
-    let app = app(engine, db);
+    let engine = engine_with(db.db(), Some(crypto), "了解しました！");
+    let app = app(engine, db.db());
 
     // 既定の分あたり上限（5・`InMemoryRateLimiter` の `DEFAULT_USER_PER_MINUTE`）まで送信できる。
     // 各回、応答が見えるのを待ってから**すぐ**次を送る（PWA と同じ使い方）。同時ターン防止ゲートは
@@ -524,14 +514,14 @@ async fn send_returns_202_immediately_without_waiting_for_the_turn() {
     // 待つ実装だったらこのテストはタイムアウトする。
     let release = Arc::new(Semaphore::new(0));
     let engine = engine_with_factory(
-        db.clone(),
+        db.db(),
         Some(crypto),
         Arc::new(GatedFactory {
             release: release.clone(),
             text: "ゆっくり返します".to_owned(),
         }),
     );
-    let app = app(engine, db);
+    let app = app(engine, db.db());
 
     let started = Instant::now();
     let (status, body) = post_chat(&app, Some("u1"), "hello").await;
@@ -559,11 +549,11 @@ async fn poll_reaches_the_completed_reply_via_chat_history() {
     );
     seed_user_with_key(&path, &crypto, "u1");
     let engine = engine_with(
-        db.clone(),
+        db.db(),
         Some(crypto),
         "こんにちは、PWAからのメッセージですね！",
     );
-    let app = app(engine, db);
+    let app = app(engine, db.db());
 
     let (status, body) = post_chat(&app, Some("u1"), "こんにちは").await;
     assert_eq!(status, StatusCode::ACCEPTED);
@@ -613,8 +603,8 @@ async fn background_failure_persists_a_terminal_error_reply() {
     // バックグラウンドターン側の鍵復号ステップで確実に失敗する（issue #41 PR #75 レビュー・P1:
     // 「失敗/タイムアウトは終端状態として保存される」ことの検証）。
     seed_user_with_key_but_engine_has_no_crypto(&path, "u1");
-    let engine = engine_with(db.clone(), None, "unused");
-    let app = app(engine, db);
+    let engine = engine_with(db.db(), None, "unused");
+    let app = app(engine, db.db());
 
     let (status, body) = post_chat(&app, Some("u1"), "こんにちは").await;
     assert_eq!(
@@ -648,14 +638,14 @@ async fn concurrent_send_for_the_same_user_is_rejected_with_409() {
     seed_user_with_key(&path, &crypto, "u2");
     let release = Arc::new(Semaphore::new(0));
     let engine = engine_with_factory(
-        db.clone(),
+        db.db(),
         Some(crypto),
         Arc::new(GatedFactory {
             release: release.clone(),
             text: "最初の返信".to_owned(),
         }),
     );
-    let app = app(engine, db);
+    let app = app(engine, db.db());
 
     // 1 通目: バックグラウンドターンは GatedBackend が release されるまで確実に完了しない
     // （＝ in-flight ガードは確実にまだ保持されている）。
@@ -703,8 +693,8 @@ async fn next_send_right_after_observing_the_reply_is_never_rejected_with_409() 
         SystemCrypto::new(SecretString::from("chat-send-test-secret".to_owned())).unwrap(),
     );
     seed_user_with_key(&path, &crypto, "u1");
-    let engine = engine_with(db.clone(), Some(crypto), "了解しました！");
-    let app = app_with_rate_limiter(engine, db, Arc::new(AllowAllRateLimiter));
+    let engine = engine_with(db.db(), Some(crypto), "了解しました！");
+    let app = app_with_rate_limiter(engine, db.db(), Arc::new(AllowAllRateLimiter));
 
     for i in 0..TURNS {
         // 直前のターンの応答を観測した直後（`poll_for_reply_after` の戻り直後）に送る。
@@ -762,11 +752,11 @@ async fn rich_embed_reply_is_delivered_through_polling_and_history() {
     seed_user_with_key(&path, &crypto, "u1");
     // モデルが Embed を ```json ブロックで返す → エンジンが実 Embed へ復元する（既存の embed_recover 経路）。
     let engine = engine_with(
-        db.clone(),
+        db.db(),
         Some(crypto),
         "気温をまとめました。\n```json\n{\"title\":\"天気\",\"description\":\"晴れ\",\"color\":\"#00ff00\",\"fields\":[{\"name\":\"最高\",\"value\":\"30℃\",\"inline\":true}],\"footer\":\"気象庁\"}\n```",
     );
-    let app = app(engine, db);
+    let app = app(engine, db.db());
 
     let (status, body) = post_chat(&app, Some("u1"), "天気を教えて").await;
     assert_eq!(status, StatusCode::ACCEPTED);
@@ -800,7 +790,7 @@ async fn attachments_are_listed_and_served_only_to_their_owner() {
     );
     seed_user_with_key(&path, &crypto, "u1");
     seed_user_with_key(&path, &crypto, "u2");
-    let engine = engine_with(db.clone(), Some(crypto), "unused");
+    let engine = engine_with(db.db(), Some(crypto), "unused");
     // エンジンを介さず、PWA 応答（グラフ PNG + 非画像ファイル）を永続化済みの状態を作る。
     yuuka_orchestrator::message_log::add_pwa_assistant_reply(
         &db,
@@ -823,7 +813,7 @@ async fn attachments_are_listed_and_served_only_to_their_owner() {
     )
     .await
     .unwrap();
-    let app = app(engine, db);
+    let app = app(engine, db.db());
 
     let history = get_history(&app, "u1").await;
     let files = history[0]["files"].as_array().expect("files が配信される");
@@ -900,8 +890,8 @@ async fn unsaved_warning_reply_is_persisted_as_a_notice_so_polling_terminates() 
     seed_user_with_key(&path, &crypto, "u1");
     // エンジンは 429 を ⚠️ 定型応答（Ok）に畳み、履歴へは保存しない（LLM 文脈を汚染しない不変条件）。
     // 非同期配信ではこのままだとクライアントが永遠に待つため、バックグラウンド側が通知行として保存する。
-    let engine = engine_with_factory(db.clone(), Some(crypto), Arc::new(RateLimitedFactory));
-    let app = app(engine, db.clone());
+    let engine = engine_with_factory(db.db(), Some(crypto), Arc::new(RateLimitedFactory));
+    let app = app(engine, db.db());
 
     let (status, body) = post_chat(&app, Some("u1"), "こんにちは").await;
     assert_eq!(status, StatusCode::ACCEPTED);
@@ -954,14 +944,14 @@ async fn accepted_user_message_is_persisted_before_202_and_not_duplicated_by_the
     // release されるまでターンは進まない＝この間に見える履歴は「`202` の時点で保存済みのもの」だけ。
     let release = Arc::new(Semaphore::new(0));
     let engine = engine_with_factory(
-        db.clone(),
+        db.db(),
         Some(crypto),
         Arc::new(GatedFactory {
             release: release.clone(),
             text: "お待たせしました".to_owned(),
         }),
     );
-    let app = app(engine, db);
+    let app = app(engine, db.db());
 
     let (status, body) = post_chat(&app, Some("u1"), "  受理された発言  ").await;
     assert_eq!(status, StatusCode::ACCEPTED);
@@ -1008,14 +998,14 @@ async fn restart_recovery_terminates_polling_for_an_orphaned_turn() {
     // プロセス 1: u1 のターンは決して完了しない（release しない）。u2 は完了済みの会話を持つ。
     let never = Arc::new(Semaphore::new(0));
     let engine_1 = engine_with_factory(
-        db.clone(),
+        db.db(),
         Some(crypto.clone()),
         Arc::new(GatedFactory {
             release: never,
             text: "返らない".to_owned(),
         }),
     );
-    let app_1 = app(engine_1, db.clone());
+    let app_1 = app(engine_1, db.db());
     let (status, body) = post_chat(&app_1, Some("u1"), "再起動で消える質問").await;
     assert_eq!(status, StatusCode::ACCEPTED);
     let since_id: i64 = body["sinceId"].as_str().unwrap().parse().unwrap();
@@ -1149,13 +1139,13 @@ async fn attachments_are_sent_to_the_model_and_shown_in_history() {
     seed_user_with_key(&path, &crypto, "u1");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let engine = engine_with_factory(
-        db.clone(),
+        db.db(),
         Some(crypto),
         Arc::new(InlineCapturingFactory {
             seen_inline_mimes: seen.clone(),
         }),
     );
-    let app = app(engine, db);
+    let app = app(engine, db.db());
 
     // 本文なし・添付だけでも送れる。
     let (status, body) = post_chat_body(
@@ -1198,8 +1188,8 @@ async fn invalid_attachments_are_rejected_with_bad_request() {
         SystemCrypto::new(SecretString::from("chat-send-test-secret".to_owned())).unwrap(),
     );
     seed_user_with_key(&path, &crypto, "u1");
-    let engine = engine_with(db.clone(), Some(crypto), "unused");
-    let app = app(engine, db);
+    let engine = engine_with(db.db(), Some(crypto), "unused");
+    let app = app(engine, db.db());
 
     let attachment =
         |mime: &str, data: &str| json!({ "name": "f", "mimeType": mime, "dataBase64": data });
@@ -1229,12 +1219,12 @@ async fn pwa_photos_and_videos_save_in_original_order_with_durable_source_identi
         Arc::new(SystemCrypto::new(SecretString::from("timeline-pwa-test".to_owned())).unwrap());
     seed_user_with_key(&path, &crypto, "u1");
     let mut provider = yuuka_tools::NativeProvider::new();
-    for tool in yuuka_timeline::tools(db.clone()).unwrap() {
+    for tool in yuuka_timeline::tools(db.db()).unwrap() {
         provider.register(tool).unwrap();
     }
     let registry = ToolRegistry::new().with_provider(Arc::new(provider));
     let engine = Arc::new(ChatEngine::new(
-        db.clone(),
+        db.db(),
         Some(crypto),
         registry,
         Arc::new(TimelineSaveFactory),
@@ -1242,7 +1232,7 @@ async fn pwa_photos_and_videos_save_in_original_order_with_durable_source_identi
         Arc::new(yuuka_mcp::NullMcpClient),
         None,
     ));
-    let app = app(engine, db.clone());
+    let app = app(engine, db.db());
     let (status, body) = post_chat_body(
         &app,
         "u1",

@@ -696,19 +696,17 @@ async fn token_handler(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use axum::body::{to_bytes, Body};
+    use yuuka_test_support::{TestApp, TestDb, TestResponse};
+
+    use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use serde_json::Value;
-    use tower::ServiceExt;
     use yuuka_core::AuthError;
     use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_web::{AppState, AuthBackend, WebConfig};
 
     use super::*;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     struct FakeAuth;
 
@@ -726,18 +724,9 @@ mod tests {
         }
     }
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_deviceauth_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         {
             let conn = rusqlite::Connection::open(&path).expect("seed conn");
             conn.execute(
@@ -750,22 +739,23 @@ mod tests {
         db
     }
 
-    fn app(store: Arc<DeviceAuthStore>) -> axum::Router {
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), seed_db());
-        super::device_auth_routes(store).with_state(state)
+    fn app(store: Arc<DeviceAuthStore>) -> TestApp {
+        let db = seed_db();
+        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db.db());
+        TestApp::from_router(super::device_auth_routes(store).with_state(state)).keep_db(db)
     }
 
-    async fn send(app: &axum::Router, uri: &str, token: &str, body: &str) -> (StatusCode, Value) {
+    async fn send(app: &TestApp, uri: &str, token: &str, body: &str) -> (StatusCode, Value) {
         send_from(app, uri, token, body, None).await
     }
 
     async fn send_raw(
-        app: &axum::Router,
+        app: &TestApp,
         uri: &str,
         token: &str,
         body: &str,
         peer: Option<&str>,
-    ) -> axum::response::Response {
+    ) -> TestResponse {
         let mut builder = Request::builder()
             .method("POST")
             .uri(uri)
@@ -778,25 +768,18 @@ mod tests {
             let addr: SocketAddr = SocketAddr::new(p.parse().unwrap(), 5000);
             req.extensions_mut().insert(ConnectInfo(addr));
         }
-        app.clone().oneshot(req).await.unwrap()
+        app.oneshot(req).await
     }
 
     async fn send_from(
-        app: &axum::Router,
+        app: &TestApp,
         uri: &str,
         token: &str,
         body: &str,
         peer: Option<&str>,
     ) -> (StatusCode, Value) {
         let resp = send_raw(app, uri, token, body, peer).await;
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let json = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        (status, json)
+        (resp.status, resp.json_or_null())
     }
 
     #[tokio::test]
@@ -1086,7 +1069,7 @@ mod tests {
             assert_eq!(st, StatusCode::OK);
         }
         let resp = send_raw(&app, "/api/auth/device/code", "", "{}", Some("203.0.113.1")).await;
-        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(resp.status, StatusCode::TOO_MANY_REQUESTS);
         let retry_after: u64 = resp.headers()[header::RETRY_AFTER]
             .to_str()
             .unwrap()
@@ -1170,7 +1153,7 @@ mod tests {
             r.approved = true;
         }
         let resp = send_raw(&app, "/api/auth/device/code", "", "{}", None).await;
-        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(resp.status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(
             resp.headers()[header::RETRY_AFTER],
             FULL_RETRY_AFTER_SECS.to_string().as_str()

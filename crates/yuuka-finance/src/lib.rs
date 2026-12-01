@@ -46,42 +46,29 @@ pub fn export_bindings(base_dir: &Path) -> Result<(), ts_rs::ExportError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
     use std::sync::Arc;
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
 
     use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
-    use yuuka_core::{AuthError, BotId, UserId, UserScope};
-    use yuuka_types::{Role, SessionUser};
+    use yuuka_core::{BotId, UserId, UserScope};
+
     use yuuka_web::test_support::{with_bot_query, TEST_BOT_ID};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_web::{AppState, Db, WebConfig};
 
     use crate::dto::NewExpense;
     use crate::repo::ExpenseRepo;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     // 実効スキーマは `Db::open`（= WriterHandle::spawn 内 run_migrations）が
     // V17__baseline.sql を丸ごと適用して作る（expenses/budget_limits/planned_payments/todos
     // すべて含む）。テスト側で部分 DDL を手書きすると後続 INDEX（例 idx_todos_parent）と
     // 衝突するため、空ファイルからマイグレーションに一任する。
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_finance_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        // 前回の残骸を除去して毎回まっさらなマイグレーション適用にする。
-        let _ = std::fs::remove_file(&path);
-        {
-            // ReadPool は READ_ONLY で開くため、writer がマイグレーションを流す前に
-            // 空の SQLite ファイルを実体として作っておく（DDL は書かず migration に一任）。
-            let conn = rusqlite::Connection::open(&path).expect("create empty db file");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open db");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         // 実マイグレーションは planned_payments/expenses/todos に users への FK を張るため、
         // テスト対象ユーザーを先に作る（本番は Node が users を作成済みの前提）。
         {
@@ -311,69 +298,30 @@ mod tests {
             .is_empty());
     }
 
-    struct FakeAuth {
-        user: SessionUser,
-    }
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| self.user.clone()))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    async fn app() -> axum::Router {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
+    async fn app() -> TestApp {
+        let auth = FakeAuth::default().into_backend();
         let db = seed_db();
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
-        let state = AppState::new(auth, WebConfig::default(), db);
-        with_bot_query(super::routes().with_state(state), TEST_BOT_ID)
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db)
     }
 
     #[tokio::test]
     async fn route_add_then_list() {
         let app = app().await;
         let add = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/add")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"amount":1500,"category":"食費","description":"lunch"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(add.status(), StatusCode::OK);
+            .post("/api/expenses/add")
+            .json(r#"{"amount":1500,"category":"食費","description":"lunch"}"#)
+            .await;
+        assert_eq!(add.status, StatusCode::OK);
 
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/expenses")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/expenses").await;
+        assert_eq!(list.status, StatusCode::OK);
+        let j = list.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["expenses"][0]["amount"], serde_json::json!(1500));
         assert_eq!(j["expenses"][0]["category"], serde_json::json!("食費"));
@@ -396,33 +344,16 @@ mod tests {
     async fn route_add_rejects_missing_fields() {
         let resp = app()
             .await
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/add")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"amount":0,"category":"食費"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            .post("/api/expenses/add")
+            .json(r#"{"amount":0,"category":"食費"}"#)
+            .await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
     async fn route_requires_auth() {
-        let resp = app()
-            .await
-            .oneshot(
-                Request::builder()
-                    .uri("/api/expenses")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let resp = app().await.get("/api/expenses").anonymous().await;
+        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
     }
 
     // ── ヘルパ（消込テスト用の直挿し／検査）──────────────────────────────────
@@ -564,44 +495,20 @@ mod tests {
     async fn route_budget_limits_set_get_and_message() {
         let app = app().await;
         let set = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/budget-limits")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"category":"食費","limit_amount":50000}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(set.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(set.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/expenses/budget-limits")
+            .json(r#"{"category":"食費","limit_amount":50000}"#)
+            .await;
+        assert_eq!(set.status, StatusCode::OK);
+        let j = set.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(
             j["message"],
             serde_json::json!("食費 の予算上限を ¥50,000 に設定しました。")
         );
 
-        let get = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/expenses/budget-limits")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(get.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(get.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let get = app.get("/api/expenses/budget-limits").await;
+        assert_eq!(get.status, StatusCode::OK);
+        let j = get.json();
         assert_eq!(j["limits"][0]["category"], serde_json::json!("食費"));
         assert_eq!(j["limits"][0]["limit_amount"], serde_json::json!(50000));
         assert!(j["limits"][0]["user_id"].is_null());
@@ -612,18 +519,10 @@ mod tests {
     async fn route_budget_limit_rejects_negative() {
         let resp = app()
             .await
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/budget-limits")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"category":"食費","limit_amount":-1}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            .post("/api/expenses/budget-limits")
+            .json(r#"{"category":"食費","limit_amount":-1}"#)
+            .await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
     }
 
     // ── 支払い予定（planned_payments）・消込 ─────────────────────────────────
@@ -674,25 +573,9 @@ mod tests {
     async fn route_plan_add_falls_back_to_planned_date() {
         // 旧 UI 互換: dueDate 非存在時は plannedDate を期日として採用。
         let app = app().await;
-        let add = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/plans/add")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"title":"サブスク","amount":980,"category":"通信費","plannedDate":"2026-09-10"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(add.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(add.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let add = app.post("/api/expenses/plans/add").json(r#"{"title":"サブスク","amount":980,"category":"通信費","plannedDate":"2026-09-10"}"#,).await;
+        assert_eq!(add.status, StatusCode::OK);
+        let j = add.json();
         assert_eq!(j["plan"]["due_date"], serde_json::json!("2026-09-10"));
         assert_eq!(j["plan"]["status"], serde_json::json!("pending"));
         assert!(j["plan"]["user_id"].is_null());
@@ -711,26 +594,16 @@ mod tests {
                 .body(Body::from(body))
                 .unwrap()
         };
-        let bad = app
-            .clone()
-            .oneshot(post(
+        let bad = app.oneshot(post(
                 r#"{"title":"家賃","amount":80000,"category":"その他","dueDate":"2026-08-27","repeatRule":"0 0 32 * *"}"#,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+            )).await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST);
 
-        let ok = app
-            .oneshot(post(
+        let ok = app.oneshot(post(
                 r#"{"title":"家賃","amount":80000,"category":"その他","dueDate":"2026-08-27","repeatRule":"0 0 27 * *"}"#,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(ok.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(ok.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            )).await;
+        assert_eq!(ok.status, StatusCode::OK);
+        let j = ok.json();
         assert_eq!(j["plan"]["repeat_rule"], serde_json::json!("0 0 27 * *"));
     }
 
@@ -738,20 +611,10 @@ mod tests {
     async fn route_plan_add_rejects_missing_due() {
         let resp = app()
             .await
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/plans/add")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"title":"x","amount":100,"category":"食費"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            .post("/api/expenses/plans/add")
+            .json(r#"{"title":"x","amount":100,"category":"食費"}"#)
+            .await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -923,35 +786,21 @@ mod tests {
         let cancelled_plan = insert_plan_with_todo(&db, false).await;
         let cancelled_reminder =
             insert_linked_reminder(&db, cancelled_plan, TEST_BOT_ID, "pending").await;
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
-        let state = AppState::new(auth, WebConfig::default(), db.clone());
+        let auth = FakeAuth::default().into_backend();
+        let state = AppState::new(auth, WebConfig::default(), db.db());
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
-        let app = with_bot_query(super::routes().with_state(state), TEST_BOT_ID);
+        let app = TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db.clone());
 
         for (uri, plan_id) in [
             ("/api/expenses/plans/pay", paid_plan),
             ("/api/expenses/plans/delete", cancelled_plan),
         ] {
-            let resp = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method("POST")
-                        .uri(uri)
-                        .header("cookie", "__Host-yuuka-session=good")
-                        .header("content-type", "application/json")
-                        .body(Body::from(format!(r#"{{"id":{plan_id}}}"#)))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+            let resp = app.post(uri).json(format!(r#"{{"id":{plan_id}}}"#)).await;
+            assert_eq!(resp.status, StatusCode::OK, "{uri}");
         }
         assert_eq!(reminder_status(&db, paid_reminder).await, "cancelled");
         assert_eq!(reminder_status(&db, cancelled_reminder).await, "cancelled");
@@ -961,34 +810,21 @@ mod tests {
     async fn route_pay_settles_and_reports_todo_count() {
         let db = seed_db();
         let plan_id = insert_plan_with_todo(&db, true).await;
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
+        let auth = FakeAuth::default().into_backend();
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
-        let state = AppState::new(auth, WebConfig::default(), db);
-        let app = with_bot_query(super::routes().with_state(state), TEST_BOT_ID);
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        let app = TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db.clone());
 
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/plans/pay")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"id":{plan_id}}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/expenses/plans/pay")
+            .json(format!(r#"{{"id":{plan_id}}}"#))
+            .await;
+        assert_eq!(resp.status, StatusCode::OK);
+        let j = resp.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["completedTodos"], serde_json::json!(1));
         assert_eq!(j["expense"]["amount"], serde_json::json!(5000));
@@ -1004,34 +840,18 @@ mod tests {
         // 存在しない id → 404。
         let resp = app()
             .await
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/plans/pay")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"id":9999}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            .post("/api/expenses/plans/pay")
+            .json(r#"{"id":9999}"#)
+            .await;
+        assert_eq!(resp.status, StatusCode::NOT_FOUND);
 
         // id=0（Node の `!id`）→ 400。
         let resp = app()
             .await
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/plans/pay")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"id":0}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            .post("/api/expenses/plans/pay")
+            .json(r#"{"id":0}"#)
+            .await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -1050,85 +870,50 @@ mod tests {
             })
             .await
             .unwrap();
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
+        let auth = FakeAuth::default().into_backend();
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
-        let state = AppState::new(auth, WebConfig::default(), db);
-        let app = with_bot_query(super::routes().with_state(state), TEST_BOT_ID);
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        let app = TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db.clone());
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/plans/pay")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"id":{plan_id}}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            .post("/api/expenses/plans/pay")
+            .json(format!(r#"{{"id":{plan_id}}}"#))
+            .await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
     async fn route_plan_delete_bare_success() {
         let db = seed_db();
         let plan_id = insert_plan_with_todo(&db, false).await;
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
+        let auth = FakeAuth::default().into_backend();
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
-        let state = AppState::new(auth, WebConfig::default(), db);
-        let app = with_bot_query(super::routes().with_state(state), TEST_BOT_ID);
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        let app = TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db.clone());
 
         // pending → true。
         let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/plans/delete")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"id":{plan_id}}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/expenses/plans/delete")
+            .json(format!(r#"{{"id":{plan_id}}}"#))
+            .await;
+        assert_eq!(resp.status, StatusCode::OK);
+        let j = resp.json();
         assert_eq!(j["success"], serde_json::json!(true));
 
         // 2回目（既に cancelled）→ false（Node の cancelPlannedPayment 成否 bool）。
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/expenses/plans/delete")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"id":{plan_id}}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/expenses/plans/delete")
+            .json(format!(r#"{{"id":{plan_id}}}"#))
+            .await;
+        assert_eq!(resp.status, StatusCode::OK);
+        let j = resp.json();
         assert_eq!(j["success"], serde_json::json!(false));
     }
 
@@ -1154,13 +939,7 @@ mod tests {
     /// システム Bot として解析しない。
     #[tokio::test]
     async fn route_upload_receipt_requires_own_bot() {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                user_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
+        let auth = FakeAuth::default().into_backend();
         let db = seed_db();
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
         yuuka_web::test_support::seed_bot(&db, "foreign", "someone").await;
@@ -1168,7 +947,7 @@ mod tests {
         let app = super::routes_with(parser.clone()).with_state(AppState::new(
             auth,
             WebConfig::default(),
-            db,
+            db.db(),
         ));
 
         let post = |bot: Option<&str>| {

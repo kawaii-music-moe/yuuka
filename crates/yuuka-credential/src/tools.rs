@@ -686,14 +686,13 @@ fn fill_error_message(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use rusqlite::{params, Connection};
     use yuuka_core::{BotId, UserId};
 
     use super::*;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     /// Node migrations.ts の credentials 表と一致（暗号化列を含む・ツールは SELECT しない）。
     const CREDENTIALS_DDL: &str = "CREATE TABLE credentials (
@@ -708,17 +707,10 @@ mod tests {
         PRIMARY KEY (user_id, service_name)
     );";
 
-    fn seed_db_at() -> (Db, std::path::PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_credential_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(CREDENTIALS_DDL).unwrap();
-        }
-        (Db::open(&path).unwrap(), path)
+    fn seed_db_at() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::with_ddl(&[CREDENTIALS_DDL]);
+        let path = db.path().to_path_buf();
+        (db, path)
     }
 
     fn insert_at(
@@ -769,7 +761,7 @@ mod tests {
         // 応対 Bot（ctx=system_default）へ両 service を許可（未許可は list に出ない）。
         grant_at(&path, "system_default", "userA", "github");
         grant_at(&path, "system_default", "userA", "aws");
-        let tools = tools(db, None, None).unwrap();
+        let tools = tools(db.db(), None, None).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -818,7 +810,7 @@ mod tests {
     #[tokio::test]
     async fn delete_validates_and_list_empty_message() {
         let (db, _path) = seed_db_at();
-        let tools = tools(db, None, None).unwrap();
+        let tools = tools(db.db(), None, None).unwrap();
 
         // service_name 欠落 → fail。
         let delete = find(&tools, "deleteCredential");
@@ -840,7 +832,7 @@ mod tests {
         // 各 owner の service を応対 Bot（system_default）へ許可。
         grant_at(&path, "system_default", "userA", "github");
         grant_at(&path, "system_default", "userB", "aws");
-        let tools = tools(db, None, None).unwrap();
+        let tools = tools(db.db(), None, None).unwrap();
         let list = find(&tools, "listCredentialServices");
 
         // 別ユーザーには自分の分だけ。
@@ -883,7 +875,7 @@ mod tests {
         }
         let crypto =
             Arc::new(SystemCrypto::new(secrecy::SecretString::from("master-secret")).unwrap());
-        let tool_set = tools(db, Some(crypto), None).unwrap();
+        let tool_set = tools(db.db(), Some(crypto), None).unwrap();
         let add = find(&tool_set, "addCredential");
         let list = find(&tool_set, "listCredentialServices");
         let update = find(&tool_set, "updateCredential");
@@ -970,7 +962,7 @@ mod tests {
 
         // crypto 未設定なら add は縮退（保存不可）。
         let (db2, _p2) = seed_db_at();
-        let tools_no_crypto = tools(db2, None, None).unwrap();
+        let tools_no_crypto = tools(db2.db(), None, None).unwrap();
         let add2 = find(&tools_no_crypto, "addCredential");
         let out = add2
             .call(
@@ -1054,7 +1046,7 @@ mod tests {
     }
 
     /// 暗号化済みの github 認証情報（URL 付き）を userA に登録し、system_default へ許可する。
-    async fn seed_encrypted_github(url: &str) -> (Db, Arc<SystemCrypto>) {
+    async fn seed_encrypted_github(url: &str) -> (TestDb, Arc<SystemCrypto>) {
         let (db, path) = seed_db_at();
         let salt = yuuka_crypto::generate_user_salt().unwrap();
         {
@@ -1073,7 +1065,7 @@ mod tests {
         }
         let crypto =
             Arc::new(SystemCrypto::new(secrecy::SecretString::from("master-secret")).unwrap());
-        let tool_set = tools(db.clone(), Some(Arc::clone(&crypto)), None).unwrap();
+        let tool_set = tools(db.db(), Some(Arc::clone(&crypto)), None).unwrap();
         let out = find(&tool_set, "addCredential")
             .call(
                 &ctx("userA"),
@@ -1090,7 +1082,7 @@ mod tests {
     async fn browser_fill_passes_registered_url_and_typed_fields() {
         let (db, crypto) = seed_encrypted_github("https://github.com/login").await;
         let filler = Arc::new(FakeFiller::default());
-        let tool_set = tools(db, Some(crypto), Some(filler.clone())).unwrap();
+        let tool_set = tools(db.db(), Some(crypto), Some(filler.clone())).unwrap();
         let out = find(&tool_set, "browserFillCredential")
             .call(
                 &ctx("userA"),
@@ -1134,7 +1126,7 @@ mod tests {
             }),
             ..FakeFiller::default()
         });
-        let tool_set = tools(db, Some(crypto), Some(filler)).unwrap();
+        let tool_set = tools(db.db(), Some(crypto), Some(filler)).unwrap();
         let out = find(&tool_set, "browserFillCredential")
             .call(
                 &ctx("userA"),
@@ -1154,7 +1146,7 @@ mod tests {
     async fn browser_fill_requires_a_selector() {
         let (db, _p) = seed_db_at();
         // browser 無し（None）でも、セレクタ検証は browser/DB より前なので到達しない。
-        let tools = tools(db, None, None).unwrap();
+        let tools = tools(db.db(), None, None).unwrap();
         let fill = find(&tools, "browserFillCredential");
         // service_name 無し → fail。
         let out = fill.call(&ctx("userA"), json!({})).await.unwrap();
@@ -1176,7 +1168,7 @@ mod tests {
         let (db, path) = seed_db_at();
         insert_at(&path, "userA", "github", "alice", "https://gh.test");
         // grant しない → 未許可 Bot は利用不可（decrypt/browser へ到達しない）。
-        let tools = tools(db, None, None).unwrap();
+        let tools = tools(db.db(), None, None).unwrap();
         let fill = find(&tools, "browserFillCredential");
         let out = fill
             .call(
@@ -1195,7 +1187,7 @@ mod tests {
     #[tokio::test]
     async fn browser_fill_requires_confirmation() {
         let (db, _p) = seed_db_at();
-        let tools = tools(db, None, None).unwrap();
+        let tools = tools(db.db(), None, None).unwrap();
         let fill = find(&tools, "browserFillCredential");
         let decl = fill.declaration();
         assert!(decl.requires_confirmation);
@@ -1211,7 +1203,7 @@ mod tests {
             let (db, path) = seed_db_at();
             insert_at(&path, "userA", "github", "alice", url);
             grant_at(&path, "system_default", "userA", "github");
-            let tools = tools(db, None, None).unwrap();
+            let tools = tools(db.db(), None, None).unwrap();
             let fill = find(&tools, "browserFillCredential");
             let out = fill
                 .call(
