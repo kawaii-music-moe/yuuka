@@ -261,7 +261,7 @@ private fun AgentNavHost(
                             resolveUrl = resolveUrl,
                             token = container.tokenStore::get,
                         )
-                        Screen.Settings -> SettingsScreen(gateway, agents)
+                        Screen.Settings -> SettingsScreen(gateway)
                         Screen.Chat -> ChatScreen(
                             viewModel = viewModel(key = "chat-${agents.selectedId}") { ChatViewModel(gateway, context.contentResolver, SpeechInput(context.applicationContext)) },
                             agent = agents.selected,
