@@ -54,6 +54,10 @@ These rules apply to Codex and any subagents working in this repository.
 - CI still invokes compilation through `scripts/run-build.sh`, uses the shared
   non-blocking lock on its VM, and sets `CARGO_BUILD_JOBS=1`. All compilation steps
   within a validation run are serial. Separate hosted VMs do not share memory.
+- CI is a lightweight gate: fmt, cargo-deny, frontend typecheck/lint/tests and
+  schema regressions only. Rust clippy/test/build, desktop/Android and frontend
+  bundle builds are not run in CI; verify them on `develop` after merging, through
+  the shared runner, and fix breakage promptly.
 - `pr-gate` must run for every PR. Only `validate=success` passes; failure,
   cancellation, skipped, and missing results must not permit merging.
 - Require `pr-gate` and an up-to-date branch in GitHub branch protection before

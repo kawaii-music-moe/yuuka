@@ -56,23 +56,22 @@ git worktree add .claude/worktrees/something -b fix/something origin/develop
 
 ## PR の検証
 
-作業ブランチでは差分の確認とコンパイルを伴わない整形確認を行います。コンパイルはローカルで実行せず、PR を作成して CI の結果を確認してください。develop で実行する場合も共通ランナーを使用します。
+作業ブランチでは差分の確認とコンパイルを伴わない整形確認を行います。コンパイルはローカルで実行しません。develop で実行する場合は共通ランナーを使用します。
 
 ### CI
 
-検証は [ci.yml](.github/workflows/ci.yml) に統合しました。develop / main 向けの全 PR（ドキュメントのみも含む）と両ブランチへの push で動きます。PR では先端だけでなく、ベースブランチとの仮マージコミットを検証します。
+検証は [ci.yml](.github/workflows/ci.yml) に統合しました。develop / main 向けの全 PR（ドキュメントのみも含む）と両ブランチへの push で動きます。PR では先端だけでなく、ベースブランチとの仮マージコミットを検証します。開発速度を優先し、CI はコンパイルを伴わない軽量な検証だけを行います（数分で終わる想定）。
 
 | 対象 | 毎回実施する検証 |
 |---|---|
-| Rust workspace | fmt、cargo-deny、clippy（全 target / feature）、test・build（全 feature、locked） |
-| 管理画面 | 型検査、lint、テスト、ビルド |
-| PWA | 型検査、テスト、配信ディレクトリへのビルド（管理画面の後） |
+| Rust workspace / デスクトップ | fmt、cargo-deny |
+| 管理画面 | 型検査、lint、テスト |
+| PWA | 型検査、テスト |
 | dev スクリプト | 既存テスト |
 | DB / 添付スキーマ | verify-sd07.py、verify-r13.mjs |
-| デスクトップ | Linux で fmt と全 feature の clippy / test / build（audio を含む） |
 | 検証制御 | 共通ランナーとゲートの回帰テスト |
 
-各ビルドは同一ジョブで直列実行し、Rust は1ジョブです。デスクトップの Windows 固有コード・GUI 操作、実サービス連携、本番 release 最適化の検証はこの CI の保証範囲外です。必要な確認は PR に記録してください。CI に本番の秘密情報を渡さず、デプロイや本番DBの更新も行いません。
+Rust の clippy / test / build、デスクトップと Android のビルド・テスト、管理画面と PWA の本番ビルドは CI では実行しません。PR マージ後に develop で `scripts/run-build.sh` 経由で確認し、壊れていたら速やかに修正 PR を出してください。Windows 固有コード・GUI 操作、実サービス連携、本番 release 最適化もこの CI の保証範囲外です。CI に本番の秘密情報を渡さず、デプロイや本番DBの更新も行いません。
 
 最後の必須チェック `pr-gate` は `validate` が success の場合だけ成功します。失敗・中断・スキップ・結果不明はマージ不可です。CI を通すためにチェックを無効化したり、失敗を無視したりしないでください。既存コードの問題で通らない場合は原因を Issue に記録し、解決までマージを止めます。
 
