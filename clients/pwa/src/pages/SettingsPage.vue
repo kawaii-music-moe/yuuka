@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { type AgentSettings, agentGateway } from "@/api";
-import { agents, selectAgent, selectedAgentId } from "@/api/agents";
 import {
 	ANDROID_APK_URL,
 	type AndroidAppInfo,
@@ -37,10 +36,6 @@ onMounted(async () => {
 		"設定を取得できません。",
 	);
 });
-// 切り替えは保存ボタンを待たずに即時反映する（画面が作り直され、新しいエージェントの設定を読み直す）。
-function handleAgentChange(event: Event) {
-	selectAgent((event.target as HTMLSelectElement).value);
-}
 async function save() {
 	if (!settings.value) return;
 	saveError.value = "";
@@ -89,17 +84,6 @@ async function authorize() {
           </FormField>
         </div>
         <p class="hint">管理画面の「あなたの設定 › AI モデル」と同じ設定です。秘書の Bot はこのモデルで応答します。</p>
-      </ContentSection>
-      <ContentSection title="エージェント">
-        <div class="field-grid">
-          <FormField label="使用するエージェント">
-            <select :value="selectedAgentId" :disabled="agents.length < 2" @change="handleAgentChange">
-              <option v-if="agents.length === 0" :value="selectedAgentId">{{ selectedAgentId }}</option>
-              <option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option>
-            </select>
-          </FormField>
-        </div>
-        <p class="hint">切り替えるとすぐに反映され、チャットや Todo などはそのエージェントのデータになります。選択はこの端末（ブラウザ）だけに保存されます。</p>
       </ContentSection>
       <ContentSection title="Android アプリ">
         <div class="integration">

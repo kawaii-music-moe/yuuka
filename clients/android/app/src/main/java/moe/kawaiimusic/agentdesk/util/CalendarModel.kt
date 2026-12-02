@@ -77,11 +77,31 @@ fun periodLabel(view: CalendarView, anchor: LocalDate): String = when (view) {
     }
 }
 
-private fun startDay(event: CalendarEvent, zone: ZoneId) = parseDateTime(event.startsAt, zone).toLocalDate()
+/** 予定が前日以前から続いていて、その日の 0 時より前に始まっているか。 */
+fun startsBefore(event: CalendarEvent, day: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Boolean =
+    parseDateTime(event.startsAt, zone).toLocalDate() < day
 
-/** その日に始まる予定（開始時刻順）。 */
-fun eventsOn(events: List<CalendarEvent>, day: LocalDate, zone: ZoneId = ZoneId.systemDefault()): List<CalendarEvent> =
-    events.filter { startDay(it, zone) == day }.sortedBy { parseDateTime(it.startsAt, zone) }
+/**
+ * その日に掛かる予定（開始時刻順）。その日に始まる予定に加え、前日以前に始まりその日の 0 時より後まで続く
+ * （日付をまたぐ）予定も含める。終了がちょうど 0 時の予定は翌日に出さない。
+ */
+fun eventsOn(events: List<CalendarEvent>, day: LocalDate, zone: ZoneId = ZoneId.systemDefault()): List<CalendarEvent> {
+    val dayStart = day.atStartOfDay(zone)
+    return events
+        .filter {
+            val start = parseDateTime(it.startsAt, zone)
+            when {
+                start.toLocalDate() == day -> true
+                start.toLocalDate() > day -> false
+                else -> parseDateTime(it.endsAt, zone).isAfter(dayStart)
+            }
+        }
+        .sortedBy { parseDateTime(it.startsAt, zone) }
+}
+
+/** その日の欄に出す時刻。前日から続く予定は終了時刻（`〜02:00`）、それ以外は開始時刻。 */
+fun eventTimeLabel(event: CalendarEvent, day: LocalDate, zone: ZoneId = ZoneId.systemDefault()): String =
+    if (startsBefore(event, day, zone)) "〜${time(event.endsAt, zone)}" else time(event.startsAt, zone)
 
 data class AgendaDay(val day: LocalDate, val events: List<CalendarEvent>)
 
@@ -91,11 +111,9 @@ data class AgendaDay(val day: LocalDate, val events: List<CalendarEvent>)
  */
 fun agendaDays(view: CalendarView, anchor: LocalDate, events: List<CalendarEvent>, zone: ZoneId = ZoneId.systemDefault()): List<AgendaDay> {
     if (view == CalendarView.Week) return weekDays(anchor).map { AgendaDay(it, eventsOn(events, it, zone)) }
-    return events
-        .sortedBy { parseDateTime(it.startsAt, zone) }
-        .filter { val d = startDay(it, zone); d.year == anchor.year && d.monthValue == anchor.monthValue }
-        .groupBy { startDay(it, zone) }
-        .map { (day, list) -> AgendaDay(day, list) }
+    return range(startOfMonth(anchor), anchor.lengthOfMonth())
+        .map { AgendaDay(it, eventsOn(events, it, zone)) }
+        .filter { it.events.isNotEmpty() }
 }
 
 /** 予定に表示するカレンダー名。人間可読の `calendarName` を優先し、生の Google カレンダー ID しか無ければ出さない。 */
@@ -112,7 +130,7 @@ data class TimedEvent(val event: CalendarEvent, val start: Int, val end: Int, va
 
 /**
  * 時間軸に並べる予定の配置を求める。重なり合う予定のまとまりごとに、同時に重なる最大数で横に等分する。
- * 翌日以降に終わる予定はその日の終わりまで描く。
+ * 翌日以降に終わる予定はその日の終わりまで、前日以前から続く予定はその日の 0 時から描く。
  */
 fun layoutDayEvents(events: List<CalendarEvent>, day: LocalDate, zone: ZoneId = ZoneId.systemDefault()): List<TimedEvent> {
     data class Item(val event: CalendarEvent, val start: Int, val end: Int)
@@ -121,7 +139,7 @@ fun layoutDayEvents(events: List<CalendarEvent>, day: LocalDate, zone: ZoneId = 
         .map { event ->
             val startAt = parseDateTime(event.startsAt, zone)
             val endAt = parseDateTime(event.endsAt, zone)
-            val start = startAt.hour * 60 + startAt.minute
+            val start = if (startAt.toLocalDate() < day) 0 else startAt.hour * 60 + startAt.minute
             val end = if (endAt.toLocalDate() == day) endAt.hour * 60 + endAt.minute else DAY_MINUTES
             Item(event, start, minOf(DAY_MINUTES, maxOf(end, start + MIN_EVENT_MINUTES)))
         }

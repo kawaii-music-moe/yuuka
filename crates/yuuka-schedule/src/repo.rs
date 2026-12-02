@@ -171,8 +171,10 @@ impl<'a> ScheduleRepo<'a> {
             .ok_or_else(|| DbError::Operation("inserted schedule not found".to_owned()))
     }
 
-    /// `[from, to]`（`'YYYY-MM-DD HH:MM:SS'` ローカル・両端含む日境界）の予定を開始時刻昇順で返す
+    /// `[from, to]`（`'YYYY-MM-DD HH:MM:SS'` ローカル・両端含む日境界）に掛かる予定を開始時刻昇順で返す
     /// （PWA `GET /api/client/calendar/events`・issue #33/#43）。
+    ///
+    /// 範囲より前に始まり範囲内まで続く（日付をまたぐ）予定も含める。終了がちょうど `from` の予定は含めない。
     ///
     /// `to_exclusive_end` は「`to` の翌日 0 時」（呼び出し側で JST 日境界から組み立てる）。
     /// [`Schedule`] の**フィールドに存在しない** `google_calendar_id`（クリーンビューが意図的に
@@ -195,7 +197,7 @@ impl<'a> ScheduleRepo<'a> {
                     .prepare(
                         "SELECT id, title, start_at, end_at, google_calendar_id FROM schedules \
                          WHERE user_id = ?1 AND bot_id = ?2 \
-                           AND start_at >= ?3 AND start_at < ?4 \
+                           AND start_at < ?4 AND (start_at >= ?3 OR end_at > ?3) \
                          ORDER BY start_at ASC",
                     )
                     .map_err(map_sqlite)?;
