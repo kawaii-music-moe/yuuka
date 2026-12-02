@@ -176,6 +176,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn list_in_range_includes_events_spanning_into_range() {
+        // 前日に始まり範囲内まで続く（日付をまたぐ）予定も翌日の表示に出す。
+        let db = seed_db();
+        let repo = ScheduleRepo::new(&db);
+        let s = scope("u");
+        let with_end = |title: &str, start: &str, end: &str| NewSchedule {
+            end_at: Some(end.to_owned()),
+            ..new_schedule(title, start)
+        };
+
+        repo.add(
+            &s,
+            with_end("overnight", "2026-09-30 23:00:00", "2026-10-01 02:00:00"),
+        )
+        .await
+        .unwrap();
+        repo.add(
+            &s,
+            with_end(
+                "ends-at-midnight",
+                "2026-09-30 22:00:00",
+                "2026-10-01 00:00:00",
+            ),
+        )
+        .await
+        .unwrap();
+        repo.add(&s, new_schedule("no-end-before", "2026-09-30 23:30:00"))
+            .await
+            .unwrap();
+
+        let listed = repo
+            .list_in_range(&s, "2026-10-01 00:00:00", "2026-10-02 00:00:00")
+            .await
+            .unwrap();
+        assert_eq!(
+            listed.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(),
+            vec!["overnight"],
+            "範囲の前に始まり範囲内まで続く予定だけを含む"
+        );
+    }
+
+    #[tokio::test]
     async fn list_in_range_exposes_google_calendar_id_for_client_labeling() {
         // `Schedule`（一般ダッシュボード向け）は google_calendar_id を意図的に隠すが、
         // PWA の calendar/calendarName 表示にはこの内部列が要る（ScheduleForClient 経由）。

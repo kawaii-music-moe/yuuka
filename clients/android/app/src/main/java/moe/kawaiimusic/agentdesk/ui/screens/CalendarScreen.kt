@@ -77,6 +77,7 @@ import moe.kawaiimusic.agentdesk.util.calendarEventErrors
 import moe.kawaiimusic.agentdesk.util.calendarLabel
 import moe.kawaiimusic.agentdesk.util.containsToday
 import moe.kawaiimusic.agentdesk.util.defaultEventStart
+import moe.kawaiimusic.agentdesk.util.eventTimeLabel
 import moe.kawaiimusic.agentdesk.util.eventsOn
 import moe.kawaiimusic.agentdesk.util.layoutDayEvents
 import moe.kawaiimusic.agentdesk.util.monthGridDays
@@ -266,7 +267,7 @@ private fun MonthGrid(anchor: LocalDate, events: List<CalendarEvent>, today: Loc
                                 .clickable { onSelectDay(day) }
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
-                        eventsOn(events, day).forEach { event -> EventChip(event, "${time(event.startsAt)} ${event.title}") }
+                        eventsOn(events, day).forEach { event -> EventChip(event, "${eventTimeLabel(event, day)} ${event.title}") }
                     }
                 }
             }
@@ -399,7 +400,7 @@ private fun Agenda(days: List<AgendaDay>, today: LocalDate, onAdd: (LocalDate) -
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(AgentColors.Surface1)) {
                             Box(Modifier.width(3.dp).fillMaxHeight().background(parseCssColor(event.color, primary)))
                             Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(time(event.startsAt), fontSize = 12.sp, color = AgentColors.TextMedium)
+                                Text(eventTimeLabel(event, group.day), fontSize = 12.sp, color = AgentColors.TextMedium)
                                 Column {
                                     Text(event.title, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                     val label = calendarLabel(event)

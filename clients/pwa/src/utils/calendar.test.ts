@@ -5,6 +5,8 @@ import type { CalendarEvent } from "../api/contracts";
 import {
 	agendaDays,
 	containsToday,
+	eventsOn,
+	eventTimeLabel,
 	layoutDayEvents,
 	monthGridDays,
 	periodLabel,
@@ -147,5 +149,42 @@ describe("layoutDayEvents", () => {
 		assert.deepEqual([byId.point.start, byId.point.end], [480, 510]);
 		assert.deepEqual([byId.overnight.start, byId.overnight.end], [1380, 1440]);
 		assert.equal(byId["other-day"], undefined);
+	});
+});
+
+describe("events spanning midnight", () => {
+	const nextDay = new Date(2026, 9, 7);
+	const events = [
+		event("overnight", "2026-10-06T23:00:00", "2026-10-07T02:00:00"),
+		event("ends-at-midnight", "2026-10-06T22:00:00", "2026-10-07T00:00:00"),
+		event("morning", "2026-10-07T09:00:00", "2026-10-07T10:00:00"),
+	];
+
+	it("shows the continuation on the next day from midnight", () => {
+		assert.deepEqual(
+			eventsOn(events, nextDay).map((e) => e.id),
+			["overnight", "morning"],
+		);
+		const byId = Object.fromEntries(
+			layoutDayEvents(events, nextDay).map((p) => [p.event.id, p]),
+		);
+		assert.deepEqual([byId.overnight.start, byId.overnight.end], [0, 120]);
+		assert.equal(byId["ends-at-midnight"], undefined);
+	});
+
+	it("labels the continuation with its end time", () => {
+		assert.equal(eventTimeLabel(events[0], nextDay), "〜02:00");
+		assert.equal(eventTimeLabel(events[0], anchor), "23:00");
+	});
+
+	it("lists both days in the month agenda", () => {
+		const days = agendaDays("month", anchor, events);
+		assert.deepEqual(
+			days.map((d) => [localDateKey(d.day), d.events.map((e) => e.id)]),
+			[
+				["2026-10-06", ["ends-at-midnight", "overnight"]],
+				["2026-10-07", ["overnight", "morning"]],
+			],
+		);
 	});
 });
