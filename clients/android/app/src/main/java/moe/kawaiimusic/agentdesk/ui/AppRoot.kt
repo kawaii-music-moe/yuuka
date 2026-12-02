@@ -15,12 +15,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import moe.kawaiimusic.agentdesk.AppContainer
 import moe.kawaiimusic.agentdesk.data.SessionUser
 import moe.kawaiimusic.agentdesk.data.revokeCurrentDevice
+import moe.kawaiimusic.agentdesk.device.DeviceLinkService
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 
 private sealed interface Session {
@@ -36,6 +38,7 @@ fun AppRoot(container: AppContainer) {
     var session by remember { mutableStateOf<Session>(if (container.tokenStore.get() == null) Session.SignedOut else Session.Checking) }
     var attempt by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     LaunchedEffect(attempt) {
         if (session != Session.Checking) return@LaunchedEffect
@@ -78,6 +81,8 @@ fun AppRoot(container: AppContainer) {
             attempt++
         }
         is Session.SignedIn -> AppShell(container, s.user) {
+            // 常駐接続はこの端末のトークンで動くので、ログアウトしたら止める。
+            DeviceLinkService.stop(context)
             scope.launch {
                 // サーバー側でこの端末のトークンを失効させる。既に切れていてもログイン画面へは戻す。
                 try {

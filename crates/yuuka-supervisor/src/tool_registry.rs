@@ -84,6 +84,8 @@ fn all_domain_tools(
     all.extend(yuuka_schedule::tools_with_calendar(db.clone(), calendar)?);
     all.extend(yuuka_timeline::tools(db.clone())?);
     all.extend(yuuka_reminder::tools(db.clone())?);
+    // 端末（Android アプリ）の位置情報・アラーム（常駐接続のハブ経由・db 非依存）。
+    all.extend(yuuka_device::tools()?);
     all.extend(yuuka_personal::tools(db.clone())?);
     // credential: browserFillCredential が復号値を対話ブラウザへ入力するため manager を注入。
     all.extend(yuuka_credential::tools(

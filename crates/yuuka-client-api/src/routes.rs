@@ -119,6 +119,7 @@ pub fn routes_with(
         .route("/api/client/chat/attachments/{id}", get(chat_attachment))
         .merge(crate::voices::routes())
         .merge(crate::tts_proxy::routes())
+        .merge(yuuka_device::routes())
         .layer(Extension(engine))
         .layer(Extension(InFlightTurns::default()))
 }
@@ -1446,6 +1447,9 @@ async fn run_pwa_turn_in_background(job: PwaTurnJob) {
             FALLBACK_TIMEOUT_TEXT.to_owned()
         }
     };
+    // Android アプリが前面にいないときに「返信が届いた」と通知できるよう、端末連携のハブへ積む
+    // （アプリが前面なら端末側で捨てる・docs は yuuka-device）。
+    yuuka_device::DeviceHub::global().chat_reply(uid, bid, &notice_text);
 
     match message_log::has_pwa_assistant_reply_after(&db, uid, bid, since_id).await {
         // 通常の成功、またはキャンセル直前に保存が完了していた（レアなタイムアウト境界）。

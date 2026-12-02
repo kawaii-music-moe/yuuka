@@ -4352,6 +4352,7 @@ dependencies = [
  "yuuka-core",
  "yuuka-crypto",
  "yuuka-db",
+ "yuuka-device",
  "yuuka-discord",
  "yuuka-finance",
  "yuuka-gemini",
@@ -4450,6 +4451,22 @@ dependencies = [
  "tokio",
  "tracing",
  "yuuka-core",
+]
+
+[[package]]
+name = "yuuka-device"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "getrandom 0.2.17",
+ "hex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "yuuka-core",
+ "yuuka-web",
 ]
 
 [[package]]
@@ -4757,6 +4774,7 @@ dependencies = [
  "yuuka-conversation",
  "yuuka-core",
  "yuuka-db",
+ "yuuka-device",
  "yuuka-personal",
  "yuuka-playbook",
  "yuuka-reminder",
@@ -4825,6 +4843,7 @@ dependencies = [
  "yuuka-credential",
  "yuuka-crypto",
  "yuuka-db",
+ "yuuka-device",
  "yuuka-discord",
  "yuuka-finance",
  "yuuka-gemini",

@@ -1,6 +1,9 @@
 package moe.kawaiimusic.agentdesk
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.AgentStore
 import moe.kawaiimusic.agentdesk.data.ApiClient
@@ -26,6 +29,9 @@ class AppContainer(context: Context) {
     val agentStore = AgentStore(context)
     val gateway: AgentGateway = HttpAgentGateway(api) { agentStore.selectedId }
     val deviceAuth = DeviceAuth(api)
+
+    /** 通知から開かれたときの行き先（AppShell が画面を切り替えたら null に戻す）。 */
+    var openRequest by mutableStateOf<OpenRequest?>(null)
 
     /** 接続先を変更する。不正な URL は [IllegalArgumentException]。サーバーが変わったらトークンは破棄する。 */
     fun updateServer(url: String) {

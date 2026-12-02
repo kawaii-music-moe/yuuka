@@ -123,6 +123,7 @@ fun SettingsScreen(gateway: AgentGateway) {
                 modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
             )
         }
+        Section("この端末") { DeviceSection() }
     }
 }
 
