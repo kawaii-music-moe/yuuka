@@ -21,6 +21,12 @@ export default createRouter({
 			meta: { title: "家計" },
 		},
 		{
+			path: "/timeline",
+			component: () => import("./pages/TimelinePage.vue"),
+			meta: { title: "デイリータイムライン" },
+		},
+		// 共有ノート（メニューには出さず、設定とチャットの「共有ノート」から開く）。
+		{
 			path: "/notes",
 			component: () => import("./pages/NotesPage.vue"),
 			meta: { title: "共有ノート" },

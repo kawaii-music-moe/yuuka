@@ -13,6 +13,8 @@ const chatAgent = computed(() =>
 	route.path === "/chat" ? selectedAgent.value : undefined,
 );
 const fromChat = computed(() => route.query.from === "chat");
+// 設定から開いた共有ノートは、設定へ戻れるようにする。
+const fromSettings = computed(() => route.query.from === "settings");
 const emit = defineEmits<{ openMenu: [] }>();
 </script>
 
@@ -32,6 +34,10 @@ const emit = defineEmits<{ openMenu: [] }>();
     <button v-if="fromChat" class="back-button" type="button" @click="router.push('/chat')">
       <AppIcon name="arrow_back" />
       <span>チャットに戻る</span>
+    </button>
+    <button v-else-if="fromSettings" class="back-button" type="button" @click="router.push('/settings')">
+      <AppIcon name="arrow_back" />
+      <span>設定に戻る</span>
     </button>
   </header>
 </template>

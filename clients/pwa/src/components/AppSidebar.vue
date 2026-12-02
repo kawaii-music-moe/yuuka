@@ -15,7 +15,7 @@ const items = [
 	{ to: "/todo", icon: "check_circle", label: "タスク" },
 	{ to: "/calendar", icon: "calendar_month", label: "予定" },
 	{ to: "/finance", icon: "account_balance_wallet", label: "家計" },
-	{ to: "/notes", icon: "description", label: "共有ノート" },
+	{ to: "/timeline", icon: "timeline", label: "タイムライン" },
 	{ to: "/settings", icon: "settings", label: "設定" },
 ];
 

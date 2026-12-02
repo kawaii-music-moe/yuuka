@@ -7,16 +7,19 @@ plugins {
 
 /**
  * 接続先 backend のオリジン（`https://host[:port]`）。デスクトップクライアントの `YUUKA_API_BASE` と同じく
- * ビルド時に焼き込む（既定値。アプリのログイン画面で変更できる）。優先順: `-PyuukaApiBase=` → 環境変数 `YUUKA_API_BASE`。
+ * ビルド時に焼き込む（アプリでは変更できない・ログイン画面で入力させない）。優先順: `-PyuukaApiBase=` → 環境変数 `YUUKA_API_BASE`。
  */
 val explicitApiBase: String? = (
     gradle.startParameter.projectProperties["yuukaApiBase"]?.takeIf { it.isNotBlank() }
         ?: System.getenv("YUUKA_API_BASE")?.takeIf { it.isNotBlank() }
     )?.trimEnd('/')
 
-// debug は未指定ならエミュレータからホストの backend（gradle.properties）。release は未指定なら空＝ログイン画面で入力する。
+/** 本番のサーバー。release で接続先を指定しなかったときはここへ繋ぐ。 */
+val defaultReleaseApiBase = "https://yuuka.sk-9.net"
+
+// debug は未指定ならエミュレータからホストの backend（gradle.properties）。release は未指定なら本番のサーバー。
 val debugApiBase: String = explicitApiBase ?: providers.gradleProperty("yuukaApiBase").get().trimEnd('/')
-val releaseApiBase: String = explicitApiBase.orEmpty()
+val releaseApiBase: String = explicitApiBase ?: defaultReleaseApiBase
 
 /** 配布用 APK の versionCode（端末上で上書き更新できるよう、デプロイごとに増やして渡す。deploy-develop.sh はコミット数）。 */
 val appVersionCode: Int = (gradle.startParameter.projectProperties["versionCode"] ?: System.getenv("ANDROID_VERSION_CODE"))?.toIntOrNull() ?: 1

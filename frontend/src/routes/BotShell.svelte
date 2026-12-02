@@ -37,7 +37,6 @@ type Loader = () => Promise<{ default: Component<Record<string, never>> }>;
 // §8 タブ → loader 完全網羅マップ（統合契約: キー集合は不変に保つ）。
 const TAB_LOADERS: Record<BotTab, Loader> = {
 	dashboard: () => import("./BotDashboard.svelte"),
-	timeline: () => import("./BotTimeline.svelte"),
 	reminders: () => import("./BotReminders.svelte"),
 	personal: () => import("./BotPersonal.svelte"),
 	profile: () => import("./BotProfile.svelte"),
@@ -58,14 +57,13 @@ let { tab = DEFAULT_BOT_TAB }: { tab?: BotTab } = $props();
 // §8 プリセット別タブフィルタ（旧 app.js:157-170）。
 // 2階層化: 設定系（$lib/botTabs の SETTINGS_CHILD_TABS）はサイドバーから外し
 // /bot/settings ハブへ集約（BotSettingsHub）。
-const SECRETARY_ONLY_TABS: BotTab[] = ["timeline", "reminders", "personal"];
+const SECRETARY_ONLY_TABS: BotTab[] = ["reminders", "personal"];
 
 // サイドバー項目（日常機能のみ + 設定ハブ）。
 // 設定ハブ配下のタブ集合は $lib/botTabs の SETTINGS_CHILD_TABS（単一情報源）。
 const ALL_MENU: { tab: BotTab; label: string; icon: string }[] = [
 	{ tab: "dashboard", label: "一般情報", icon: "info" },
 	{ tab: "reminders", label: "リマインダー", icon: "alarm" },
-	{ tab: "timeline", label: "タイムライン", icon: "timeline" },
 	{ tab: "personal", label: "メモ・連絡先", icon: "contacts" },
 	{ tab: "settings", label: "Bot設定", icon: "settings" },
 ];
@@ -74,7 +72,6 @@ const ALL_MENU: { tab: BotTab; label: string; icon: string }[] = [
 // 設定ハブ配下のタブはハブの行ラベル（$lib/botTabs）をそのまま見出しにする。
 const TAB_TITLES: Partial<Record<BotTab, string>> = {
 	dashboard: "ダッシュボード",
-	timeline: "デイリータイムライン",
 	reminders: "リマインダー",
 	personal: "メモ・連絡先",
 	settings: "Bot設定",

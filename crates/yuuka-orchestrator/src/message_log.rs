@@ -568,6 +568,36 @@ pub async fn add_pwa_notice(
         .await
 }
 
+/// 取り消した PWA ターンの後始末（利用者が間違えて送った発言を止めたとき）。1 トランザクションで、
+/// ユーザー発言 `user_message_id` を LLM コンテキストから外し（`is_notice=1`・履歴表示には残る）、
+/// `content` の通知行を書く（応答待ちのクライアントはこれを応答として受け取る）。
+///
+/// ユーザー発言の照合は本人・Bot・`source='pwa'`・`role='user'` に限る（他人の行は変えない）。
+/// 返り値は通知行の id。
+///
+/// # Errors
+/// 書き込み失敗時 [`DbError`]。
+pub async fn cancel_pwa_turn(
+    db: &Db,
+    user_id: &str,
+    bot_id: &str,
+    user_message_id: i64,
+    content: &str,
+) -> Result<i64, DbError> {
+    let (user_id, bot_id, content) = (user_id.to_owned(), bot_id.to_owned(), content.to_owned());
+    db.writer
+        .transaction(move |tx| {
+            tx.execute(
+                "UPDATE message_logs SET is_notice = 1 \
+                 WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3 AND source = 'pwa' AND role = 'user'",
+                params![user_message_id, user_id, bot_id],
+            )
+            .map_err(map_sqlite)?;
+            insert_pwa_notice(tx, &user_id, &bot_id, &content)
+        })
+        .await
+}
+
 /// [`add_pwa_notice`] と [`fail_orphaned_pwa_turns`] が共有する通知行の INSERT（`is_notice=1` の
 /// アシスタント行・`source='pwa'`）。通知行の形を 1 か所に固定する。
 fn insert_pwa_notice(

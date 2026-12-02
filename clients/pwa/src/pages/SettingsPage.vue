@@ -22,7 +22,6 @@ const { visible: saved, show: showSaved } = useSavedNotice();
 const saveError = ref("");
 // Android アプリ（APK）の配布情報。未配置なら null（案内だけ出す）。取得の失敗は設定画面の他の機能に影響させない。
 const androidApp = ref<AndroidAppInfo | null>();
-const serverOrigin = window.location.origin;
 onMounted(async () => {
 	try {
 		androidApp.value = await getAndroidAppInfo();
@@ -85,11 +84,20 @@ async function authorize() {
         </div>
         <p class="hint">管理画面の「あなたの設定 › AI モデル」と同じ設定です。秘書の Bot はこのモデルで応答します。</p>
       </ContentSection>
+      <ContentSection title="共有ノート">
+        <div class="integration">
+          <div>
+            <strong>エージェントと共有する長期メモ</strong>
+            <p>好み・決まりごとなど、エージェントに覚えておいてほしいことを書いておけます。</p>
+          </div>
+          <UiButton variant="secondary" to="/notes?from=settings">開く</UiButton>
+        </div>
+      </ContentSection>
       <ContentSection title="Android アプリ">
         <div class="integration">
           <div>
             <strong>{{ androidApp ? `バージョン ${androidApp.versionName}（${formatBytes(androidApp.size)}）` : '配信されていません' }}</strong>
-            <p v-if="androidApp">インストール後、ログイン画面の「サーバー」に {{ serverOrigin }} を入力してください。</p>
+            <p v-if="androidApp">インストールして開き、「ログイン」からこのアカウントで承認してください。</p>
             <p v-else-if="androidApp === null">このサーバーには APK が置かれていません（本番のデプロイ時に JDK と Android SDK があればビルドされます）。</p>
           </div>
           <UiButton v-if="androidApp" variant="secondary" icon="download" :href="ANDROID_APK_URL">ダウンロード</UiButton>

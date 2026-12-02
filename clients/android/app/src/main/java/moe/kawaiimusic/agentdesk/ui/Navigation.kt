@@ -6,8 +6,8 @@ import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.ui.graphics.vector.ImageVector
 
 /** PWA のルート（clients/pwa/src/router.ts）と 1 対 1（ホームは置かず、`/` はチャット）。`path` は PWA の URL パス（参照カードの href 解決に使う）。 */
@@ -15,6 +15,9 @@ enum class Screen(val route: String, val path: String, val title: String) {
     Todo("todo", "/todo", "タスク"),
     Calendar("calendar", "/calendar", "カレンダー"),
     Finance("finance", "/finance", "家計"),
+    // デイリータイムライン（その日の計画と記録）。管理画面から移した。
+    Timeline("timeline", "/timeline", "デイリータイムライン"),
+    // 共有ノート。メニューには出さず、設定とチャットの「共有ノート」から開く。
     Notes("notes", "/notes", "共有ノート"),
     Chat("chat", "/chat", "チャット"),
     // 端末のアラーム（Android アプリだけの画面。PWA には無い）。
@@ -54,7 +57,7 @@ val MenuItems = listOf(
     MenuItem(Screen.Todo, Icons.Outlined.CheckCircle, "タスク"),
     MenuItem(Screen.Calendar, Icons.Outlined.CalendarMonth, "予定"),
     MenuItem(Screen.Finance, Icons.Outlined.AccountBalanceWallet, "家計"),
-    MenuItem(Screen.Notes, Icons.Outlined.Description, "共有ノート"),
+    MenuItem(Screen.Timeline, Icons.Outlined.Timeline, "タイムライン"),
     MenuItem(Screen.Alarm, Icons.Outlined.Alarm, "アラーム"),
     MenuItem(Screen.Settings, Icons.Outlined.Settings, "設定"),
 )

@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Menu
@@ -81,6 +82,7 @@ import moe.kawaiimusic.agentdesk.ui.screens.ChatViewModel
 import moe.kawaiimusic.agentdesk.ui.screens.FinanceScreen
 import moe.kawaiimusic.agentdesk.ui.screens.NotesScreen
 import moe.kawaiimusic.agentdesk.ui.screens.SettingsScreen
+import moe.kawaiimusic.agentdesk.ui.screens.TimelineScreen
 import moe.kawaiimusic.agentdesk.ui.screens.TodoScreen
 import moe.kawaiimusic.agentdesk.ui.screens.VoiceScreen
 import moe.kawaiimusic.agentdesk.ui.screens.VoiceViewModel
@@ -99,6 +101,16 @@ private fun NavHostController.go(screen: Screen, fromChat: Boolean = false) {
         launchSingleTop = true
         restoreState = true
     }
+}
+
+/** 設定から共有ノートを開く（設定の上に積み、保存・戻るで設定へ戻る）。 */
+private fun NavHostController.openNotesFromSettings() {
+    navigate(Screen.Notes.destination()) { launchSingleTop = true }
+}
+
+/** 共有ノートを保存したあと、開いた元（設定・チャット）へ戻る。 */
+private fun NavHostController.backFromNotes() {
+    if (Screen.fromRoute(previousBackStackEntry?.destination?.route) == Screen.Settings) popBackStack() else backToChat()
 }
 
 private fun NavHostController.backToChat() {
@@ -122,6 +134,8 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
     val agents = container.agentStore
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    // ヘッダーの＋でアラームの追加を開く合図（アラーム画面が受け取ったら false に戻す）。
+    var alarmAddRequested by remember { mutableStateOf(false) }
 
     // 画面はすべて選択中のエージェント（自分の Bot・共有された Bot）のデータを扱う。一覧を取るまでは、前回選んで
     // いたエージェントがあればそのまま表示し、無ければ待つ。管理画面で Bot を作った・共有されたあとに戻ってきた
@@ -197,6 +211,11 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
                         }
                     },
                     actions = {
+                        if (current == Screen.Alarm) {
+                            IconButton(onClick = { alarmAddRequested = true }) {
+                                Icon(Icons.Outlined.Add, contentDescription = "アラームを追加")
+                            }
+                        }
                         if (current == Screen.Chat && agents.selectedId.isNotEmpty()) {
                             IconButton(onClick = { nav.go(Screen.Archive, fromChat = true) }) {
                                 Icon(Icons.Outlined.Archive, contentDescription = "過去の会話")
@@ -222,7 +241,15 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
                     modifier = Modifier.padding(padding),
                 )
             } else {
-                AgentNavHost(nav, container, agents, resolveUrl, Modifier.padding(padding))
+                AgentNavHost(
+                    nav,
+                    container,
+                    agents,
+                    resolveUrl,
+                    alarmAddRequested = alarmAddRequested,
+                    onAlarmAddHandled = { alarmAddRequested = false },
+                    modifier = Modifier.padding(padding),
+                )
             }
         }
     }
@@ -235,6 +262,8 @@ private fun AgentNavHost(
     container: AppContainer,
     agents: AgentStore,
     resolveUrl: (String) -> String,
+    alarmAddRequested: Boolean,
+    onAlarmAddHandled: () -> Unit,
     modifier: Modifier,
 ) {
     val context = LocalContext.current
@@ -254,8 +283,9 @@ private fun AgentNavHost(
                         Screen.Todo -> TodoScreen(gateway)
                         Screen.Calendar -> CalendarScreen(gateway)
                         Screen.Finance -> FinanceScreen(gateway)
-                        // 保存したらチャットへ戻る（チャットの「共有ノート」から開いたときはチャットの上に積んであるので戻るだけ）。
-                        Screen.Notes -> NotesScreen(gateway, onSaved = { nav.backToChat() })
+                        Screen.Timeline -> TimelineScreen(gateway, resolveUrl, container.tokenStore::get)
+                        // 保存したら開いた元へ戻る（設定・チャットの「共有ノート」から開いたときはその上に積んであるので戻るだけ）。
+                        Screen.Notes -> NotesScreen(gateway, onSaved = { nav.backFromNotes() })
                         Screen.Archive -> ChatArchiveScreen(
                             gateway = gateway,
                             agent = agents.selected,
@@ -263,8 +293,8 @@ private fun AgentNavHost(
                             resolveUrl = resolveUrl,
                             token = container.tokenStore::get,
                         )
-                        Screen.Settings -> SettingsScreen(gateway)
-                        Screen.Alarm -> AlarmScreen()
+                        Screen.Settings -> SettingsScreen(gateway, onOpenNotes = { nav.openNotesFromSettings() })
+                        Screen.Alarm -> AlarmScreen(alarmAddRequested, onAlarmAddHandled)
                         Screen.Chat -> ChatScreen(
                             viewModel = viewModel(key = "chat-${agents.selectedId}") { ChatViewModel(gateway, context.contentResolver, SpeechInput(context.applicationContext)) },
                             agent = agents.selected,

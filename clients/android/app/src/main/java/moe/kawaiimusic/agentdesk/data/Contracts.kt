@@ -228,3 +228,113 @@ data class MeResponse(val user: SessionUser)
 
 @Serializable
 data class GoogleAuthUrlResponse(val success: Boolean = true, val url: String)
+
+/** `POST /api/client/chat/cancel`。取り消すターンがあったか。 */
+@Serializable
+data class ChatCancelResult(val cancelled: Boolean = false)
+
+// デイリータイムライン（管理画面と共通の `/api/timeline/*`・`{ success, ... }` の封筒。項目名はサーバーの snake_case のまま）。
+
+/** 計画の種類。 */
+enum class TimelinePlanType(val value: String, val label: String) {
+    Event("event", "イベント"),
+    Task("task", "タスク"),
+    Transit("transit", "移動"),
+    Free("free", "フリー"),
+    ;
+
+    companion object {
+        fun of(value: String): TimelinePlanType = entries.firstOrNull { it.value == value } ?: Event
+    }
+}
+
+/** 記録の種類（`media` は写真・動画のアップロードで作る）。 */
+enum class TimelineRecordType(val value: String, val label: String) {
+    Memo("memo", "メモ"),
+    Expense("expense", "支出"),
+    TaskDone("task_done", "完了"),
+    Media("media", "写真・動画"),
+    Location("location", "場所"),
+    ;
+
+    companion object {
+        fun of(value: String): TimelineRecordType? = entries.firstOrNull { it.value == value }
+    }
+}
+
+/** 支出の記録の分類（管理画面と同じ）。 */
+val TIMELINE_EXPENSE_CATEGORIES = listOf("食費", "交通費", "日用品", "娯楽", "医療費", "衣服", "通信費", "光熱費", "その他")
+
+@Serializable
+data class TimelinePlanBlock(
+    val id: Long,
+    val date: String,
+    @SerialName("start_time") val startTime: String? = null,
+    @SerialName("end_time") val endTime: String? = null,
+    val type: String,
+    val title: String,
+    val description: String? = null,
+    @SerialName("transit_from") val transitFrom: String? = null,
+    @SerialName("transit_to") val transitTo: String? = null,
+    @SerialName("transit_line") val transitLine: String? = null,
+)
+
+@Serializable
+data class TimelineRecord(
+    val id: Long,
+    val date: String,
+    @SerialName("recorded_at") val recordedAt: String? = null,
+    val type: String,
+    val title: String? = null,
+    val content: String? = null,
+    val amount: Double? = null,
+    @SerialName("expense_category") val expenseCategory: String? = null,
+    @SerialName("media_path") val mediaPath: String? = null,
+    @SerialName("media_type") val mediaType: String? = null,
+    val location: String? = null,
+)
+
+@Serializable
+data class TimelineDay(val blocks: List<TimelinePlanBlock> = emptyList(), val records: List<TimelineRecord> = emptyList())
+
+@Serializable
+data class TimelineNeighbors(val prev: String? = null, val next: String? = null)
+
+/** 計画の追加・編集。時刻は `HH:MM`。空の項目は null。 */
+data class TimelinePlanInput(
+    val date: String,
+    val type: TimelinePlanType,
+    val title: String,
+    val startTime: String? = null,
+    val endTime: String? = null,
+    val description: String? = null,
+    val transitFrom: String? = null,
+    val transitTo: String? = null,
+    val transitLine: String? = null,
+)
+
+/** 記録の追加（写真・動画は [TimelineMediaInput]）。 */
+@Serializable
+data class TimelineRecordInput(
+    val date: String,
+    val type: String,
+    val title: String? = null,
+    val content: String? = null,
+    val location: String? = null,
+    val amount: Double? = null,
+    val category: String? = null,
+)
+
+/** 写真・動画の記録。`base64` はファイルの中身。 */
+@Serializable
+data class TimelineMediaInput(
+    val date: String,
+    val base64: String,
+    val mimeType: String,
+    val title: String? = null,
+    val location: String? = null,
+)
+
+/** タイムラインの書き込み（`/api/timeline/plan` など）の応答（中身は使わない）。 */
+@Serializable
+data class TimelineWriteResult(val success: Boolean = true)
