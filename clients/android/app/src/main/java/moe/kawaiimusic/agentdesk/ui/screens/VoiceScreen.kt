@@ -1,7 +1,5 @@
 package moe.kawaiimusic.agentdesk.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -62,14 +60,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.core.content.ContextCompat
 import moe.kawaiimusic.agentdesk.data.Voice
 import moe.kawaiimusic.agentdesk.ui.Screen
 import moe.kawaiimusic.agentdesk.ui.components.ConfirmDialog
 import moe.kawaiimusic.agentdesk.ui.components.ErrorText
+import moe.kawaiimusic.agentdesk.ui.components.MICROPHONE_DENIED_MESSAGE
 import moe.kawaiimusic.agentdesk.ui.components.MarkdownContent
 import moe.kawaiimusic.agentdesk.ui.components.SectionTitle
 import moe.kawaiimusic.agentdesk.ui.components.SelectField
+import moe.kawaiimusic.agentdesk.ui.components.rememberWithMicrophone
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 import moe.kawaiimusic.agentdesk.util.describeLocalFile
 import moe.kawaiimusic.agentdesk.voice.DESIGNED_VOICE
@@ -81,31 +80,11 @@ import moe.kawaiimusic.agentdesk.voice.usable
 import moe.kawaiimusic.agentdesk.voice.usesIrodori
 import moe.kawaiimusic.agentdesk.voice.voiceSummary
 
-/** RECORD_AUDIO を許可してもらってから `action` を実行する。 */
-@Composable
-private fun rememberWithMicrophone(onDenied: () -> Unit): ((() -> Unit) -> Unit) {
-    val context = LocalContext.current
-    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val action = pending
-        pending = null
-        if (granted) action?.invoke() else onDenied()
-    }
-    return { action ->
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            action()
-        } else {
-            pending = action
-            launcher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceScreen(viewModel: VoiceViewModel, navigate: (Screen) -> Unit) {
     var permissionError by remember { mutableStateOf("") }
-    val withMicrophone = rememberWithMicrophone { permissionError = "マイクの使用が許可されていません。設定でマイクを許可してください。" }
+    val withMicrophone = rememberWithMicrophone { permissionError = MICROPHONE_DENIED_MESSAGE }
     var confirmDelete by remember { mutableStateOf<Voice?>(null) }
     DisposableEffect(Unit) { onDispose { viewModel.pause() } }
 

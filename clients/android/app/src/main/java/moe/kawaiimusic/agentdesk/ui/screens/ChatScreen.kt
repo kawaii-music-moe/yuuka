@@ -29,9 +29,11 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AddCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,9 +70,11 @@ import moe.kawaiimusic.agentdesk.ui.Screen
 import moe.kawaiimusic.agentdesk.ui.components.AgentAvatar
 import moe.kawaiimusic.agentdesk.ui.components.ChatRichContent
 import moe.kawaiimusic.agentdesk.ui.components.Divider
+import moe.kawaiimusic.agentdesk.ui.components.MICROPHONE_DENIED_MESSAGE
 import moe.kawaiimusic.agentdesk.ui.components.MarkdownContent
 import moe.kawaiimusic.agentdesk.ui.components.PageState
 import moe.kawaiimusic.agentdesk.ui.components.ReferenceCard
+import moe.kawaiimusic.agentdesk.ui.components.rememberWithMicrophone
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 import moe.kawaiimusic.agentdesk.util.CHAT_ATTACHMENT_MIME_TYPES
 import moe.kawaiimusic.agentdesk.util.LocalFile
@@ -124,6 +129,8 @@ fun ChatScreen(
         }
         Composer(viewModel)
     }
+    // 画面を離れたら聞き取りを止める。
+    DisposableEffect(viewModel) { onDispose { viewModel.stopListening() } }
 }
 
 @Composable
@@ -199,10 +206,14 @@ private fun Typing(label: String, slow: Boolean) {
     }
 }
 
-/** Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。 */
+/**
+ * Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
+ * どちらも無いときは送信の代わりにマイクを出す（話すと文字起こしして、そのまま送る）。
+ */
 @Composable
 private fun Composer(viewModel: ChatViewModel) {
     val context = LocalContext.current
+    val withMicrophone = rememberWithMicrophone { viewModel.onMicDenied(MICROPHONE_DENIED_MESSAGE) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         viewModel.addFiles(uris.map { describeLocalFile(context.contentResolver, it) })
     }
@@ -233,7 +244,8 @@ private fun Composer(viewModel: ChatViewModel) {
                 value = viewModel.draft,
                 onValueChange = { viewModel.draft = it },
                 enabled = !viewModel.sending,
-                placeholder = { Text("メッセージを入力") },
+                readOnly = viewModel.listening,
+                placeholder = { Text(if (viewModel.listening) "聞いています…" else "メッセージを入力") },
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent,
                     unfocusedContainerColor = Color.Transparent,
@@ -255,12 +267,36 @@ private fun Composer(viewModel: ChatViewModel) {
                         }
                     },
             )
-            if (viewModel.canSend) {
+            if (viewModel.listening || (viewModel.canListen && !viewModel.canSend)) {
+                MicButton(
+                    listening = viewModel.listening,
+                    enabled = viewModel.listening || !viewModel.sending,
+                    onClick = { if (viewModel.listening) viewModel.onMic() else withMicrophone { viewModel.onMic() } },
+                )
+            } else if (viewModel.canSend) {
                 IconButton(onClick = viewModel::send, enabled = !viewModel.sending, modifier = Modifier.padding(bottom = ButtonLift)) {
                     Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "送信", tint = MaterialTheme.colorScheme.primary)
                 }
             }
         }
+    }
+}
+
+/** 音声入力のボタン。聞き取り中は塗りつぶして止めるアイコンにする（押すとそこまでの文字で送る）。 */
+@Composable
+private fun MicButton(listening: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .padding(bottom = ButtonLift)
+            .then(if (listening) Modifier.background(MaterialTheme.colorScheme.primary, CircleShape) else Modifier),
+    ) {
+        Icon(
+            if (listening) Icons.Outlined.Stop else Icons.Outlined.Mic,
+            contentDescription = if (listening) "話し終えて送信" else "音声で入力",
+            tint = if (listening) Color.Black else AgentColors.TextMedium,
+        )
     }
 }
 

@@ -30,6 +30,8 @@ export default createRouter({
 			component: () => import("./pages/ChatPage.vue"),
 			meta: { title: "チャット" },
 		},
+		// 音声で話す画面（読み上げ・ハンズフリー）。いい形が決まるまでメニューからは外しているが、処理は残してある。
+		// 音声入力はチャットの入力欄のマイクに統合した（文字起こしして、そのままチャットとして送る）。
 		{
 			path: "/voice",
 			component: () => import("./pages/VoicePage.vue"),

@@ -6,7 +6,6 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -17,6 +16,8 @@ enum class Screen(val route: String, val path: String, val title: String) {
     Finance("finance", "/finance", "家計"),
     Notes("notes", "/notes", "共有ノート"),
     Chat("chat", "/chat", "チャット"),
+    // 音声で話す画面（読み上げ・ハンズフリー）。いい形が決まるまでメニューからは外しているが、処理は残してある。
+    // 音声入力はチャットの入力欄のマイクに統合した（文字起こしして、そのままチャットとして送る）。
     Voice("voice", "/voice", "音声で話す"),
     Settings("settings", "/settings", "設定"),
     ;
@@ -44,7 +45,6 @@ data class MenuItem(val screen: Screen, val icon: ImageVector, val label: String
 @Suppress("DEPRECATION")
 val MenuItems = listOf(
     MenuItem(Screen.Chat, Icons.Outlined.Chat, "チャット"),
-    MenuItem(Screen.Voice, Icons.Outlined.Mic, "音声"),
     MenuItem(Screen.Todo, Icons.Outlined.CheckCircle, "タスク"),
     MenuItem(Screen.Calendar, Icons.Outlined.CalendarMonth, "予定"),
     MenuItem(Screen.Finance, Icons.Outlined.AccountBalanceWallet, "家計"),

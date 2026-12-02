@@ -5,11 +5,13 @@ import {
 	chatAttachmentError,
 	mediaKind,
 } from "@/utils/chatAttachments";
+import { listenOnce, speechInputAvailable } from "@/voice/speechInput";
 import AppIcon from "../AppIcon.vue";
 
 // Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
 // 送信が同期的に拒否されたときは、親が `restore` で本文と添付を戻す。
-defineProps<{ disabled: boolean }>();
+// 本文も添付も無いときは送信の代わりにマイクを出す。話すと文字起こしして、そのままチャットとして送る。
+const props = defineProps<{ disabled: boolean }>();
 const emit = defineEmits<{
 	send: [payload: { content: string; files: File[] }];
 }>();
@@ -25,6 +27,43 @@ const picker = ref<HTMLInputElement>();
 const canSend = computed(
 	() => draft.value.trim() !== "" || pending.value.length > 0,
 );
+
+// 音声入力（Web Speech API）。聞き取り中は話している途中の文字を入力欄に出し、終わったらそのまま送る。
+const canListen = speechInputAvailable();
+const listening = ref(false);
+let listenAbort: AbortController | undefined;
+let unmounted = false;
+async function toggleListening() {
+	// 聞き取り中にもう一度押したら、そこまでの文字で送る。
+	if (listening.value) {
+		listenAbort?.abort();
+		return;
+	}
+	if (props.disabled) return;
+	error.value = "";
+	listening.value = true;
+	listenAbort = new AbortController();
+	try {
+		const text = await listenOnce({
+			signal: listenAbort.signal,
+			onInterim: (interim) => {
+				draft.value = interim;
+			},
+		});
+		if (unmounted) return;
+		listening.value = false;
+		draft.value = text;
+		if (text && !props.disabled) submit();
+	} catch (cause) {
+		if (unmounted) return;
+		draft.value = "";
+		error.value =
+			cause instanceof Error ? cause.message : "音声を聞き取れませんでした。";
+	} finally {
+		listening.value = false;
+		listenAbort = undefined;
+	}
+}
 
 // 入力欄は 1 行から始め、内容に合わせて最大 8 行程度まで伸ばす（それ以上は欄の中でスクロール）。
 const MAX_INPUT_HEIGHT = 200;
@@ -79,7 +118,8 @@ function remove(item: Pending) {
 }
 
 function submit() {
-	if (!canSend.value) return;
+	// 聞き取り中は、聞き終えてから送る（Enter で途中の文字を送らない）。
+	if (!canSend.value || listening.value) return;
 	const payload = {
 		content: draft.value.trim(),
 		files: pending.value.map((item) => item.file),
@@ -103,7 +143,11 @@ defineExpose({
 		pending.value = files.map(toPending);
 	},
 });
-onBeforeUnmount(() => pending.value.forEach(release));
+onBeforeUnmount(() => {
+	unmounted = true;
+	listenAbort?.abort();
+	pending.value.forEach(release);
+});
 </script>
 
 <template>
@@ -119,8 +163,9 @@ onBeforeUnmount(() => pending.value.forEach(release));
     <div class="bar">
       <button type="button" class="icon-button attach" :disabled="disabled" aria-label="ファイルを添付" title="ファイルを添付" @click="picker?.click()"><AppIcon name="add_circle" /></button>
       <input ref="picker" class="file-input" type="file" multiple :accept="CHAT_ATTACHMENT_ACCEPT" @change="handlePick" />
-      <textarea ref="input" v-model="draft" rows="1" :disabled="disabled" placeholder="メッセージを入力" aria-label="メッセージ" @keydown="handleKeydown" @paste="handlePaste" />
-      <button v-if="canSend" class="icon-button send" type="submit" :disabled="disabled" aria-label="送信" title="送信"><AppIcon name="send" /></button>
+      <textarea ref="input" v-model="draft" rows="1" :disabled="disabled" :readonly="listening" :placeholder="listening ? '聞いています…' : 'メッセージを入力'" aria-label="メッセージ" @keydown="handleKeydown" @paste="handlePaste" />
+      <button v-if="listening || (canListen && !canSend)" type="button" class="icon-button mic" :class="{ listening }" :disabled="disabled && !listening" :aria-pressed="listening" :aria-label="listening ? '話し終えて送信' : '音声で入力'" :title="listening ? '話し終えて送信' : '音声で入力'" @click="toggleListening"><AppIcon :name="listening ? 'stop' : 'mic'" /></button>
+      <button v-else-if="canSend" class="icon-button send" type="submit" :disabled="disabled" aria-label="送信" title="送信"><AppIcon name="send" /></button>
     </div>
   </form>
 </template>
@@ -137,6 +182,16 @@ onBeforeUnmount(() => pending.value.forEach(release));
 .attach { color: var(--text-medium); }
 .attach:hover:not(:disabled) { color: var(--text-high); }
 .send { color: var(--primary); }
+.mic { color: var(--text-medium); }
+.mic:hover:not(:disabled) { color: var(--text-high); }
+.mic.listening, .mic.listening:hover { color: #000; background: var(--primary); animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(187,134,252,.45); }
+  50% { box-shadow: 0 0 0 8px rgba(187,134,252,0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mic.listening { animation: none; }
+}
 .file-input { display: none; }
 .pending { display: flex; gap: 8px; overflow-x: auto; margin: 0; padding: 12px 16px 4px; list-style: none; }
 .pending li { position: relative; flex: none; width: 88px; height: 88px; border-radius: 12px; overflow: hidden; background: #1d1d1d; border: 1px solid var(--line); }
