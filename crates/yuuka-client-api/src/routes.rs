@@ -114,6 +114,7 @@ pub fn routes_with(
             "/api/client/chat/messages",
             get(chat_history).post(chat_send),
         )
+        .route("/api/client/chat/days", get(chat_days))
         .route("/api/client/chat/activity", get(chat_activity))
         .route("/api/client/chat/attachments/{id}", get(chat_attachment))
         .merge(crate::voices::routes())
@@ -994,7 +995,22 @@ async fn chat_activity(
     Json(in_flight.activity(scope.user_id().as_str(), scope.bot_id().as_str()))
 }
 
+/// [`chat_history`] のクエリ。どちらも無ければ「今日（サーバーのローカル暦）」の分を返す。
+#[derive(Debug, Deserialize)]
+struct ChatHistoryQuery {
+    /// `YYYY-MM-DD`（クライアントのローカル暦日）。その日の発言だけを返す（チャット欄は毎日 0 時に
+    /// 空になり、過去の日は「過去の会話」で日付を指定して読む）。
+    #[serde(default)]
+    date: Option<String>,
+    /// 応答待ちのポーリング用。この id より後の発言を日付に関係なく返す（0 時をまたいだ応答も拾う）。
+    /// `date` より優先する。
+    #[serde(default, rename = "sinceId")]
+    since_id: Option<String>,
+}
+
 /// `GET /api/client/chat/messages`（チャット履歴・issue #41）。
+///
+/// 既定は今日の分だけ（`?date=YYYY-MM-DD` で指定した日・`?sinceId=` で応答待ちの差分）。
 ///
 /// `POST /api/client/chat/messages`（[`chat_send`]）が `202 Accepted` を返した後、クライアントは
 /// このエンドポイントをポーリングして完了を検知する（issue #41 PR #75 レビュー・P1）。アシスタント
@@ -1003,9 +1019,12 @@ async fn chat_activity(
 async fn chat_history(
     ClientScope(scope): ClientScope,
     State(db): State<Db>,
+    Query(q): Query<ChatHistoryQuery>,
 ) -> Result<Json<Vec<ChatMessageView>>, ClientApiError> {
     let (uid, bid) = (scope.user_id().as_str(), scope.bot_id().as_str());
-    let rows = message_log::list_pwa_messages(&db, uid, bid, CHAT_HISTORY_LIMIT).await?;
+    let filter = chat_history_filter(&q, jiff::ZonedDateTime::now().date())?;
+    let rows =
+        message_log::list_pwa_messages_filtered(&db, uid, bid, filter, CHAT_HISTORY_LIMIT).await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let is_assistant = row.role == "assistant";
@@ -1047,6 +1066,43 @@ async fn chat_history(
         });
     }
     Ok(Json(out))
+}
+
+/// [`ChatHistoryQuery`] を履歴の絞り込みへ変換する（`today` は `date` 省略時の日）。
+fn chat_history_filter(
+    q: &ChatHistoryQuery,
+    today: jiff::civil::Date,
+) -> Result<message_log::PwaMessageFilter, ClientApiError> {
+    if let Some(raw) = q.since_id.as_deref() {
+        let id = raw
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| ClientApiError::bad_request("sinceId must be an integer"))?;
+        return Ok(message_log::PwaMessageFilter::After(id));
+    }
+    let day = match q.date.as_deref() {
+        Some(s) => parse_local_date(s)
+            .ok_or_else(|| ClientApiError::bad_request("date must be YYYY-MM-DD"))?,
+        None => today,
+    };
+    Ok(message_log::PwaMessageFilter::Between {
+        start: day_start(day),
+        end: next_day_start(day),
+    })
+}
+
+/// 過去の会話の閲覧で選べる日の上限（およそ 10 年分）。
+const CHAT_DAYS_LIMIT: i64 = 3660;
+
+/// `GET /api/client/chat/days`: チャットの発言がある日（`YYYY-MM-DD`）を新しい順に返す
+/// （過去の会話の閲覧で日付を選ぶ用）。
+async fn chat_days(
+    ClientScope(scope): ClientScope,
+    State(db): State<Db>,
+) -> Result<Json<Vec<String>>, ClientApiError> {
+    let (uid, bid) = (scope.user_id().as_str(), scope.bot_id().as_str());
+    let days = message_log::list_pwa_message_days(&db, uid, bid, CHAT_DAYS_LIMIT).await?;
+    Ok(Json(days))
 }
 
 /// `message_logs.rich_content`（[`RichEmbed`] 配列の JSON）を wire 表現へ写像する。パース失敗
@@ -1486,6 +1542,37 @@ mod tests {
     use yuuka_tools::ToolRegistry;
 
     use super::*;
+
+    #[test]
+    fn chat_history_filter_defaults_to_today_and_prefers_since_id() {
+        let today = jiff::civil::date(2026, 12, 3);
+        let q = |date: Option<&str>, since: Option<&str>| ChatHistoryQuery {
+            date: date.map(str::to_owned),
+            since_id: since.map(str::to_owned),
+        };
+        assert_eq!(
+            chat_history_filter(&q(None, None), today).unwrap(),
+            message_log::PwaMessageFilter::Between {
+                start: "2026-12-03 00:00:00".into(),
+                end: "2026-12-04 00:00:00".into(),
+            },
+            "指定が無ければ今日の分"
+        );
+        assert_eq!(
+            chat_history_filter(&q(Some("2026-11-30"), None), today).unwrap(),
+            message_log::PwaMessageFilter::Between {
+                start: "2026-11-30 00:00:00".into(),
+                end: "2026-12-01 00:00:00".into(),
+            }
+        );
+        assert_eq!(
+            chat_history_filter(&q(Some("2026-11-30"), Some("42")), today).unwrap(),
+            message_log::PwaMessageFilter::After(42),
+            "応答待ちは日付より id を優先"
+        );
+        assert!(chat_history_filter(&q(Some("2026-02-30"), None), today).is_err());
+        assert!(chat_history_filter(&q(None, Some("abc")), today).is_err());
+    }
 
     fn fresh_db() -> (TestDb, std::path::PathBuf) {
         let db = TestDb::migrated();

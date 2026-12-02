@@ -7,13 +7,9 @@ import {
 	type ChatMessage,
 } from "@/api";
 import { selectedAgent } from "@/api/agents";
-import AgentAvatar from "@/components/AgentAvatar.vue";
-import AppIcon from "@/components/AppIcon.vue";
-import ChatRichContent from "@/components/ChatRichContent.vue";
 import ChatComposer from "@/components/chat/ChatComposer.vue";
-import MarkdownContent from "@/components/MarkdownContent.vue";
+import ChatMessageItem from "@/components/chat/ChatMessageItem.vue";
 import PageState from "@/components/PageState.vue";
-import ReferenceCard from "@/components/ReferenceCard.vue";
 import { useAsyncState } from "@/composables/useAsyncState";
 import { prepareChatAttachment } from "@/utils/chatAttachments";
 import {
@@ -21,7 +17,7 @@ import {
 	describeChatError,
 	SLOW_REPLY_HINT_MS,
 } from "@/utils/chatReply";
-import { time } from "@/utils/format";
+import { localDateKey } from "@/utils/format";
 
 const messages = ref<ChatMessage[]>([]);
 const composer = ref<InstanceType<typeof ChatComposer>>();
@@ -84,10 +80,37 @@ async function awaitReply(
 			await scrollToLatest();
 		}
 	}
+	// 応答を待つ間に 0 時を過ぎていたら、ここで今日の分へ切り替える。
+	refreshIfNewDay();
+}
+// チャット欄は今日（ローカル暦日）の発言だけを出し、毎日 0 時に空にする（過去の日は「過去の会話」で読む）。
+let day = localDateKey(new Date());
+let midnightTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleMidnight() {
+	clearTimeout(midnightTimer);
+	const now = new Date();
+	const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+	midnightTimer = setTimeout(
+		() => {
+			refreshIfNewDay();
+			scheduleMidnight();
+		},
+		next.getTime() - now.getTime() + 1000,
+	);
+}
+/** 日付が変わっていたら今日の分を読み直す。応答待ちの間は、待ち終えてから切り替える。 */
+function refreshIfNewDay() {
+	if (localDateKey(new Date()) === day || sending.value || loading.value)
+		return;
+	load();
+}
+function onVisibility() {
+	if (document.visibilityState === "visible") refreshIfNewDay();
 }
 async function load() {
+	day = localDateKey(new Date());
 	const history = await run(
-		() => agentGateway.listChatMessages(),
+		() => agentGateway.listChatMessages(day),
 		"チャット履歴を取得できません。",
 	);
 	if (!history) return;
@@ -143,27 +166,23 @@ async function send({ content, files }: { content: string; files: File[] }) {
 		}
 	}
 }
-onMounted(load);
-onBeforeUnmount(() => pending?.abort());
+onMounted(() => {
+	load();
+	scheduleMidnight();
+	document.addEventListener("visibilitychange", onVisibility);
+});
+onBeforeUnmount(() => {
+	pending?.abort();
+	clearTimeout(midnightTimer);
+	document.removeEventListener("visibilitychange", onVisibility);
+});
 </script>
 <template>
   <section class="chat-page">
-    <div class="chat-intro"><RouterLink to="/notes" class="text-link">共有ノート</RouterLink></div>
+    <div class="chat-intro"><RouterLink to="/notes?from=chat" class="text-link">共有ノート</RouterLink></div>
     <PageState :loading="loading" :error="error"/>
     <div v-if="!loading" ref="thread" class="thread">
-      <article v-for="message in messages" :key="message.id" class="message" :class="message.role">
-        <AgentAvatar v-if="message.role === 'agent'" :src="selectedAgent?.avatarUrl" :size="30" />
-        <div v-else class="avatar"><AppIcon name="person" /></div>
-        <div class="message-body">
-          <div class="message-meta">
-            <strong>{{ message.role === 'agent' ? (selectedAgent?.name ?? 'エージェント') : 'あなた' }}</strong>
-            <time>{{ time(message.createdAt) }}</time>
-          </div>
-          <MarkdownContent :source="message.content" />
-          <ChatRichContent :embeds="message.embeds" :files="message.files" />
-          <ReferenceCard v-for="reference in message.references" :key="`${message.id}-${reference.href}`" :reference="reference" />
-        </div>
-      </article>
+      <ChatMessageItem v-for="message in messages" :key="message.id" :message="message" />
       <div v-if="sending" class="typing" role="status"><span></span><span></span><span></span> {{ typingLabel }}<em v-if="slow">（時間がかかっています。しばらくお待ちください）</em></div>
     </div>
     <ChatComposer ref="composer" :disabled="sending" @send="send" />
@@ -174,16 +193,6 @@ onBeforeUnmount(() => pending?.abort());
 .chat-intro { display: flex; justify-content: flex-end; align-items: end; border-bottom: 1px solid var(--line); padding-bottom: 15px; }
 .text-link { font-size: 13px; color: var(--primary); white-space: nowrap; }
 .thread { min-height: calc(100dvh - 194px); max-height: calc(100dvh - 194px); overflow-y: auto; padding: 18px 2px; }
-.message { display: flex; gap: 10px; margin-bottom: 18px; max-width: 92%; }
-.message.user { margin-left: auto; flex-direction: row-reverse; align-items: center; }
-.avatar { width: 30px; height: 30px; display: grid; place-items: center; flex: none; border-radius: 50%; color: var(--text-medium); background: var(--surface-2); border: 1px solid var(--line); }
-.message-body { min-width: 0; flex: 1; }
-.message-meta { display: flex; gap: 8px; align-items: center; margin-bottom: 5px; }
-.message-meta strong { font-size: 12px; }
-.message-meta time { font-size: 11px; color: var(--text-medium); }
-.user .message-meta { display: none; }
-.user .message-body { flex: 0 1 auto; background: var(--primary-soft); border-radius: 20px; padding: 9px 16px; }
-.agent .message-body { background: var(--surface-2); border-radius: 16px; padding: 10px 16px 12px; }
 .typing { font-size: 12px; color: var(--text-medium); display: flex; gap: 4px; align-items: center; }
 .typing em { font-style: normal; margin-left: 4px; }
 .typing span { width: 5px; height: 5px; background: var(--text-medium); border-radius: 50%; }
@@ -191,7 +200,6 @@ onBeforeUnmount(() => pending?.abort());
   .chat-page { margin: 0 -16px; }
   .chat-intro { padding: 0 16px 12px; }
   .thread { padding: 16px; min-height: calc(100dvh - 128px); max-height: calc(100dvh - 128px); }
-  .message { max-width: 100%; margin-bottom: 15px; }
   .chat-page>.composer { position: sticky; bottom: 8px; margin: 8px 12px 0; }
 }
 </style>

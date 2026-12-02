@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material3.DrawerValue
@@ -73,6 +74,7 @@ import moe.kawaiimusic.agentdesk.ui.components.AgentPicker
 import moe.kawaiimusic.agentdesk.ui.components.PageState
 import moe.kawaiimusic.agentdesk.ui.components.openInBrowser
 import moe.kawaiimusic.agentdesk.ui.screens.CalendarScreen
+import moe.kawaiimusic.agentdesk.ui.screens.ChatArchiveScreen
 import moe.kawaiimusic.agentdesk.ui.screens.ChatScreen
 import moe.kawaiimusic.agentdesk.ui.screens.ChatViewModel
 import moe.kawaiimusic.agentdesk.ui.screens.FinanceScreen
@@ -194,6 +196,11 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
                         }
                     },
                     actions = {
+                        if (current == Screen.Chat && agents.selectedId.isNotEmpty()) {
+                            IconButton(onClick = { nav.go(Screen.Archive, fromChat = true) }) {
+                                Icon(Icons.Outlined.Archive, contentDescription = "過去の会話")
+                            }
+                        }
                         if (fromChat) {
                             TextButton(onClick = { nav.backToChat() }) {
                                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -237,14 +244,23 @@ private fun AgentNavHost(
             composable(
                 screen.pattern,
                 arguments = listOf(navArgument("from") { type = NavType.StringType; nullable = true; defaultValue = null }),
-            ) {
+            ) { entry ->
+                val openedFromChat = entry.arguments?.getString("from") == "chat"
                 // エージェントを切り替えたら画面を作り直し、新しいエージェントのデータを読み直す（PWA と同じ）。
                 key(agents.selectedId) {
                     when (screen) {
                         Screen.Todo -> TodoScreen(gateway)
                         Screen.Calendar -> CalendarScreen(gateway)
                         Screen.Finance -> FinanceScreen(gateway)
-                        Screen.Notes -> NotesScreen(gateway)
+                        // 保存したらチャットへ戻る（チャットの「共有ノート」から開いたときはチャットの上に積んであるので戻るだけ）。
+                        Screen.Notes -> NotesScreen(gateway, onSaved = { nav.backToChat() })
+                        Screen.Archive -> ChatArchiveScreen(
+                            gateway = gateway,
+                            agent = agents.selected,
+                            navigate = { target -> nav.go(target, fromChat = openedFromChat) },
+                            resolveUrl = resolveUrl,
+                            token = container.tokenStore::get,
+                        )
                         Screen.Settings -> SettingsScreen(gateway, agents)
                         Screen.Chat -> ChatScreen(
                             viewModel = viewModel(key = "chat-${agents.selectedId}") { ChatViewModel(gateway, context.contentResolver, SpeechInput(context.applicationContext)) },

@@ -104,6 +104,8 @@ const events = [
 // 生成される。クライアントは GET /api/client/chat/messages を sinceId 起点でポーリングする。
 // id は本番の `message_logs.id` と同じ「文字列化した連番」（クライアントは数値として比較する）。
 let chatSeq = 1;
+const localDay = (value: Date) =>
+	`${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
 const nextChatId = () => String(++chatSeq);
 const chatMessages: ChatMessage[] = [
 	{
@@ -717,7 +719,28 @@ createServer(async (req, res) => {
 			}, chatDelayMs);
 			return json(res, { status: "pending", sinceId }, 202);
 		}
-		return json(res, chatMessages);
+		// 本番と同じく、既定は今日（ローカル暦日）の分・?date= でその日の分・?sinceId= で応答待ちの差分。
+		const since = url.searchParams.get("sinceId");
+		if (since)
+			return json(
+				res,
+				chatMessages.filter((message) => Number(message.id) > Number(since)),
+			);
+		const day = url.searchParams.get("date") ?? localDay(new Date());
+		return json(
+			res,
+			chatMessages.filter(
+				(message) => localDay(new Date(message.createdAt)) === day,
+			),
+		);
+	}
+	if (req.method === "GET" && apiPath === "/api/chat/days") {
+		const days = [
+			...new Set(
+				chatMessages.map((message) => localDay(new Date(message.createdAt))),
+			),
+		];
+		return json(res, days.sort().reverse());
 	}
 	return json(res, { message: "Not found" }, 404);
 }).listen(8787, () =>

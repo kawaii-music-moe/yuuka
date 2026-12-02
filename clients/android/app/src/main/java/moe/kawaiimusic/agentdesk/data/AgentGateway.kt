@@ -25,7 +25,14 @@ interface AgentGateway {
      * 形式不正・キー未設定（400）・読み取れない（422）・レート制限（429）等は [ApiException]（`serverMessage` に案内文）。
      */
     suspend fun scanReceipt(image: ReceiptImage): ReceiptDraft
-    suspend fun listChatMessages(): List<ChatMessage>
+    /**
+     * チャットの発言を古い順に返す。`date`（`YYYY-MM-DD`・端末のローカル暦日）を省くとサーバーの今日の分
+     * （チャット欄は毎日 0 時に空になる）。過去の会話の閲覧では日付を指定する。
+     */
+    suspend fun listChatMessages(date: String? = null): List<ChatMessage>
+
+    /** チャットの発言がある日（`YYYY-MM-DD`）を新しい順に返す（過去の会話の日付選択用）。 */
+    suspend fun listChatDays(): List<String>
 
     /**
      * メッセージ（本文と添付）を送り、エージェントの応答が届くまで待って返す（`202` + 履歴のポーリング）。本文が空でも
@@ -97,7 +104,13 @@ class HttpAgentGateway(
         api.send("POST", c("/api/client/finance/transactions"), transaction)
     override suspend fun scanReceipt(image: ReceiptImage): ReceiptDraft =
         api.send("POST", c("/api/client/finance/receipt"), image, slow = true)
-    override suspend fun listChatMessages(): List<ChatMessage> = api.get(c("/api/client/chat/messages"))
+    override suspend fun listChatMessages(date: String?): List<ChatMessage> =
+        api.get(c(if (date == null) "/api/client/chat/messages" else "/api/client/chat/messages?date=${q(date)}"))
+    override suspend fun listChatDays(): List<String> = api.get(c("/api/client/chat/days"))
+
+    /** 応答待ちのポーリング: `sinceId` より後の発言を日付に関係なく取る（0 時をまたいだ応答も拾う）。 */
+    private suspend fun listChatMessagesAfter(sinceId: String): List<ChatMessage> =
+        api.get(c("/api/client/chat/messages?sinceId=${q(sinceId)}"))
 
     private suspend fun getChatActivity(): ChatActivity = api.get(c("/api/client/chat/activity"))
 
@@ -109,11 +122,11 @@ class HttpAgentGateway(
     ): ChatMessage {
         val accepted: ChatSendAccepted =
             api.send("POST", c("/api/client/chat/messages"), ChatSendInput(content, attachments), slow = attachments.isNotEmpty())
-        return pollForChatReply(::listChatMessages, accepted.sinceId, onTick, getActivity = ::getChatActivity, onActivity = onActivity)
+        return pollForChatReply({ listChatMessagesAfter(accepted.sinceId) }, accepted.sinceId, onTick, getActivity = ::getChatActivity, onActivity = onActivity)
     }
 
     override suspend fun waitForChatReply(sinceId: String, onTick: ChatPollTick?, onActivity: ChatActivityListener?): ChatMessage =
-        pollForChatReply(::listChatMessages, sinceId, onTick, getActivity = ::getChatActivity, onActivity = onActivity)
+        pollForChatReply({ listChatMessagesAfter(sinceId) }, sinceId, onTick, getActivity = ::getChatActivity, onActivity = onActivity)
 
     override suspend fun listVoices(): List<Voice> = api.get("/api/client/voices")
     override suspend fun getVoiceState(id: String): ByteArray = api.requestBytes("/api/client/voices/${q(id)}/state")
