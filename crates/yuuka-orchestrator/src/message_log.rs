@@ -377,8 +377,40 @@ pub async fn list_pwa_messages(
     bot_id: &str,
     limit: i64,
 ) -> Result<Vec<PwaMessageRow>, DbError> {
+    list_pwa_messages_filtered(db, user_id, bot_id, PwaMessageFilter::Latest, limit).await
+}
+
+/// [`list_pwa_messages_filtered`] の絞り込み。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PwaMessageFilter {
+    /// 直近から `limit` 件（絞り込みなし）。
+    Latest,
+    /// `created_at` が `[start, end)` の範囲（`'YYYY-MM-DD HH:MM:SS'` のローカル時刻・列と同じ暦）。
+    /// チャット画面は「今日の分」、過去の会話の閲覧は「指定した日の分」をこれで取る。
+    Between { start: String, end: String },
+    /// `id` がこれより大きいもの（応答待ちのポーリング用。0 時をまたいだ応答も拾う）。
+    After(i64),
+}
+
+/// PWA チャット履歴を、[`PwaMessageFilter`] で絞って古い順に返す（範囲内でも直近 `limit` 件まで）。
+///
+/// # Errors
+/// 読み取り失敗時 [`DbError`]。
+pub async fn list_pwa_messages_filtered(
+    db: &Db,
+    user_id: &str,
+    bot_id: &str,
+    filter: PwaMessageFilter,
+    limit: i64,
+) -> Result<Vec<PwaMessageRow>, DbError> {
     let (user_id, bot_id) = (user_id.to_owned(), bot_id.to_owned());
     let limit = limit.clamp(1, 200);
+    // 使わない条件は常に真になる値にする（列は 'YYYY-MM-DD HH:MM:SS' なので '' 以上・'~' 未満）。
+    let (start, end, after_id) = match filter {
+        PwaMessageFilter::Latest => (String::new(), "~".to_owned(), 0_i64),
+        PwaMessageFilter::Between { start, end } => (start, end, 0),
+        PwaMessageFilter::After(id) => (String::new(), "~".to_owned(), id),
+    };
     db.read
         .read(move |conn| {
             let mut stmt = conn
@@ -386,12 +418,13 @@ pub async fn list_pwa_messages(
                     "SELECT id, role, content, created_at, rich_content FROM ( \
                        SELECT id, role, content, created_at, rich_content FROM message_logs \
                        WHERE user_id = ?1 AND bot_id = ?2 AND source = 'pwa' \
+                         AND created_at >= ?4 AND created_at < ?5 AND id > ?6 \
                        ORDER BY id DESC LIMIT ?3 \
                      ) ORDER BY id ASC",
                 )
                 .map_err(map_sqlite)?;
             let mut rows = stmt
-                .query_map(params![user_id, bot_id, limit], |r| {
+                .query_map(params![user_id, bot_id, limit, start, end, after_id], |r| {
                     Ok(PwaMessageRow {
                         id: r.get::<_, i64>(0)?,
                         role: r.get::<_, String>(1)?,
@@ -428,6 +461,37 @@ pub async fn list_pwa_messages(
                     .map_err(map_sqlite)?;
             }
             Ok(rows)
+        })
+        .await
+}
+
+/// PWA チャットの発言がある日（`YYYY-MM-DD`・ローカル暦）を新しい順に返す（過去の会話の閲覧で日付を選ぶ用）。
+///
+/// # Errors
+/// 読み取り失敗時 [`DbError`]。
+pub async fn list_pwa_message_days(
+    db: &Db,
+    user_id: &str,
+    bot_id: &str,
+    limit: i64,
+) -> Result<Vec<String>, DbError> {
+    let (user_id, bot_id) = (user_id.to_owned(), bot_id.to_owned());
+    let limit = limit.clamp(1, 3660);
+    db.read
+        .read(move |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT date(created_at) AS day FROM message_logs \
+                     WHERE user_id = ?1 AND bot_id = ?2 AND source = 'pwa' AND date(created_at) IS NOT NULL \
+                     ORDER BY day DESC LIMIT ?3",
+                )
+                .map_err(map_sqlite)?;
+            let days = stmt
+                .query_map(params![user_id, bot_id, limit], |r| r.get::<_, String>(0))
+                .map_err(map_sqlite)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_sqlite)?;
+            Ok(days)
         })
         .await
 }
@@ -1305,6 +1369,67 @@ mod tests {
         assert_eq!(history.len(), 2, "discord のログは含まず pwa のみ");
         assert_eq!(history[0].content, "pwa-1", "古い順");
         assert_eq!(history[1].content, "pwa-2");
+    }
+
+    use super::{list_pwa_message_days, list_pwa_messages_filtered, PwaMessageFilter};
+
+    /// PWA の発言を `created_at` を指定して 1 行入れ、id を返す。
+    fn insert_pwa_at(path: &std::path::Path, content: &str, created_at: &str) -> i64 {
+        let conn = rusqlite::Connection::open(path).expect("open");
+        conn.execute(
+            "INSERT INTO message_logs (user_id, bot_id, role, content, source, created_at) \
+             VALUES ('u', 'b1', 'user', ?1, 'pwa', ?2)",
+            rusqlite::params![content, created_at],
+        )
+        .expect("insert pwa log");
+        conn.last_insert_rowid()
+    }
+
+    #[tokio::test]
+    async fn pwa_messages_can_be_filtered_by_day_and_after_id() {
+        let (db, path) = seed_db();
+        seed_user(&path, "u");
+        insert_pwa_at(&path, "前日の夜", "2026-12-01 23:59:59");
+        let first_today = insert_pwa_at(&path, "日付が変わった直後", "2026-12-02 00:00:00");
+        insert_pwa_at(&path, "その日の夜", "2026-12-02 23:00:00");
+        insert_pwa_at(&path, "翌日", "2026-12-03 08:00:00");
+
+        let day = list_pwa_messages_filtered(
+            &db,
+            "u",
+            "b1",
+            PwaMessageFilter::Between {
+                start: "2026-12-02 00:00:00".into(),
+                end: "2026-12-03 00:00:00".into(),
+            },
+            200,
+        )
+        .await
+        .unwrap();
+        let contents: Vec<_> = day.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(
+            contents,
+            ["日付が変わった直後", "その日の夜"],
+            "0 時ちょうどは当日・翌 0 時は含まない"
+        );
+
+        let after =
+            list_pwa_messages_filtered(&db, "u", "b1", PwaMessageFilter::After(first_today), 200)
+                .await
+                .unwrap();
+        let contents: Vec<_> = after.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(
+            contents,
+            ["その日の夜", "翌日"],
+            "日付をまたいでも id で拾う"
+        );
+
+        let days = list_pwa_message_days(&db, "u", "b1", 100).await.unwrap();
+        assert_eq!(
+            days,
+            ["2026-12-03", "2026-12-02", "2026-12-01"],
+            "新しい順・重複なし"
+        );
     }
 
     // ─── issue #41 PR #75 レビュー: リッチ返信永続化（P2）・非同期配信の補助クエリ（P1） ───

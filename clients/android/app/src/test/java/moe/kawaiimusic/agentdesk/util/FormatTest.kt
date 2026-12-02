@@ -28,4 +28,14 @@ class FormatTest {
         assertEquals("2026-08-30", days.first().toString())
         assertEquals("2026-10-10", days.last().toString())
     }
+
+    @Test
+    fun archiveDaysAndLabels() {
+        assertEquals("2026年12月2日（水）", archiveDayLabel("2026-12-02"))
+        val days = listOf("2026-12-03", "2026-12-01", "2026-11-28")
+        assertEquals("今日より前の最新の日", "2026-12-01", defaultArchiveDay(days, "2026-12-03"))
+        assertEquals("2026-12-03", defaultArchiveDay(listOf("2026-12-03"), "2026-12-03"))
+        assertEquals(null, defaultArchiveDay(emptyList(), "2026-12-03"))
+        assertEquals("2026-12-02", epochMillisToDay(dayToEpochMillis("2026-12-02")))
+    }
 }

@@ -30,6 +30,13 @@ export default createRouter({
 			component: () => import("./pages/ChatPage.vue"),
 			meta: { title: "チャット" },
 		},
+		// 過去の会話（日付を選んで読むだけ）。チャット欄は毎日 0 時に空になるので、前の日の発言はここで読む。
+		// ヘッダー右端のアーカイブのアイコンから開く（メニューには出さない）。
+		{
+			path: "/chat/archive",
+			component: () => import("./pages/ChatArchivePage.vue"),
+			meta: { title: "過去の会話" },
+		},
 		// 音声で話す画面（読み上げ・ハンズフリー）。いい形が決まるまでメニューからは外しているが、処理は残してある。
 		// 音声入力はチャットの入力欄のマイクに統合した（文字起こしして、そのままチャットとして送る）。
 		{

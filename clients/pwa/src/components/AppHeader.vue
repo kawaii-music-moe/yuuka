@@ -26,6 +26,9 @@ const emit = defineEmits<{ openMenu: [] }>();
       <span>{{ chatAgent.name }}</span>
     </h1>
     <h1 v-else>{{ title }}</h1>
+    <button v-if="route.path === '/chat' && selectedAgent" class="icon-button" type="button" aria-label="過去の会話" title="過去の会話" @click="router.push('/chat/archive?from=chat')">
+      <AppIcon name="archive" />
+    </button>
     <button v-if="fromChat" class="back-button" type="button" @click="router.push('/chat')">
       <AppIcon name="arrow_back" />
       <span>チャットに戻る</span>

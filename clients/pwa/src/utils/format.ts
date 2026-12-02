@@ -27,3 +27,19 @@ export const localDateKey = (value: Date) =>
 
 /** ローカルタイムゾーン基準の `YYYY-MM` を返す。`toISOString().slice(0, 7)` の代替。 */
 export const localMonthKey = (value: Date) => localDateKey(value).slice(0, 7);
+
+/** 過去の会話の日付の見出し（`2026年12月2日（水）`）。`day` は `YYYY-MM-DD`（ローカル暦日）。 */
+export function archiveDayLabel(day: string): string {
+	const [year, month, date] = day.split("-").map(Number);
+	const weekday = new Intl.DateTimeFormat("ja-JP", { weekday: "short" }).format(
+		new Date(year, month - 1, date),
+	);
+	return `${year}年${month}月${date}日（${weekday}）`;
+}
+
+/**
+ * 過去の会話で最初に出す日。発言のある日（新しい順）のうち、今日より前の最新の日（今日の分はチャット欄で読める）。
+ * 今日しか無ければ今日、何も無ければ undefined。
+ */
+export const defaultArchiveDay = (days: string[], today: string) =>
+	days.find((day) => day < today) ?? days[0];

@@ -16,6 +16,9 @@ enum class Screen(val route: String, val path: String, val title: String) {
     Finance("finance", "/finance", "家計"),
     Notes("notes", "/notes", "共有ノート"),
     Chat("chat", "/chat", "チャット"),
+    // 過去の会話（日付を選んで読むだけ）。チャット欄は毎日 0 時に空になるので、前の日の発言はここで読む。
+    // ヘッダー右端のアーカイブのアイコンから開く（メニューには出さない）。
+    Archive("chat-archive", "/chat/archive", "過去の会話"),
     // 音声で話す画面（読み上げ・ハンズフリー）。いい形が決まるまでメニューからは外しているが、処理は残してある。
     // 音声入力はチャットの入力欄のマイクに統合した（文字起こしして、そのままチャットとして送る）。
     Voice("voice", "/voice", "音声で話す"),

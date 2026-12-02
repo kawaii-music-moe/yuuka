@@ -31,8 +31,9 @@ import moe.kawaiimusic.agentdesk.ui.components.PageTitle
 import moe.kawaiimusic.agentdesk.ui.components.rememberSavedNotice
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 
+/** 共有ノート。保存できたら [onSaved]（チャットへ戻る）を呼ぶ。 */
 @Composable
-fun NotesScreen(gateway: AgentGateway) {
+fun NotesScreen(gateway: AgentGateway, onSaved: (() -> Unit)? = null) {
     var note by remember { mutableStateOf<SharedNoteInput?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
@@ -60,7 +61,7 @@ fun NotesScreen(gateway: AgentGateway) {
             try {
                 val result = gateway.saveSharedNote(current)
                 note = SharedNoteInput(result.title, result.body)
-                saved.show()
+                if (onSaved != null) onSaved() else saved.show()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

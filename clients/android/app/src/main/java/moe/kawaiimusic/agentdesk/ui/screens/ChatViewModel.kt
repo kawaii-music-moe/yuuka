@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.kawaiimusic.agentdesk.data.AgentGateway
@@ -26,7 +27,10 @@ import moe.kawaiimusic.agentdesk.util.LocalFile
 import moe.kawaiimusic.agentdesk.util.chatAttachmentError
 import moe.kawaiimusic.agentdesk.util.prepareChatAttachment
 import moe.kawaiimusic.agentdesk.voice.SpeechInput
+import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
 
 /** この時間を超えても応答が届かなければ「時間がかかっています」を表示する。 */
 const val SLOW_HINT_AFTER_MS = 20_000L
@@ -41,6 +45,8 @@ private val RESTORE_STATUSES = setOf(400, 409, 413, 429)
  * チャット画面（clients/pwa/src/pages/ChatPage.vue・ChatComposer.vue）のロジック。画面回転や画面遷移をまたいでも
  * 応答待ちを継続できるよう ViewModel に置く。本文か添付のどちらかがあれば送信できる。
  * 本文も添付も無いときは送信の代わりにマイクを出し、話した内容を文字起こしして、そのままチャットとして送る。
+ *
+ * チャット欄は今日（端末のローカル暦日）の発言だけを出し、毎日 0 時に空にする（過去の日は「過去の会話」で読む）。
  */
 class ChatViewModel(
     private val gateway: AgentGateway,
@@ -84,16 +90,44 @@ class ChatViewModel(
 
     private var pending: Job? = null
     private var listenJob: Job? = null
+    private var loadJob: Job? = null
+
+    /** いま表示している日（この日の発言だけを出す）。 */
+    private var day: LocalDate = LocalDate.now()
 
     init {
+        load()
+        // 0 時を過ぎたら空にする（画面を開いたままでも）。端末が眠っていて遅れた分は、画面に戻ったとき
+        // （[refreshIfNewDay]）に取り直す。
+        viewModelScope.launch {
+            while (true) {
+                val now = LocalDateTime.now()
+                val nextMidnight = now.toLocalDate().plusDays(1).atStartOfDay()
+                delay(Duration.between(now, nextMidnight).toMillis() + 1_000)
+                refreshIfNewDay()
+            }
+        }
+    }
+
+    /**
+     * 日付が変わっていたら、今日の発言だけを読み直す（チャット欄を空にする）。応答待ちの間は待ち終えてから
+     * （0 時をまたいだ応答も一度は表示してから）切り替える。入力中の文字と添付はそのまま残す。
+     */
+    fun refreshIfNewDay() {
+        if (LocalDate.now() == day || sending || loading) return
         load()
     }
 
     private fun load() {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        day = LocalDate.now()
+        loading = true
+        error = ""
+        loadJob = viewModelScope.launch {
             try {
+                val today = gateway.listChatMessages(day.toString())
                 messages.clear()
-                messages.addAll(gateway.listChatMessages())
+                messages.addAll(today)
                 scrollSignal++
                 // 直近が自分の発言のままなら、応答待ち（サーバーはバックグラウンドで生成中）の可能性がある。
                 // アプリを開き直しても待ちを再開する。
@@ -150,6 +184,8 @@ class ChatViewModel(
             activity = null
             scrollSignal++
         }
+        // 応答を待つ間に 0 時を過ぎていたら、ここで今日の分へ切り替える。
+        refreshIfNewDay()
     }
 
     /**
