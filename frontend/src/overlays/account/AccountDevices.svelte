@@ -8,7 +8,10 @@
 // ─────────────────────────────────────────────────────────────────────────
 import { onMount } from "svelte";
 import { deviceApi } from "$lib/api/services";
-import type { DesktopDevice } from "$lib/api/services/deviceApi";
+import {
+	ANDROID_APK_URL,
+	type DesktopDevice,
+} from "$lib/api/services/deviceApi";
 import { confirmDialog, EmptyState } from "$lib/components/ui";
 import { pushToast, toastError } from "$lib/stores/toast";
 import DeviceCard from "./DeviceCard.svelte";
@@ -21,9 +24,14 @@ let loadError = $state(false);
 let downloadAvailable = $state(false);
 let downloadMeta = $state("確認中…");
 
+// Android 配布状況。
+let androidAvailable = $state(false);
+let androidMeta = $state("確認中…");
+
 onMount(() => {
 	void loadDevices();
 	void loadDesktop();
+	void loadAndroid();
 });
 
 async function loadDevices() {
@@ -56,6 +64,28 @@ async function loadDesktop() {
 	} catch {
 		downloadMeta = "配布情報の取得に失敗しました。";
 	}
+}
+
+async function loadAndroid() {
+	androidAvailable = false;
+	androidMeta = "確認中…";
+	try {
+		const info = await deviceApi.androidInfo();
+		if (info) {
+			const mb = (info.size / (1024 * 1024)).toFixed(1);
+			androidMeta = `v${info.versionName} ・ ${mb} MB ・ Android (APK)`;
+			androidAvailable = true;
+		} else {
+			androidMeta = "現在配布できるビルドがありません";
+		}
+	} catch {
+		androidMeta = "配布情報の取得に失敗しました。";
+	}
+}
+
+function downloadAndroid() {
+	if (!androidAvailable) return;
+	window.location.href = ANDROID_APK_URL;
 }
 
 function download() {
@@ -92,6 +122,23 @@ async function revoke(id: number) {
 				<span class="material-symbols-outlined">download</span> Windows版をダウンロード
 			</button>
 			<span class="field-sub download-meta">{downloadMeta}</span>
+		</div>
+	</div>
+
+	<div class="view-actions-card card desktop-download-card">
+		<div class="header-title">
+			<h2 class="section-title">Android アプリ</h2>
+			{#if androidAvailable}
+				<p class="field-sub section-desc">
+					インストール後、ログイン画面の「サーバー」に {window.location.origin} を入力してください
+				</p>
+			{/if}
+		</div>
+		<div class="download-row">
+			<button type="button" class="btn btn-primary" disabled={!androidAvailable} onclick={downloadAndroid}>
+				<span class="material-symbols-outlined">download</span> Android版をダウンロード
+			</button>
+			<span class="field-sub download-meta">{androidMeta}</span>
 		</div>
 	</div>
 
