@@ -25,6 +25,11 @@
 //! する。`tools/call` は再試行しない（サーバーがツールを実行した後に応答ストリームが切れた場合に、
 //! 副作用が二重になるため）。セッション失効は rmcp が内部で再初期化する（`reinit_on_expired_session`）。
 //!
+//! **タイムアウト**: 接続・`tools/list`・`resources/read` は 1 回 [`REQUEST_TIMEOUT`] で打ち切る。
+//! `tools/call` は時間のかかるツールがあるため、サーバーの進捗通知（`notifications/progress`。
+//! rmcp はどのリクエストにも `_meta.progressToken` を付ける）を受けるたびに待ち時間を
+//! [`REQUEST_TIMEOUT`] へ戻し、全体は [`TOOL_CALL_MAX_TOTAL`] で打ち切る。
+//!
 //! **live 検証は実環境へ延期**: 実 MCP サーバー・認可サーバーとの往復はユニットテスト対象外。
 
 use std::collections::HashMap;
@@ -36,10 +41,11 @@ use async_trait::async_trait;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use rmcp::handler::client::ClientHandler;
 use rmcp::model::{
-    CallToolRequestParams, ClientCapabilities, ClientConfig, ExtensionCapabilities, Implementation,
-    PaginatedRequestParams, ReadResourceRequestParams, Tool,
+    CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotificationParam,
+    ClientCapabilities, ClientConfig, ClientRequest, ExtensionCapabilities, Implementation,
+    PaginatedRequestParams, ReadResourceRequestParams, RequestId, ServerResult, Tool,
 };
-use rmcp::service::{NotificationContext, RunningService, ServiceError};
+use rmcp::service::{NotificationContext, PeerRequestOptions, RunningService, ServiceError};
 use rmcp::transport::auth::{
     AuthClient, AuthorizationManager, AuthorizationRequest, AuthorizationSession,
 };
@@ -64,8 +70,14 @@ use crate::{
     UI_EXTENSION_ID, UI_RESOURCE_MIME_TYPE,
 };
 
-/// 1 リクエストのタイムアウト。
+/// 1 リクエストのタイムアウト。`tools/call` では、進捗通知が途切れてからの待ち時間の上限。
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_millis(15_000);
+
+/// `tools/call` 全体の上限（進捗通知で延長し続けても、ここで打ち切る）。
+pub(crate) const TOOL_CALL_MAX_TOTAL: Duration = Duration::from_secs(10 * 60);
+
+/// タイムアウト時の利用者向けメッセージ。
+const TIMEOUT_MESSAGE: &str = "MCP サーバーの応答がタイムアウトしました";
 
 /// 認可が必要なときの利用者向けメッセージ。
 const AUTH_REQUIRED_MESSAGE: &str =
@@ -240,6 +252,75 @@ async fn refresh_tools_cache(peer: &Peer<RoleClient>, server_id: i64, db: &Db) {
     if let Err(e) = repo::update_tools_cache(db, server_id, &json_str).await {
         tracing::warn!(server_id, error = %e, "MCP tools_cache の更新に失敗");
     }
+}
+
+/// 応答を待っている途中で呼び出し側に捨てられたリクエストを、サーバーへ取り消し通知する
+/// （rmcp の `call_tool` が内部でしているのと同じ。サーバーが無駄に処理を続けないように）。
+struct CancelOnDrop {
+    peer: Peer<RoleClient>,
+    id: Option<RequestId>,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else {
+            return;
+        };
+        let peer = self.peer.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let _ = peer
+                    .notify_cancelled(CancelledNotificationParam::new(
+                        Some(id),
+                        Some("request abandoned by the caller".to_owned()),
+                    ))
+                    .await;
+            });
+        }
+    }
+}
+
+/// `tools/call` を送る。進捗通知が届くたびに待ち時間を `idle` へ戻し、全体は `max_total` で打ち切る
+/// （タイムアウト時は rmcp がサーバーへ取り消しを通知する）。
+async fn call_tool_with_progress(
+    peer: &Peer<RoleClient>,
+    params: CallToolRequestParams,
+    idle: Duration,
+    max_total: Duration,
+) -> Result<CallToolResult, ServiceError> {
+    let options = PeerRequestOptions::with_timeout(idle)
+        .reset_timeout_on_progress()
+        .with_max_total_timeout(max_total);
+    let handle = peer
+        .send_request_with_option(
+            ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+            options,
+        )
+        .await?;
+    let mut guard = CancelOnDrop {
+        peer: peer.clone(),
+        id: Some(handle.id.clone()),
+    };
+    let result = handle.await_response().await;
+    guard.id = None;
+    match result? {
+        ServerResult::CallToolResult(result) => Ok(result),
+        _ => Err(ServiceError::UnexpectedResponse),
+    }
+}
+
+/// キャッシュ済み接続で `tools/call` を送る（進捗延長つき・本番の待ち時間）。
+async fn call_tool_on(
+    conn: &Connection,
+    params: CallToolRequestParams,
+) -> Result<CallToolResult, ServiceError> {
+    call_tool_with_progress(
+        conn.service.peer(),
+        params,
+        REQUEST_TIMEOUT,
+        TOOL_CALL_MAX_TOTAL,
+    )
+    .await
 }
 
 /// キャッシュ済み接続。`fingerprint` が変わった（エンドポイント/固定トークンの変更）ら作り直す。
@@ -479,10 +560,14 @@ impl RmcpClient {
     /// 操作を実行する。トランスポート断のときは壊れた接続を捨て、`retry` なら再接続して 1 回だけ
     /// 再試行する。`retry` は冪等な操作（`tools/list`・`resources/read`）にだけ使う。タイムアウトと
     /// サーバー報告エラーは再試行しない。認可要求（401/403）は覚えて、利用者向けの案内を返す。
+    ///
+    /// `timeout` が `Some` なら操作全体をその時間で打ち切る。`None` は操作が自分でタイムアウトを
+    /// 持つ場合（進捗通知で延長する `tools/call`）に使う。
     async fn run<T, F, Fut>(
         &self,
         server: &McpServerRecord,
         retry: bool,
+        timeout: Option<Duration>,
         op: F,
     ) -> Result<T, String>
     where
@@ -492,9 +577,12 @@ impl RmcpClient {
         let mut retried = false;
         loop {
             let conn = self.connection(server).await?;
-            let result = tokio::time::timeout(REQUEST_TIMEOUT, op(conn.clone()))
-                .await
-                .map_err(|_| "MCP サーバーの応答がタイムアウトしました".to_owned())?;
+            let result = match timeout {
+                Some(limit) => tokio::time::timeout(limit, op(conn.clone()))
+                    .await
+                    .map_err(|_| TIMEOUT_MESSAGE.to_owned())?,
+                None => op(conn.clone()).await,
+            };
             match result {
                 Ok(v) => return Ok(v),
                 Err(ServiceError::TransportSend(e)) => {
@@ -517,6 +605,7 @@ impl RmcpClient {
                     }
                     return Err(format!("{e}"));
                 }
+                Err(ServiceError::Timeout { .. }) => return Err(TIMEOUT_MESSAGE.to_owned()),
                 Err(e) => return Err(format!("{e}")),
             }
         }
@@ -562,7 +651,7 @@ impl McpClient for RmcpClient {
     async fn refresh_tools(&self, server: &McpServerRecord) -> Result<Vec<McpTool>, String> {
         let server_id = server.id;
         let tools = self
-            .run(server, true, |conn| async move {
+            .run(server, true, Some(REQUEST_TIMEOUT), |conn| async move {
                 list_tools_capped(conn.service.peer(), server_id).await
             })
             .await?;
@@ -578,10 +667,10 @@ impl McpClient for RmcpClient {
         let arguments = to_arguments(arguments)?;
         // tools/call は再試行しない（実行後に応答ストリームが切れた場合に副作用が二重になるため）。
         let result = self
-            .run(server, false, |conn| {
+            .run(server, false, None, |conn| {
                 let mut params = CallToolRequestParams::new(tool_name.to_owned());
                 params.arguments = arguments.clone();
-                async move { conn.service.call_tool(params).await }
+                async move { call_tool_on(&conn, params).await }
             })
             .await?;
         let text = result
@@ -609,10 +698,10 @@ impl McpClient for RmcpClient {
     ) -> Result<Value, String> {
         let arguments = to_arguments(arguments)?;
         let result = self
-            .run(server, false, |conn| {
+            .run(server, false, None, |conn| {
                 let mut params = CallToolRequestParams::new(tool_name.to_owned());
                 params.arguments = arguments.clone();
-                async move { conn.service.call_tool(params).await }
+                async move { call_tool_on(&conn, params).await }
             })
             .await?;
         serde_json::to_value(result).map_err(|e| format!("{e}"))
@@ -620,7 +709,7 @@ impl McpClient for RmcpClient {
 
     async fn read_resource(&self, server: &McpServerRecord, uri: &str) -> Result<Value, String> {
         let result = self
-            .run(server, true, |conn| {
+            .run(server, true, Some(REQUEST_TIMEOUT), |conn| {
                 let params = ReadResourceRequestParams::new(uri.to_owned());
                 async move { conn.service.read_resource(params).await }
             })
@@ -825,5 +914,185 @@ mod tests {
             fingerprint(&s("https://a/mcp"), None),
             fingerprint(&s("https://a/mcp"), Some("t"))
         );
+    }
+
+    /// テスト用の最小 MCP サーバー（改行区切り JSON-RPC）。`tools/call` を受けたら、`progress_every`
+    /// ごとに進捗通知を送りながら `respond_after` 待ってから応答する。`notifications/cancelled` を
+    /// 受けたら `cancelled` を立てる。
+    async fn fake_server(
+        io: tokio::io::DuplexStream,
+        progress_every: Option<Duration>,
+        respond_after: Duration,
+        cancelled: Arc<AtomicBool>,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (read, write) = tokio::io::split(io);
+        let write = Arc::new(Mutex::new(write));
+        let send = |write: Arc<Mutex<tokio::io::WriteHalf<tokio::io::DuplexStream>>>, v: Value| async move {
+            let mut w = write.lock().await;
+            let _ = w.write_all(format!("{v}\n").as_bytes()).await;
+            let _ = w.flush().await;
+        };
+        let mut lines = BufReader::new(read).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let msg: Value = serde_json::from_str(&line).expect("json");
+            match msg["method"].as_str() {
+                Some("initialize") => {
+                    send(
+                        write.clone(),
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "result": {
+                                "protocolVersion": "2025-06-18",
+                                "capabilities": { "tools": {} },
+                                "serverInfo": { "name": "fake", "version": "0" }
+                            }
+                        }),
+                    )
+                    .await;
+                }
+                Some("tools/call") => {
+                    let id = msg["id"].clone();
+                    let token = msg["params"]["_meta"]["progressToken"].clone();
+                    assert!(!token.is_null(), "rmcp は progressToken を付ける");
+                    let write = write.clone();
+                    tokio::spawn(async move {
+                        let start = tokio::time::Instant::now();
+                        let mut n = 0;
+                        while start.elapsed() < respond_after {
+                            let Some(every) = progress_every else {
+                                tokio::time::sleep(respond_after).await;
+                                break;
+                            };
+                            tokio::time::sleep(every).await;
+                            n += 1;
+                            send(
+                                write.clone(),
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "notifications/progress",
+                                    "params": { "progressToken": token, "progress": n }
+                                }),
+                            )
+                            .await;
+                        }
+                        send(
+                            write,
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "content": [{ "type": "text", "text": "done" }] }
+                            }),
+                        )
+                        .await;
+                    });
+                }
+                Some("notifications/cancelled") => cancelled.store(true, Ordering::SeqCst),
+                _ => {}
+            }
+        }
+    }
+
+    /// fake サーバーに繋いだクライアントで `tools/call` を 1 回送る。
+    async fn call_fake(
+        progress_every: Option<Duration>,
+        respond_after: Duration,
+        idle: Duration,
+        max_total: Duration,
+    ) -> (Result<CallToolResult, ServiceError>, Arc<AtomicBool>) {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        tokio::spawn(fake_server(
+            server_io,
+            progress_every,
+            respond_after,
+            cancelled.clone(),
+        ));
+        let client = ().serve(client_io).await.expect("initialize");
+        let result = call_tool_with_progress(
+            client.peer(),
+            CallToolRequestParams::new("slow"),
+            idle,
+            max_total,
+        )
+        .await;
+        // 取り消し通知がサーバーに届くまで少し待つ。
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        (result, cancelled)
+    }
+
+    #[tokio::test]
+    async fn tool_call_is_extended_by_progress() {
+        // 待ち時間（150ms）より長くかかる（600ms）が、50ms ごとの進捗通知で延長されて完了する。
+        let (result, cancelled) = call_fake(
+            Some(Duration::from_millis(50)),
+            Duration::from_millis(600),
+            Duration::from_millis(150),
+            Duration::from_secs(5),
+        )
+        .await;
+        let result = result.expect("進捗で延長されて完了する");
+        assert_eq!(result.content[0].as_text().expect("text").text, "done");
+        assert!(!cancelled.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn tool_call_times_out_without_progress() {
+        // 進捗通知が無ければ待ち時間で打ち切り、サーバーへ取り消しを通知する。
+        let (result, cancelled) = call_fake(
+            None,
+            Duration::from_millis(600),
+            Duration::from_millis(150),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ServiceError::Timeout { .. })),
+            "{result:?}"
+        );
+        assert!(cancelled.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn tool_call_stops_at_max_total_even_with_progress() {
+        // 進捗通知が続いても、全体の上限（400ms）で打ち切る。
+        let (result, cancelled) = call_fake(
+            Some(Duration::from_millis(50)),
+            Duration::from_secs(10),
+            Duration::from_millis(150),
+            Duration::from_millis(400),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ServiceError::Timeout { .. })),
+            "{result:?}"
+        );
+        assert!(cancelled.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn dropped_tool_call_is_cancelled() {
+        // 呼び出し側が応答を待たずに捨てたら、サーバーへ取り消しを通知する。
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        tokio::spawn(fake_server(
+            server_io,
+            None,
+            Duration::from_secs(10),
+            cancelled.clone(),
+        ));
+        let client = ().serve(client_io).await.expect("initialize");
+        let call = call_tool_with_progress(
+            client.peer(),
+            CallToolRequestParams::new("slow"),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        );
+        assert!(tokio::time::timeout(Duration::from_millis(100), call)
+            .await
+            .is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(cancelled.load(Ordering::SeqCst));
     }
 }
