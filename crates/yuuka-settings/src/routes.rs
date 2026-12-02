@@ -244,8 +244,10 @@ pub(crate) async fn backup_get(
     State(state): State<AppState>,
 ) -> Result<Response, ApiError> {
     let p = repo::user_preferences(&state.db, &user.0.user_id).await?;
+    let has_pin = yuuka_google::bot_package::has_backup_pin(&state.db, &user.0.user_id).await?;
     Ok(json_ok(json!({
         "success": true,
+        "hasPin": has_pin,
         "enabled": p.backup_enabled,
         "folderId": p.backup_folder_id,
         "intervalHours": p.backup_interval_hours,
@@ -273,6 +275,12 @@ pub(crate) async fn backup(
         _ => None,
     };
     let enabled = body.enabled == Some(true);
+    // 自動バックアップは PIN 由来の鍵で暗号化するため、PIN 未設定では有効にできない。
+    if enabled && !yuuka_google::bot_package::has_backup_pin(&state.db, &user.0.user_id).await? {
+        return Ok(bad_request(
+            "自動バックアップを有効にするには、先にバックアップ用のPINコードを設定してください。",
+        ));
+    }
     let interval = js_number_or(body.interval_hours.as_ref(), 24.0);
     let generations = js_number_or(body.generations.as_ref(), 7.0);
     repo::update_backup(

@@ -41,6 +41,7 @@ import {
 import { INTEGRATED_SECTIONS } from "$lib/managementSections";
 import { isAdmin } from "$lib/stores/session";
 import { pushToast, toastError } from "$lib/stores/toast";
+import DiscordLinkCard from "./integrated/DiscordLinkCard.svelte";
 import IntCalendarsModal from "./integrated/IntCalendarsModal.svelte";
 import IntGrantChips from "./integrated/IntGrantChips.svelte";
 import ManagementOverlayShell from "./ManagementOverlayShell.svelte";
@@ -410,6 +411,11 @@ async function connectGoogle() {
 >
 	{#snippet children(section)}
 <section id="tab-integrated" class="tab-view">
+	<!-- Discord（後から連携・解除。旧 あなたの設定 › 表示名とテーマ から移設） -->
+	{#if section === "discord"}
+		<DiscordLinkCard />
+	{/if}
+
 	<!-- Credentials -->
 	{#if section === "credentials"}
 		<div class="expense-actions-columns int-cols">

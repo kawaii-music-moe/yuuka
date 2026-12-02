@@ -1,18 +1,17 @@
 <script lang="ts">
 // ─────────────────────────────────────────────────────────────────────────
 // あなたの設定 > ログイン中の端末（旧 Bot設定の「接続端末」タブ。旧 app.js buildDeviceCard /
-//   fetchDevices / fetchDesktopDownload + index.html #tab-devices を移植）。
+//   fetchDevices + index.html #tab-devices を移植）。
 //
 // デバイス系は user-scoped（deviceApi は scope:'user'、botId を付けない）。activeBot 非依存なので
-//   Bot設定ではなくアカウント側に置く。デスクトップ配布状況の取得と、認可済み端末の一覧・失効を扱う。
+//   Bot設定ではなくアカウント側に置く。認可済み端末の一覧・失効を扱う。
+//   アプリの配布は「アプリのダウンロード」（AppDownloads）に分け、ここには導線だけを置く。
 // ─────────────────────────────────────────────────────────────────────────
 import { onMount } from "svelte";
 import { deviceApi } from "$lib/api/services";
-import {
-	ANDROID_APK_URL,
-	type DesktopDevice,
-} from "$lib/api/services/deviceApi";
-import { confirmDialog, EmptyState } from "$lib/components/ui";
+import type { DesktopDevice } from "$lib/api/services/deviceApi";
+import { confirmDialog, EmptyState, Icon } from "$lib/components/ui";
+import { navigateTo } from "$lib/router";
 import { pushToast, toastError } from "$lib/stores/toast";
 import DeviceCard from "./DeviceCard.svelte";
 
@@ -20,18 +19,8 @@ let devices = $state<DesktopDevice[]>([]);
 let loaded = $state(false);
 let loadError = $state(false);
 
-// デスクトップ配布状況。
-let downloadAvailable = $state(false);
-let downloadMeta = $state("確認中…");
-
-// Android 配布状況。
-let androidAvailable = $state(false);
-let androidMeta = $state("確認中…");
-
 onMount(() => {
 	void loadDevices();
-	void loadDesktop();
-	void loadAndroid();
 });
 
 async function loadDevices() {
@@ -45,52 +34,6 @@ async function loadDevices() {
 	} finally {
 		loaded = true;
 	}
-}
-
-async function loadDesktop() {
-	downloadAvailable = false;
-	downloadMeta = "確認中…";
-	try {
-		const res = await deviceApi.desktopInfo();
-		if (res.success && res.available) {
-			const mb = ((res.size ?? 0) / (1024 * 1024)).toFixed(1);
-			const ver =
-				res.version && res.version !== "unknown" ? `v${res.version} ・ ` : "";
-			downloadMeta = `${ver}${mb} MB ・ Windows (x64)`;
-			downloadAvailable = true;
-		} else {
-			downloadMeta = "現在配布できるビルドがありません";
-		}
-	} catch {
-		downloadMeta = "配布情報の取得に失敗しました。";
-	}
-}
-
-async function loadAndroid() {
-	androidAvailable = false;
-	androidMeta = "確認中…";
-	try {
-		const info = await deviceApi.androidInfo();
-		if (info) {
-			const mb = (info.size / (1024 * 1024)).toFixed(1);
-			androidMeta = `v${info.versionName} ・ ${mb} MB ・ Android (APK)`;
-			androidAvailable = true;
-		} else {
-			androidMeta = "現在配布できるビルドがありません";
-		}
-	} catch {
-		androidMeta = "配布情報の取得に失敗しました。";
-	}
-}
-
-function downloadAndroid() {
-	if (!androidAvailable) return;
-	window.location.href = ANDROID_APK_URL;
-}
-
-function download() {
-	if (!downloadAvailable) return;
-	window.location.href = "/api/desktop/download";
 }
 
 async function revoke(id: number) {
@@ -113,34 +56,15 @@ async function revoke(id: number) {
 </script>
 
 <section class="tab-view">
-	<div class="view-actions-card card desktop-download-card">
-		<div class="header-title">
-			<h2 class="section-title">デスクトップアプリ</h2>
-		</div>
-		<div class="download-row">
-			<button type="button" class="btn btn-primary" disabled={!downloadAvailable} onclick={download}>
-				<span class="material-symbols-outlined">download</span> Windows版をダウンロード
-			</button>
-			<span class="field-sub download-meta">{downloadMeta}</span>
-		</div>
-	</div>
-
-	<div class="view-actions-card card desktop-download-card">
-		<div class="header-title">
-			<h2 class="section-title">Android アプリ</h2>
-			{#if androidAvailable}
-				<p class="field-sub section-desc">
-					インストール後、ログイン画面の「サーバー」に {window.location.origin} を入力してください
-				</p>
-			{/if}
-		</div>
-		<div class="download-row">
-			<button type="button" class="btn btn-primary" disabled={!androidAvailable} onclick={downloadAndroid}>
-				<span class="material-symbols-outlined">download</span> Android版をダウンロード
-			</button>
-			<span class="field-sub download-meta">{androidMeta}</span>
-		</div>
-	</div>
+	<!-- アプリの配布は別ページ。ここには導線だけを置く -->
+	<button type="button" class="apps-link" onclick={() => navigateTo("/account/apps")}>
+		<Icon name="install_desktop" />
+		<span class="apps-link-text">
+			<span class="apps-link-label">アプリのダウンロード</span>
+			<span class="field-sub">デスクトップ（Windows）・Android アプリはこちら</span>
+		</span>
+		<Icon name="chevron_right" class="apps-link-chevron" />
+	</button>
 
 	<div class="view-actions-card card">
 		<div class="header-title">
@@ -175,24 +99,39 @@ async function revoke(id: number) {
 	.section-desc {
 		margin-top: 4px;
 	}
-	.download-row {
-		margin-top: 2px;
+	.apps-link {
 		display: flex;
 		align-items: center;
-		gap: 16px;
-		flex-wrap: wrap;
+		gap: 14px;
+		width: 100%;
+		padding: 16px 12px;
+		margin-bottom: 8px;
+		text-align: left;
+		font: inherit;
+		color: var(--text-primary);
+		background: none;
+		border: 1px solid var(--border-divider);
+		border-radius: var(--radius);
+		cursor: pointer;
+		transition: background-color 0.15s ease;
 	}
-	.desktop-download-card {
+	.apps-link:hover,
+	.apps-link:focus-visible {
+		background-color: var(--surface-1dp);
+	}
+	.apps-link-text {
+		display: flex;
 		flex-direction: column;
-		align-items: stretch;
-		gap: 10px;
+		gap: 4px;
+		min-width: 0;
 	}
-	.download-row .btn {
-		min-height: 44px;
-		padding-inline: 18px;
+	.apps-link-label {
+		font-weight: 600;
 	}
-	.download-meta {
-		line-height: 1.5;
+	.apps-link :global(.apps-link-chevron) {
+		margin-left: auto;
+		flex-shrink: 0;
+		color: var(--text-secondary);
 	}
 	.load-error {
 		padding: 16px;

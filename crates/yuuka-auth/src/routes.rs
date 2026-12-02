@@ -399,8 +399,8 @@ fn redirect(location: &str) -> Response {
 
 // ─── Discord の後付け連携（§5） ─────────────────────────────────────────────────
 
-/// 連携後に戻すアカウント画面（`?discord=linked|conflict|cancelled|error|unavailable`）。
-const ACCOUNT_PAGE: &str = "/manage/account/profile";
+/// 連携後に戻す連携サービス画面（`?discord=linked|conflict|cancelled|error|unavailable`）。
+const ACCOUNT_PAGE: &str = "/manage/integrated/discord";
 
 fn account_redirect(result: &str) -> Response {
     redirect(&format!("{ACCOUNT_PAGE}?discord={result}"))

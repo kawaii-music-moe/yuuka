@@ -5,7 +5,7 @@
 // の両方がここを参照する（2重リスト化による無言の乖離を防ぐ）。
 //
 // 構成は docs/design/settings-restructure.md の「Bot設定」。カテゴリの並びはプリセットで
-// 変えない。プリセットで使えないカテゴリは消さずに 1 行の案内へ畳む（hubGroups）。
+// 変えない。プリセットで使えないカテゴリは出さない（hubGroups）。
 // ─────────────────────────────────────────────────────────────────────────────
 import type { SettingsScope } from "$lib/components/ui";
 import type { BotTab } from "$lib/router";
@@ -25,18 +25,12 @@ export type SettingsCategoryId = "bot" | "automation" | "discord";
 export interface SettingsCategory {
 	id: SettingsCategoryId;
 	label: string;
-	/** プリセットのせいで行が 1 つも出ないときに、行の代わりに出す案内。 */
-	unavailableNote?: string;
 }
 
 /** 設定ハブのカテゴリ（表示順・プリセットで変えない）。 */
 export const SETTINGS_CATEGORIES: SettingsCategory[] = [
 	{ id: "bot", label: "このBot" },
-	{
-		id: "automation",
-		label: "自動化",
-		unavailableNote: "Playbook・定期報告・Webhook は秘書属性のBotで使えます。",
-	},
+	{ id: "automation", label: "自動化" },
 	{ id: "discord", label: "Discord" },
 ];
 
@@ -145,13 +139,10 @@ export function hubItemOf(tab: BotTab): SettingsHubItem | undefined {
 export interface HubGroup {
 	category: SettingsCategory;
 	items: SettingsHubItem[];
-	/** プリセットのせいで行が無い（items は空で、unavailableNote を出す）。 */
-	unavailable: boolean;
 }
 
 /**
- * ハブに出すカテゴリと行を組む。行が無いカテゴリは、プリセットだけが理由なら案内付きで残し、
- * それ以外（権限・既定 Bot）なら出さない。
+ * ハブに出すカテゴリと行を組む。行が 1 つも無いカテゴリ（汎用モードの「自動化」等）は見出しごと出さない。
  */
 export function hubGroups(ctx: HubContext): HubGroup[] {
 	const groups: HubGroup[] = [];
@@ -159,16 +150,13 @@ export function hubGroups(ctx: HubContext): HubGroup[] {
 		const inCategory = SETTINGS_HUB_ITEMS.filter(
 			(i) => i.category === category.id,
 		);
-		const allowed = inCategory.filter((i) => !i.visible || i.visible(ctx));
-		const items = allowed.filter(
-			(i) =>
-				(!i.only || i.only === ctx.preset) && !ctx.disabledTabs?.has(i.tab),
-		);
-		if (items.length > 0) {
-			groups.push({ category, items, unavailable: false });
-		} else if (allowed.length > 0 && category.unavailableNote) {
-			groups.push({ category, items: [], unavailable: true });
-		}
+		const items = inCategory
+			.filter((i) => !i.visible || i.visible(ctx))
+			.filter(
+				(i) =>
+					(!i.only || i.only === ctx.preset) && !ctx.disabledTabs?.has(i.tab),
+			);
+		if (items.length > 0) groups.push({ category, items });
 	}
 	return groups;
 }

@@ -8,17 +8,10 @@ import { onMount } from "svelte";
 import { botApi, memoryApi } from "$lib/api/services";
 import type { MemoryItem } from "$lib/api/services/memoryApi";
 import type { BotView } from "$lib/api/types";
-import {
-	Button,
-	confirmDialog,
-	EmptyState,
-	Icon,
-	Select,
-	type SelectOption,
-} from "$lib/components/ui";
+import { Button, confirmDialog, EmptyState, Icon } from "$lib/components/ui";
 import { activeBot } from "$lib/stores/activeBot";
 import { pushToast, toastError } from "$lib/stores/toast";
-import HelpTip from "../delivery/HelpTip.svelte";
+import BotPicker, { type BotPickerItem } from "./BotPicker.svelte";
 import { isDefaultBot } from "./configTypes";
 
 let bots = $state<BotView[]>([]);
@@ -29,8 +22,12 @@ let loading = $state(false);
 let loaded = $state(false);
 let deletingId = $state<number | null>(null);
 
-const botOptions = $derived<SelectOption[]>(
-	bots.map((b) => ({ value: b.id, label: b.name || b.id })),
+const botItems = $derived<BotPickerItem[]>(
+	bots.map((b) => ({
+		id: b.id,
+		name: b.name || b.id,
+		avatarUrl: b.discord_avatar_url,
+	})),
 );
 
 const KIND_LABELS: Record<string, string> = {
@@ -141,31 +138,21 @@ async function remove(item: MemoryItem) {
 </script>
 
 <section class="config-card card">
-	<div class="column-header badge-right">
-		<h3><span class="material-symbols-outlined header-icon-symbol">psychology</span>記憶</h3>
-		<span class="badge badge-accent">Beta</span>
-	</div>
-	<p class="description-text">
-		Bot があなたについて覚えていること（会話から残した短い事実）です。いつでも 1 件ずつ消せます。会話で「〇〇のことは忘れて」と頼んでも消せます。
-	</p>
-
+	<!-- 見出しはページ側（あなたの設定 › 記憶）に出るので、カード内には置かない。 -->
 	<div class="memory-toolbar">
-		<div class="form-group memory-bot">
-			<div class="label-row">
-				<label for="memory-bot">Bot</label>
-				<HelpTip
-					id="memory-bot-help"
-					label="Bot ごとの記憶"
-					text="記憶は あなた × Bot ごとに別々に持ちます。他の人の記憶は見えません。"
+		{#if botItems.length > 0}
+			<div class="memory-bot">
+				<BotPicker
+					bots={botItems}
+					bind:value={botId}
+					label="記憶を見る Bot を選ぶ"
+					onchange={() => void load()}
 				/>
 			</div>
-			{#if botOptions.length > 0}
-				<Select id="memory-bot" options={botOptions} bind:value={botId} onchange={() => void load()} />
-			{:else}
-				<div class="field-sub">使える Bot がありません。</div>
-			{/if}
-		</div>
-		<Button variant="secondary" small onclick={() => void load()} disabled={loading || !botId}>
+		{:else}
+			<div class="field-sub">使える Bot がありません。</div>
+		{/if}
+		<Button variant="secondary" small class="memory-reload" onclick={() => void load()} disabled={loading || !botId}>
 			<Icon name="refresh" />再読み込み
 		</Button>
 	</div>
@@ -218,16 +205,21 @@ async function remove(item: MemoryItem) {
 </section>
 
 <style>
+	/* Bot 選択と再読み込みを 1 行に並べる（狭い画面でも折り返さない） */
 	.memory-toolbar {
 		display: flex;
-		align-items: flex-end;
+		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
-		margin-top: 16px;
 	}
 	.memory-bot {
-		flex: 1;
-		max-width: 320px;
+		flex: 1 1 auto;
+		min-width: 0;
+		max-width: 360px;
+	}
+	.memory-toolbar :global(.memory-reload) {
+		flex-shrink: 0;
+		white-space: nowrap;
 	}
 	.memory-summary {
 		display: flex;

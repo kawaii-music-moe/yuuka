@@ -129,6 +129,10 @@ async fn invite(
             "Botの作成者のみが共有招待を作成できます。",
         );
     };
+    // パーソナル秘書は個人用のため共有しない（汎用モードのみ共有できる）。
+    if !bot.is_guild_assistant() {
+        return bad_request("パーソナル秘書のBotは共有できません。");
+    }
     if target == uid {
         return bad_request("自分自身を招待することはできません。");
     }
@@ -316,7 +320,8 @@ mod tests {
                 .expect("seed user");
             }
             conn.execute(
-                "INSERT INTO bots (id, user_id, name) VALUES ('b1', 'owner', 'TestBot')",
+                "INSERT INTO bots (id, user_id, name, capabilities) \
+                 VALUES ('b1', 'owner', 'TestBot', '[\"persona\",\"memory\",\"mcp\"]')",
                 [],
             )
             .expect("seed bot");
@@ -327,11 +332,17 @@ mod tests {
             )
             .expect("seed persona");
             conn.execute(
-                "INSERT INTO bots (id, user_id, name, recommended_persona_id) \
-                 VALUES ('b2', 'owner', 'PersonaBot', 7)",
+                "INSERT INTO bots (id, user_id, name, recommended_persona_id, capabilities) \
+                 VALUES ('b2', 'owner', 'PersonaBot', 7, '[\"persona\",\"memory\",\"mcp\"]')",
                 [],
             )
             .expect("seed bot2");
+            // パーソナル秘書（既定の capabilities）。共有できないことの検証用。
+            conn.execute(
+                "INSERT INTO bots (id, user_id, name) VALUES ('b3', 'owner', 'SecretaryBot')",
+                [],
+            )
+            .expect("seed bot3");
         }
         db
     }
@@ -481,6 +492,23 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(j["success"], false);
         assert_eq!(j["message"], "共有設定が見つかりません。");
+    }
+
+    #[tokio::test]
+    async fn secretary_bot_cannot_be_shared() {
+        let dm = FakeShareDm::new(true);
+        let app = app_with(dm.clone());
+        let (st, j) = send(
+            &app,
+            "POST",
+            "/api/bots/shares/invite",
+            "owner",
+            r#"{"botId":"b3","targetUserId":"target"}"#,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(j["message"], "パーソナル秘書のBotは共有できません。");
+        assert!(dm.sent.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

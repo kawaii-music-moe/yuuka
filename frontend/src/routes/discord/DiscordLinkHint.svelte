@@ -21,8 +21,8 @@ onMount(async () => {
 	<div class="config-card card discord-link-hint">
 		<p class="description-text">
 			Discord を連携していません。Discord でこの Bot と話したり DM で通知を受けたりするには、<a
-				href={withBasePath("/account/profile")}>アカウント › プロフィール</a
-			>の「Discord 連携」から連携してください。Web・PWA・デスクトップでの利用には連携は要りません。
+				href={withBasePath("/integrated/discord")}>連携サービス › Discord</a
+			>から連携してください。Web・PWA・デスクトップでの利用には連携は要りません。
 		</p>
 	</div>
 {/if}

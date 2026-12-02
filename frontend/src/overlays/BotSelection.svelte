@@ -198,7 +198,7 @@ let sidebarOpen = $state(false);
 			<div class="home-section-header">
 				<div class="home-section-label">
 					<span class="material-symbols-outlined home-section-icon">robot_2</span>
-					<h2 class="home-section-title">アシスタント Bot</h2>
+					<h2 class="home-section-title">あなたのBot</h2>
 				</div>
 				<button type="button" class="btn btn-primary btn-sm" onclick={openCreate}>
 					<Icon name="add" class="icon-button-left" />新規作成

@@ -219,6 +219,27 @@ pub(crate) async fn backup_trigger(
     State(state): State<AppState>,
     Extension(rt): Extension<Arc<SettingsRuntime>>,
 ) -> Response {
+    // Bot ごとのバックアップは PIN 由来の鍵で暗号化する。未設定なら作れないことを先に伝える。
+    match yuuka_google::bot_package::has_backup_pin(&state.db, &user.0.user_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "success": false,
+                    "message": "バックアップ用のPINコードが設定されていません。先にPINコードを設定してください。",
+                })),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "success": false, "message": "通信エラーが発生しました。" })),
+            )
+                .into_response();
+        }
+    }
     match rt.backup.run_backup(&user.0.user_id).await {
         Ok(url) => {
             yuuka_auth::audit::add_audit_log(

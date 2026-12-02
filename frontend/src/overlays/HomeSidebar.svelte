@@ -10,7 +10,7 @@
 
 import { authApi } from "$lib/api/services";
 import { Icon } from "$lib/components/ui";
-import { currentRoute, navigateTo } from "$lib/router";
+import { currentRoute, navigateTo, withBasePath } from "$lib/router";
 import { selectBot } from "$lib/stores/activeBot";
 import { currentUser, isAdmin } from "$lib/stores/session";
 import { theme, toggleTheme } from "$lib/stores/theme";
@@ -76,7 +76,7 @@ const themeTitle = $derived(
 <!-- サイドバー（PC 常設 / スマホはドロワー。BotShell と同じ構造・クラスを流用） -->
 <aside class="sidebar" class:open>
 	<div class="home-nav-brand home-sidebar-brand">
-		<span class="material-symbols-outlined home-nav-logo">calculate</span>
+		<img class="home-nav-logo" src={withBasePath("/icons/app-icon.svg")} alt="" width="28" height="28" />
 		<span class="home-nav-title">Yuuka</span>
 	</div>
 

@@ -215,7 +215,11 @@ describe("with BASE_PATH=/manage (frontend/vite.config.ts の base と一致)", 
 		});
 
 		it("resolves bot tabs and falls back to the default tab for unknown ones", () => {
-			expect(resolveRoute(toUrl("/manage/bot/tasks")).tab).toBe("tasks");
+			expect(resolveRoute(toUrl("/manage/bot/reminders")).tab).toBe(
+				"reminders",
+			);
+			// 削除したタブ（タスク・予定・家計）は既定タブへ。
+			expect(resolveRoute(toUrl("/manage/bot/tasks")).tab).toBe("dashboard");
 			expect(resolveRoute(toUrl("/manage/bot/features")).tab).toBe("features");
 			expect(resolveRoute(toUrl("/manage/bot/does-not-exist")).tab).toBe(
 				"dashboard",

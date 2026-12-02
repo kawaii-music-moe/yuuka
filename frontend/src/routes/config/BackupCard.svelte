@@ -1,5 +1,7 @@
 <script lang="ts">
 // Google Drive バックアップ設定カード（旧 backup-config-form + btn-trigger-backup）。
+// 所有 Bot ごとに、PIN コードで暗号化したバックアップ（ダウンロードと同じ形式）を置く。
+// PIN 未設定のあいだは有効にできない（hasPin は親の BotBackupCards が持つ）。
 // 「あなたの設定」は Bot を選ばずに開くため、現在値は GET /api/settings/backup から読む
 // （/api/status は bot-scoped で、フォルダ ID もマスクされている）。
 
@@ -8,6 +10,12 @@ import { settingsApi } from "$lib/api/services";
 import { Button } from "$lib/components/ui";
 import { pushToast, toastError } from "$lib/stores/toast";
 import HelpTip from "../delivery/HelpTip.svelte";
+
+interface Props {
+	/** バックアップ用 PIN が設定済みか */
+	hasPin: boolean;
+}
+let { hasPin }: Props = $props();
 
 let loaded = $state(false);
 let enabled = $state(false);
@@ -58,6 +66,10 @@ async function submit(e: SubmitEvent) {
 }
 
 async function trigger() {
+	if (!hasPin) {
+		pushToast("先にバックアップ用のPINコードを設定してください。", "error");
+		return;
+	}
 	if (!enabled) {
 		pushToast(
 			"手動バックアップを実行するには、先にバックアップを有効にして設定を保存してください。",
@@ -89,14 +101,17 @@ async function trigger() {
 }
 </script>
 
-<section class="config-card card">
+<section class="config-card card backup-drive-card">
 	<div class="column-header badge-right">
-		<h3><span class="material-symbols-outlined header-icon-symbol">cloud_sync</span>Google Drive バックアップ</h3>
+		<h3><span class="material-symbols-outlined header-icon-symbol">cloud_sync</span>Google Drive 自動バックアップ</h3>
 		<span class="badge badge-accent">Beta</span>
 	</div>
+	<p class="description-text">
+		あなたが作成した Bot ごとに、PIN コードで暗号化したバックアップを Google Drive に保存します（ダウンロードと同じ形式・世代は Bot ごとに管理）。
+	</p>
 	<form onsubmit={submit} class="backup-form">
 		<div class="form-group checkbox-inline">
-			<input type="checkbox" id="backup-enable" bind:checked={enabled} />
+			<input type="checkbox" id="backup-enable" bind:checked={enabled} disabled={!hasPin && !enabled} />
 			<label for="backup-enable">自動バックアップを有効にする</label>
 		</div>
 		<div class="form-group">
@@ -132,6 +147,9 @@ async function trigger() {
 </section>
 
 <style>
+	.backup-drive-card {
+		margin-top: 16px;
+	}
 	.backup-form {
 		display: flex;
 		flex-direction: column;
