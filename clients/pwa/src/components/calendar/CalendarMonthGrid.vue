@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { CalendarEvent } from "@/api";
-import { eventsOn, monthGridDays } from "@/utils/calendar";
-import { localDateKey, time } from "@/utils/format";
+import { eventsOn, eventTimeLabel, monthGridDays } from "@/utils/calendar";
+import { localDateKey } from "@/utils/format";
 
 // 月表示のマス目（PC 用。スマホでは CalendarAgenda の一覧で見せる）。マスのクリックでその日の予定追加、
 // 日付の数字のクリックでその日の日表示を依頼する。
@@ -29,7 +29,7 @@ const isToday = (day: Date) => localDateKey(day) === localDateKey(props.today);
     >
       <button type="button" class="date-num" title="この日を表示" @click.stop="emit('selectDay', day)">{{ day.getDate() }}</button>
       <div v-for="event in eventsOn(events, day)" :key="event.id" class="event" :style="{ borderLeftColor: event.color }">
-        <span>{{ time(event.startsAt) }}</span>{{ event.title }}
+        <span>{{ eventTimeLabel(event, day) }}</span>{{ event.title }}
       </div>
     </div>
   </div>
