@@ -126,7 +126,11 @@ fn app_icon() -> Option<egui::IconData> {
         Ok(img) => {
             let rgba = img.into_rgba8();
             let (width, height) = rgba.dimensions();
-            Some(egui::IconData { rgba: rgba.into_raw(), width, height })
+            Some(egui::IconData {
+                rgba: rgba.into_raw(),
+                width,
+                height,
+            })
         }
         Err(e) => {
             log::warn!("failed to decode app icon: {e}");
