@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use yuuka_admin::BotRuntime;
@@ -112,6 +113,11 @@ pub fn routes(runtime: Arc<SettingsRuntime>) -> Router<AppState> {
         )
         .route("/api/settings/calendars", post(google::calendars))
         .route("/api/settings/backup/trigger", post(google::backup_trigger))
+        .route("/api/settings/backup/pin", post(package::set_pin))
         .route("/api/settings/package/download", post(package::download))
+        .route(
+            "/api/settings/package/import",
+            post(package::import).layer(DefaultBodyLimit::max(package::IMPORT_BODY_LIMIT)),
+        )
         .layer(Extension(runtime))
 }

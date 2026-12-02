@@ -4788,6 +4788,8 @@ name = "yuuka-settings"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "getrandom 0.2.17",
+ "hex",
  "jiff",
  "rusqlite",
  "serde",
@@ -4795,6 +4797,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "tracing",
  "yuuka-admin",
  "yuuka-auth",
  "yuuka-core",
@@ -4805,7 +4808,6 @@ dependencies = [
  "yuuka-test-support",
  "yuuka-types",
  "yuuka-web",
- "zip",
 ]
 
 [[package]]

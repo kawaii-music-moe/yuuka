@@ -27,13 +27,13 @@ import { selectBot } from "$lib/stores/activeBot";
 import { currentUser } from "$lib/stores/session";
 import { setTheme, type Theme, theme } from "$lib/stores/theme";
 import { pushToast, toastError } from "$lib/stores/toast";
-import BackupCard from "../routes/config/BackupCard.svelte";
+import BotBackupCards from "../routes/config/BotBackupCards.svelte";
 import MemoryCard from "../routes/config/MemoryCard.svelte";
 import NotificationsCard from "../routes/config/NotificationsCard.svelte";
 import UserSettingsCard from "../routes/config/UserSettingsCard.svelte";
 import HelpTip from "../routes/delivery/HelpTip.svelte";
 import AccountDevices from "./account/AccountDevices.svelte";
-import DiscordLinkCard from "./account/DiscordLinkCard.svelte";
+import AppDownloads from "./account/AppDownloads.svelte";
 import ManagementOverlayShell from "./ManagementOverlayShell.svelte";
 
 // ── Gemini 設定 ──
@@ -62,9 +62,6 @@ onMount(() => {
 // ── 表示名 ──
 // 初期値は現在のセッションユーザー名（旧 fetchAccountSettings）。
 let username = $state("");
-let packagePin = $state("");
-let packagePinConfirm = $state("");
-let packaging = $state(false);
 $effect(() => {
 	// currentUser 変化に追従（未編集時のみ埋める。空文字なら未初期化とみなす）。
 	if (!username && $currentUser?.username) username = $currentUser.username;
@@ -125,38 +122,6 @@ async function deleteAccount(e: SubmitEvent): Promise<void> {
 		toastError(e, "通信エラーが発生しました。");
 	}
 }
-
-async function downloadPackage(e: SubmitEvent): Promise<void> {
-	e.preventDefault();
-	if (!/^\d{6,12}$/.test(packagePin)) {
-		pushToast("PINコードは6〜12桁の半角数字で入力してください。", "error");
-		return;
-	}
-	if (packagePin !== packagePinConfirm) {
-		pushToast("確認用PINコードが一致しません。", "error");
-		return;
-	}
-	packaging = true;
-	try {
-		const { blob, filename } = await settingsApi.downloadPackage(packagePin);
-		const url = URL.createObjectURL(blob);
-		const link = document.createElement("a");
-		link.href = url;
-		link.download = filename ?? "yuuka-bots.yuuka";
-		link.click();
-		URL.revokeObjectURL(url);
-		packagePin = "";
-		packagePinConfirm = "";
-		pushToast(
-			"暗号化パッケージを作成しました。PINコードとファイルを別々に保管してください。",
-			"success",
-		);
-	} catch (e) {
-		toastError(e, "通信エラーが発生しました。");
-	} finally {
-		packaging = false;
-	}
-}
 </script>
 
 
@@ -214,7 +179,6 @@ async function downloadPackage(e: SubmitEvent): Promise<void> {
 							{/each}
 						</div>
 					</div>
-					<DiscordLinkCard />
 				{/if}
 
 				<!-- 時刻と通知（旧 Bot基本設定 > アシスタント設定） -->
@@ -270,33 +234,19 @@ async function downloadPackage(e: SubmitEvent): Promise<void> {
 					<MemoryCard />
 				{/if}
 
-				<!-- バックアップと移行（旧 Bot基本設定 > バックアップ + アカウント管理 > 移行パッケージ） -->
+				<!-- バックアップと移行（Bot 単位の暗号化バックアップ・Drive 自動バックアップ・バックアップからの追加） -->
 				{#if section === "data"}
-					<BackupCard />
-					<div class="config-card card account-card">
-						<div class="column-header">
-							<h3><Icon name="inventory_2" class="header-icon-symbol" />Bot移行パッケージ</h3>
-						</div>
-						<form onsubmit={downloadPackage} class="package-form">
-							<div class="form-group">
-								<label for="package-pin">PINコード（6〜12桁）</label>
-								<SecretInput id="package-pin" inputmode="numeric" minlength={6} maxlength={12} required bind:value={packagePin} />
-							</div>
-							<div class="form-group">
-								<label for="package-pin-confirm">PINコード（確認）</label>
-								<SecretInput id="package-pin-confirm" inputmode="numeric" minlength={6} maxlength={12} required bind:value={packagePinConfirm} />
-							</div>
-							<button type="submit" class="btn btn-primary" disabled={packaging}>
-								<Icon name="download" class="icon-button-left" />
-								{packaging ? "パッケージ作成中…" : "暗号化してダウンロード"}
-							</button>
-						</form>
-					</div>
+					<BotBackupCards />
 				{/if}
 
 				<!-- ログイン中の端末（旧 Bot設定 > 接続端末） -->
 				{#if section === "devices"}
 					<AccountDevices />
+				{/if}
+
+				<!-- アプリのダウンロード（端末ページから分けた配布ページ） -->
+				{#if section === "apps"}
+					<AppDownloads />
 				{/if}
 
 				<!-- アカウント削除 -->
@@ -334,12 +284,5 @@ async function downloadPackage(e: SubmitEvent): Promise<void> {
 	.ai-form :global(.model-select) {
 		flex: 1;
 		min-width: 0;
-	}
-	.package-form {
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-		max-width: 480px;
-		margin-top: 16px;
 	}
 </style>

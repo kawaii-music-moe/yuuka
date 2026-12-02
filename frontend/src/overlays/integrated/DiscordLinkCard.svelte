@@ -1,5 +1,5 @@
 <script lang="ts">
-// Discord 連携（後から連携・解除）。docs/design/optional_discord.md §5。
+// Discord 連携（後から連携・解除）。docs/design/optional_discord.md §5。連携サービス › Discord に置く。
 // 連携は Discord の認可画面へのページ遷移で行い、戻ってきたら ?discord=... で結果を伝える。
 import { onMount } from "svelte";
 import { settingsApi } from "$lib/api/services";
@@ -70,10 +70,8 @@ async function unlink(): Promise<void> {
 }
 </script>
 
-<div class="config-card card account-card">
-	<div class="column-header">
-		<h3>Discord 連携</h3>
-	</div>
+<!-- 見出しはページ側（連携サービス › Discord）に出るので、カード内には置かない。 -->
+<div class="config-card card discord-link-card">
 	{#if loaded}
 		{#if linked}
 			<p class="description-text">連携中の Discord ID: <code>{discordId}</code></p>

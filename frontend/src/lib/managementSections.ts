@@ -40,6 +40,12 @@ export const INTEGRATED_SECTIONS: ManagementSection[] = [
 		desc: "パスワード等の登録（パスワードマネージャ）と、使えるBot",
 		scope: "user",
 	},
+	{
+		key: "discord",
+		label: "Discord",
+		desc: "Discord アカウントの連携と解除（Bot との会話・DM 通知に使う）",
+		scope: "user",
+	},
 ];
 
 export const ACCOUNT_SECTIONS: ManagementSection[] = [
@@ -73,14 +79,14 @@ export const ACCOUNT_SECTIONS: ManagementSection[] = [
 	{
 		key: "data",
 		label: "バックアップと移行",
-		desc: "Google Drive への自動バックアップと、Bot移行パッケージ",
+		desc: "Bot ごとの暗号化バックアップ（ダウンロード・Google Drive）と、バックアップからの Bot 追加",
 		category: "データ",
 		scope: "user",
 	},
 	{
 		key: "devices",
 		label: "ログイン中の端末",
-		desc: "デスクトップアプリのログインと、接続中の端末の失効",
+		desc: "接続中の端末の確認と失効",
 		category: "セキュリティ",
 		scope: "user",
 	},
@@ -90,6 +96,12 @@ export const ACCOUNT_SECTIONS: ManagementSection[] = [
 		desc: "アカウントと関連データの削除（取り消し不可）",
 		category: "セキュリティ",
 		scope: "user",
+	},
+	{
+		key: "apps",
+		label: "アプリのダウンロード",
+		desc: "デスクトップ（Windows）・Android アプリ",
+		category: "アプリ",
 	},
 ];
 

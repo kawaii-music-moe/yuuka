@@ -6,6 +6,7 @@
 //! [`NullBackup`] へ縮退する。DAG: `google → web, db, core`。
 
 pub mod backup;
+pub mod bot_package;
 pub mod http;
 pub mod ports;
 pub mod repo;

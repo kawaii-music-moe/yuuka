@@ -58,7 +58,13 @@ function refresh() {
 	{:else if bot && canEdit}
 		<BotNameCard {botId} {bot} onsaved={refresh} />
 		<BotAttributeCard {botId} {bot} onchanged={refresh} />
-		<ShareCard {botId} />
+		<!-- パーソナル秘書は個人用のため共有しない（汎用モードだけ共有できる） -->
+		{#if bot.preset === "mcp_assistant"}
+			<!-- パーソナル秘書は個人用のため共有しない（汎用モードだけ共有できる） -->
+		{#if bot.preset === "mcp_assistant"}
+			<ShareCard {botId} />
+		{/if}
+		{/if}
 	{:else}
 		<p class="settings-page-note">この設定は Bot のオーナーだけが変更できます。</p>
 	{/if}

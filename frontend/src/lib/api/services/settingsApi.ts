@@ -104,6 +104,8 @@ export const settingsApi = {
 	getBackup: () =>
 		api.get<
 			ApiResponse & {
+				/** バックアップ用 PIN が設定済みか */
+				hasPin: boolean;
 				enabled: boolean;
 				folderId: string | null;
 				intervalHours: number;
@@ -117,7 +119,17 @@ export const settingsApi = {
 	/** POST /api/settings/backup/trigger — 手動バックアップ実行 */
 	triggerBackup: () =>
 		api.post<ApiResponse>("/api/settings/backup/trigger", {}, USER),
-	/** 所有する全Botと関連データをPIN暗号化した移行パッケージとして取得 */
-	downloadPackage: (pin: string) =>
-		api.downloadPost("/api/settings/package/download", { pin }),
+	/** POST /api/settings/backup/pin — バックアップ用 PIN をあらかじめ設定（置き換え） */
+	setBackupPin: (pin: string) =>
+		api.post<ApiResponse>("/api/settings/backup/pin", { pin }, USER),
+	/** 所有 Bot 1 つ分のバックアップ（設定済み PIN で暗号化）を取得 */
+	downloadBotBackup: (botId: string) =>
+		api.downloadPost("/api/settings/package/download", { botId }),
+	/** ダウンロードしたバックアップ（JSON の封筒）と PIN から新しい Bot を追加 */
+	importBotBackup: (pin: string, pkg: unknown) =>
+		api.post<ApiResponse & { botId: string; name: string }>(
+			"/api/settings/package/import",
+			{ pin, package: pkg },
+			USER,
+		),
 };

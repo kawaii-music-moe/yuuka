@@ -37,9 +37,6 @@ type Loader = () => Promise<{ default: Component<Record<string, never>> }>;
 // §8 タブ → loader 完全網羅マップ（統合契約: キー集合は不変に保つ）。
 const TAB_LOADERS: Record<BotTab, Loader> = {
 	dashboard: () => import("./BotDashboard.svelte"),
-	tasks: () => import("./BotTasks.svelte"),
-	schedules: () => import("./BotSchedules.svelte"),
-	expenses: () => import("./BotExpenses.svelte"),
 	reminders: () => import("./BotReminders.svelte"),
 	personal: () => import("./BotPersonal.svelte"),
 	profile: () => import("./BotProfile.svelte"),
@@ -60,22 +57,13 @@ let { tab = DEFAULT_BOT_TAB }: { tab?: BotTab } = $props();
 // §8 プリセット別タブフィルタ（旧 app.js:157-170）。
 // 2階層化: 設定系（$lib/botTabs の SETTINGS_CHILD_TABS）はサイドバーから外し
 // /bot/settings ハブへ集約（BotSettingsHub）。
-const SECRETARY_ONLY_TABS: BotTab[] = [
-	"tasks",
-	"schedules",
-	"expenses",
-	"reminders",
-	"personal",
-];
+const SECRETARY_ONLY_TABS: BotTab[] = ["reminders", "personal"];
 
 // サイドバー項目（日常機能のみ + 設定ハブ）。
 // 設定ハブ配下のタブ集合は $lib/botTabs の SETTINGS_CHILD_TABS（単一情報源）。
 const ALL_MENU: { tab: BotTab; label: string; icon: string }[] = [
 	{ tab: "dashboard", label: "一般情報", icon: "info" },
-	{ tab: "tasks", label: "タスク管理", icon: "checklist" },
-	{ tab: "schedules", label: "予定スケジュール", icon: "calendar_today" },
 	{ tab: "reminders", label: "リマインダー", icon: "alarm" },
-	{ tab: "expenses", label: "経費・収支管理", icon: "payments" },
 	{ tab: "personal", label: "メモ・連絡先", icon: "contacts" },
 	{ tab: "settings", label: "Bot設定", icon: "settings" },
 ];
@@ -84,9 +72,6 @@ const ALL_MENU: { tab: BotTab; label: string; icon: string }[] = [
 // 設定ハブ配下のタブはハブの行ラベル（$lib/botTabs）をそのまま見出しにする。
 const TAB_TITLES: Partial<Record<BotTab, string>> = {
 	dashboard: "ダッシュボード",
-	tasks: "タスク管理",
-	schedules: "予定スケジュール",
-	expenses: "家計管理",
 	reminders: "リマインダー",
 	personal: "メモ・連絡先",
 	settings: "Bot設定",
@@ -280,10 +265,11 @@ const themeTitle = $derived(
 						{title}
 					{/if}
 				</h2>
-				{#if $headerExtra}
-					<div class="header-extra">{@render $headerExtra()}</div>
-				{/if}
 			</div>
+			<!-- ページ内タブ等。タイトル行の下に全幅で置き、スマホでも左端（☰ の下）から並べる -->
+			{#if $headerExtra}
+				<div class="header-extra">{@render $headerExtra()}</div>
+			{/if}
 		</header>
 
 		<div class="content-view-container">
@@ -363,12 +349,15 @@ const themeTitle = $derived(
 		margin: 0 2px;
 	}
 	.header-extra {
-		margin-top: 4px;
+		flex-basis: 100%;
+		min-width: 0;
 	}
 	/* 差し込んだタブの選択下線をヘッダーの罫線に揃える */
 	.top-header.has-extra {
 		padding-bottom: 0;
-		align-items: flex-start;
+		align-items: center;
+		flex-wrap: wrap;
+		row-gap: 4px;
 	}
 	/* ☰ はタブ行ではなくタイトル行の中央に揃える（h2 と同じ行高） */
 	.top-header.has-extra .menu-toggle {

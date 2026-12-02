@@ -121,7 +121,7 @@ import { goto } from "$lib/router";
 			<button
 				type="button"
 				class="btn btn-secondary usage-back-btn"
-				onclick={() => goto("/bot/tasks")}>閉じる</button
+				onclick={() => goto("/")}>閉じる</button
 			>
 		</div>
 	</div>

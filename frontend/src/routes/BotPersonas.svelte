@@ -372,4 +372,12 @@ onDestroy(() => {
 	.persona-row-actions :global(.btn-icon.persona-action-delete:hover) {
 		color: var(--color-error);
 	}
+	/* スマホでは .card-item が左右の余白を 0 にする一方、margin: 0 -12px は残るため
+	   行の中身が画面端に付く。左右の余白を戻す。 */
+	@media (max-width: 768px) {
+		.persona-row {
+			padding-left: 12px;
+			padding-right: 12px;
+		}
+	}
 </style>

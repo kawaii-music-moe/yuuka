@@ -21,8 +21,10 @@
 }
 
 .home-nav-logo {
-	font-size: 22px !important;
-	color: var(--color-primary);
+	width: 28px;
+	height: 28px;
+	border-radius: 8px;
+	flex-shrink: 0;
 }
 
 .home-nav-title {

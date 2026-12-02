@@ -1474,6 +1474,18 @@ async fn change_attributes(
     else {
         return bad_request("不明なプリセットです。");
     };
+    // パーソナル秘書は共有できない。共有中（承認待ち含む）のまま秘書へ切り替えさせない。
+    if preset == BotPresetId::Secretary {
+        let shares = match bot_repo::list_shares_for_bot(&db, &bot.id).await {
+            Ok(s) => s,
+            Err(_) => return server_error(),
+        };
+        if shares.iter().any(|s| s.status != "revoked") {
+            return bad_request(
+                "パーソナル秘書は共有できません。先に共有メンバーを取り消してから変更してください。",
+            );
+        }
+    }
 
     let ok = match preset::apply_bot_preset(&db, &bot.id, preset).await {
         Ok(v) => v,
