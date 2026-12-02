@@ -95,6 +95,10 @@ fn main() -> eframe::Result<()> {
         // 起動直後はログインビュー（パネル大）。ready 後に Overlay へ縮小する（app.rs が制御）。
         .with_inner_size(app::PANEL_WINDOW_SIZE)
         .with_min_inner_size([app::ORB_WINDOW_SIZE, app::ORB_WINDOW_SIZE]);
+    let viewport = match app_icon() {
+        Some(icon) => viewport.with_icon(icon),
+        None => viewport,
+    };
 
     let native_options = eframe::NativeOptions {
         viewport,
@@ -113,6 +117,26 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app::YuukaApp::new(settings, ui_tx, net_rx)))
         }),
     )
+}
+
+/// ウィンドウアイコン（clients/pwa/public/icons/app-icon.svg を 256px で書き出したもの）。
+fn app_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../assets/icon.png");
+    match image::load_from_memory_with_format(bytes, image::ImageFormat::Png) {
+        Ok(img) => {
+            let rgba = img.into_rgba8();
+            let (width, height) = rgba.dimensions();
+            Some(egui::IconData {
+                rgba: rgba.into_raw(),
+                width,
+                height,
+            })
+        }
+        Err(e) => {
+            log::warn!("failed to decode app icon: {e}");
+            None
+        }
+    }
 }
 
 /// tokio ランタイムを専用スレッドで起動し、Net オーケストレータ（[`net::run`]）を回す。

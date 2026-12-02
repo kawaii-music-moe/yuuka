@@ -30,6 +30,37 @@ export type DesktopInfoResponse = ApiResponse & {
 	version?: string;
 };
 
+/**
+ * Android アプリ（APK）の配布情報。`/android/version.json` は Gateway 契約外の静的ファイル
+ * （`crates/yuuka-web/src/static_files.rs` の `serve_android`）なのでエンベロープなしで直接取得する。
+ */
+export type AndroidInfo = {
+	versionName: string;
+	versionCode: number;
+	size: number;
+};
+
+export const ANDROID_APK_URL = "/android/agent-desk.apk";
+
+function isAndroidInfo(value: unknown): value is AndroidInfo {
+	if (!value || typeof value !== "object") return false;
+	const info = value as Record<string, unknown>;
+	return (
+		typeof info.versionName === "string" &&
+		typeof info.versionCode === "number" &&
+		typeof info.size === "number"
+	);
+}
+
+/** 未配置（404）や形の合わない応答は null。 */
+async function androidInfo(): Promise<AndroidInfo | null> {
+	const res = await fetch("/android/version.json", { cache: "no-store" });
+	if (res.status === 404) return null;
+	if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+	const body: unknown = await res.json();
+	return isAndroidInfo(body) ? body : null;
+}
+
 export const deviceApi = {
 	// ── デバイス管理 ──
 	/** GET /api/devices — 登録済みデバイス一覧（device_name/current 形状） */
@@ -41,6 +72,8 @@ export const deviceApi = {
 	// ── デスクトップ配布 ──
 	/** GET /api/desktop/info — Windows 版バイナリの配布状況 */
 	desktopInfo: () => api.get<DesktopInfoResponse>("/api/desktop/info", USER),
+	/** GET /android/version.json — Android 版 APK の配布状況（未配置なら null） */
+	androidInfo,
 
 	// ── デバイス認可（ブラウザ側の承認操作） ──
 	/** POST /api/auth/device/lookup — 承認前に端末名と発行からの経過秒を確認（ログイン必須） */

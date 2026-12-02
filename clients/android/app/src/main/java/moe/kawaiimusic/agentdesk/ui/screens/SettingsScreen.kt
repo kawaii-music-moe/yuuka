@@ -24,9 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import moe.kawaiimusic.agentdesk.data.Agent
 import moe.kawaiimusic.agentdesk.data.AgentGateway
-import moe.kawaiimusic.agentdesk.data.AgentStore
 import moe.kawaiimusic.agentdesk.data.AgentSettings
 import moe.kawaiimusic.agentdesk.data.GEMINI_MODELS
 import moe.kawaiimusic.agentdesk.ui.components.AccentBox
@@ -40,7 +38,7 @@ import moe.kawaiimusic.agentdesk.ui.components.rememberSavedNotice
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 
 @Composable
-fun SettingsScreen(gateway: AgentGateway, agents: AgentStore) {
+fun SettingsScreen(gateway: AgentGateway) {
     var settings by remember { mutableStateOf<AgentSettings?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
@@ -123,25 +121,6 @@ fun SettingsScreen(gateway: AgentGateway, agents: AgentStore) {
                 { settings = current.copy(persona = it) },
                 label = { Text("エージェントの口調・振る舞い") },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
-            )
-        }
-        Section("エージェント") {
-            // 切り替えは保存ボタンを待たずに即時反映する（画面が作り直され、新しいエージェントの設定を読み直す）。
-            val list = agents.agents
-            val options = list.ifEmpty { listOf(Agent(agents.selectedId, agents.selectedId)) }
-            SelectField(
-                "使用するエージェント",
-                options.firstOrNull { it.id == agents.selectedId } ?: options.first(),
-                options,
-                { agents.select(it.id) },
-                Modifier.fillMaxWidth(),
-                display = { it.name },
-                enabled = list.size >= 2,
-            )
-            Text(
-                "切り替えるとすぐに反映され、チャットや Todo などはそのエージェントのデータになります。選択はこの端末だけに保存されます。",
-                fontSize = 12.sp,
-                color = AgentColors.TextMedium,
             )
         }
         Section("この端末") { DeviceSection() }
