@@ -208,8 +208,7 @@ pub async fn list_owned_bots(db: &Db, user_id: &str) -> Result<Vec<(String, Stri
             let rows = stmt
                 .query_map(params![uid], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(map_sqlite)?;
-            let out = rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite);
-            out
+            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
         })
         .await
 }
@@ -652,8 +651,7 @@ fn table_columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<ColumnI
             is_pk: r.get::<_, i64>(5)? != 0,
         })
     })?;
-    let out = rows.collect();
-    out
+    rows.collect()
 }
 
 fn user_exists(conn: &Connection, user_id: &str) -> rusqlite::Result<bool> {
