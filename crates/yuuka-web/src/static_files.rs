@@ -389,7 +389,7 @@ const PWA_SHELL_ROUTES: [&str; 8] = [
 /// - **ハッシュ資産**: `/assets/*` → [`is_hashed_asset`] 判定で `immutable` 長期キャッシュ、
 ///   それ以外・未存在は `no-cache`/404
 /// - **Android アプリ**: `/android/agent-desk.apk`・`/android/version.json`（`pwa_dist/android/` 配下。
-///   本番デプロイ（`deploy/prod/deploy-develop.sh`）が生成。無ければ 404。PWA の設定画面からダウンロードする）
+///   本番デプロイ（`deploy/prod/deploy-develop.sh`）が生成。無ければ 404。PWA の設定画面と管理画面の端末ページからダウンロードする）
 ///
 /// 本関数は**明示 `route`/`nest_service` のみ**を積み、[`mount_static`]（admin SPA・
 /// `fallback_service` ベース）とは独立に同一ルータへ組み合わせられる: axum は明示ルートを
