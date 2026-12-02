@@ -19,6 +19,7 @@ yuuka-finance.workspace = true         # FinanceService（記帳・D02）・Expe
 yuuka-schedule.workspace = true        # ScheduleService（登録・D03）・ScheduleRepo（一覧）
 yuuka-personal.workspace = true        # ContextNoteService（共有ノート・D02）
 yuuka-persona.workspace = true         # PersonaRepo 再利用
+yuuka-device.workspace = true          # 端末連携（`/api/client/device/*`・返信の通知）
 axum.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

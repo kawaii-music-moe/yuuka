@@ -11,6 +11,7 @@ description = "yuuka 常駐サービス群（reminder/todo-recurrence/payment/bi
 yuuka-core.workspace = true
 yuuka-db.workspace = true
 yuuka-web.workspace = true
+yuuka-device.workspace = true             # 通知を Android アプリへも届ける（常駐接続のハブ）
 # cron 横断走査を CronScan で持つドメイン crate（reminder/todo/schedule/personal/playbook）。
 yuuka-reminder.workspace = true
 yuuka-todo.workspace = true

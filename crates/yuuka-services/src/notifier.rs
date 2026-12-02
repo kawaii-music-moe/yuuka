@@ -121,7 +121,31 @@ impl DefaultTargetNotifier {
 
 #[async_trait]
 impl Notifier for DefaultTargetNotifier {
-    async fn send(&self, mut notification: Notification) -> bool {
+    async fn send(&self, notification: Notification) -> bool {
+        // 届けられた通知は Android アプリ（常駐接続中の端末）にも出す。配信に失敗した通知は呼び出し側が
+        // 次 tick で再試行するので、そのたびに端末へ重ねて出さないよう、成功したときだけ積む。
+        let mirror = notification.clone();
+        let delivered = self.deliver(notification).await;
+        if delivered {
+            let body = crate::inbox::render(&mirror);
+            let title = mirror
+                .embeds
+                .iter()
+                .find_map(|e| e.title.as_deref().map(str::trim).filter(|t| !t.is_empty()))
+                .unwrap_or("お知らせ");
+            yuuka_device::DeviceHub::global().notify(
+                mirror.user_id.as_str(),
+                mirror.bot_id.as_str(),
+                title,
+                &body,
+            );
+        }
+        delivered
+    }
+}
+
+impl DefaultTargetNotifier {
+    async fn deliver(&self, mut notification: Notification) -> bool {
         let setting = user_notify_target(&self.db, notification.user_id.as_str()).await;
         // 通知先を Web にしている利用者（Discord 未連携の既定）には、送信先の指定にかかわらず受信箱へ届ける。
         // Discord の DM・チャンネルはその利用者の Discord ID が無いと送れないため。
@@ -250,6 +274,52 @@ mod tests {
             .with_target(NotifyTarget::Web);
         assert!(notifier.send(n).await);
         assert_eq!(rec.count(), 0);
+    }
+
+    /// 届いた通知だけを Android アプリ（端末連携のハブ）にも積む。失敗した通知は積まない（再試行で重ねない）。
+    #[tokio::test]
+    async fn delivered_notifications_are_mirrored_to_the_device_hub() {
+        let hub = yuuka_device::DeviceHub::global();
+        let (db, _dir) = seeded_db("");
+        let user = "device-mirror-user";
+        insert_user(&db, user, "dm", None).await;
+        let first = hub
+            .poll(
+                user,
+                None,
+                None,
+                std::time::Duration::ZERO,
+                Default::default(),
+            )
+            .await;
+
+        let failing =
+            DefaultTargetNotifier::new(db.clone(), Arc::new(RecordingNotifier::new(false)));
+        let n = Notification::text(UserId::new(user), BotId::new("b"), "失敗");
+        assert!(!failing.send(n).await);
+
+        let ok = DefaultTargetNotifier::new(db, Arc::new(RecordingNotifier::new(true)));
+        let n = Notification::text(UserId::new(user), BotId::new("b"), "届いた");
+        assert!(ok.send(n).await);
+
+        let polled = hub
+            .poll(
+                user,
+                Some(&first.boot_id),
+                Some(first.cursor),
+                std::time::Duration::ZERO,
+                Default::default(),
+            )
+            .await;
+        let events: Vec<_> = polled.events.into_iter().map(|e| e.event).collect();
+        assert_eq!(
+            events,
+            vec![yuuka_device::DeviceEvent::Notification {
+                title: "お知らせ".to_owned(),
+                body: "届いた".to_owned(),
+                bot_id: "b".to_owned(),
+            }]
+        );
     }
 
     #[tokio::test]

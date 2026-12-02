@@ -40,7 +40,7 @@ pub(crate) async fn store(db: &Db, notification: &Notification) -> bool {
 }
 
 /// 本文と Embed（タイトル・説明・フィールド・フッター）を 1 つのテキストにする。
-fn render(notification: &Notification) -> String {
+pub(crate) fn render(notification: &Notification) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !notification.content.trim().is_empty() {
         parts.push(notification.content.trim().to_owned());

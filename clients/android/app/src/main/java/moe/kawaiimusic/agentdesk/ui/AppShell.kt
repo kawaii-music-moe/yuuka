@@ -72,6 +72,7 @@ import moe.kawaiimusic.agentdesk.ui.components.AgentAvatar
 import moe.kawaiimusic.agentdesk.ui.components.AgentPicker
 import moe.kawaiimusic.agentdesk.ui.components.PageState
 import moe.kawaiimusic.agentdesk.ui.components.openInBrowser
+import moe.kawaiimusic.agentdesk.ui.screens.AlarmScreen
 import moe.kawaiimusic.agentdesk.ui.screens.CalendarScreen
 import moe.kawaiimusic.agentdesk.ui.screens.ChatScreen
 import moe.kawaiimusic.agentdesk.ui.screens.ChatViewModel
@@ -232,6 +233,7 @@ private fun AgentNavHost(
     val context = LocalContext.current
     val gateway = container.gateway
     val navigate: (Screen) -> Unit = { nav.go(it) }
+    DeviceLinkEffects(container, agents) { nav.go(it) }
     NavHost(nav, startDestination = Screen.Chat.pattern, modifier = modifier) {
         Screen.entries.forEach { screen ->
             composable(
@@ -246,6 +248,7 @@ private fun AgentNavHost(
                         Screen.Finance -> FinanceScreen(gateway)
                         Screen.Notes -> NotesScreen(gateway)
                         Screen.Settings -> SettingsScreen(gateway, agents)
+                        Screen.Alarm -> AlarmScreen()
                         Screen.Chat -> ChatScreen(
                             viewModel = viewModel(key = "chat-${agents.selectedId}") { ChatViewModel(gateway, context.contentResolver, SpeechInput(context.applicationContext)) },
                             agent = agents.selected,

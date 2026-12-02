@@ -23,6 +23,7 @@ yuuka-schedule.workspace = true
 yuuka-client-api.workspace = true      # /api/client/* — PWA 用 API（issue #33 port）
 yuuka-timeline.workspace = true
 yuuka-reminder.workspace = true
+yuuka-device.workspace = true          # 端末連携のツール（位置情報・アラーム）
 yuuka-personal.workspace = true
 yuuka-credential.workspace = true
 yuuka-playbook.workspace = true

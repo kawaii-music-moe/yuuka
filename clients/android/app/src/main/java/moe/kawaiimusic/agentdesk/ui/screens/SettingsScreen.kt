@@ -144,6 +144,7 @@ fun SettingsScreen(gateway: AgentGateway, agents: AgentStore) {
                 color = AgentColors.TextMedium,
             )
         }
+        Section("この端末") { DeviceSection() }
     }
 }
 

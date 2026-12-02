@@ -2,6 +2,7 @@ package moe.kawaiimusic.agentdesk.ui
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -16,6 +17,8 @@ enum class Screen(val route: String, val path: String, val title: String) {
     Finance("finance", "/finance", "家計"),
     Notes("notes", "/notes", "共有ノート"),
     Chat("chat", "/chat", "チャット"),
+    // 端末のアラーム（Android アプリだけの画面。PWA には無い）。
+    Alarm("alarm", "/alarm", "アラーム"),
     // 音声で話す画面（読み上げ・ハンズフリー）。いい形が決まるまでメニューからは外しているが、処理は残してある。
     // 音声入力はチャットの入力欄のマイクに統合した（文字起こしして、そのままチャットとして送る）。
     Voice("voice", "/voice", "音声で話す"),
@@ -49,5 +52,6 @@ val MenuItems = listOf(
     MenuItem(Screen.Calendar, Icons.Outlined.CalendarMonth, "予定"),
     MenuItem(Screen.Finance, Icons.Outlined.AccountBalanceWallet, "家計"),
     MenuItem(Screen.Notes, Icons.Outlined.Description, "共有ノート"),
+    MenuItem(Screen.Alarm, Icons.Outlined.Alarm, "アラーム"),
     MenuItem(Screen.Settings, Icons.Outlined.Settings, "設定"),
 )

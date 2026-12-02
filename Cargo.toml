@@ -27,6 +27,7 @@ members = [
     "crates/yuuka-client-api",
     "crates/yuuka-timeline",
     "crates/yuuka-reminder",
+    "crates/yuuka-device",
     "crates/yuuka-personal",
     "crates/yuuka-credential",
     "crates/yuuka-playbook",
@@ -156,6 +157,7 @@ yuuka-schedule   = { path = "crates/yuuka-schedule" }
 yuuka-client-api = { path = "crates/yuuka-client-api" }
 yuuka-timeline   = { path = "crates/yuuka-timeline" }
 yuuka-reminder   = { path = "crates/yuuka-reminder" }
+yuuka-device     = { path = "crates/yuuka-device" }
 yuuka-personal   = { path = "crates/yuuka-personal" }
 yuuka-credential = { path = "crates/yuuka-credential" }
 yuuka-playbook   = { path = "crates/yuuka-playbook" }
