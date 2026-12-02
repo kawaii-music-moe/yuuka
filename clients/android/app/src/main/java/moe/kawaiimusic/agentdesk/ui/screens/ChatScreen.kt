@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import coil.compose.AsyncImage
 import moe.kawaiimusic.agentdesk.data.Agent
 import moe.kawaiimusic.agentdesk.data.ChatMessage
@@ -92,9 +94,14 @@ fun ChatScreen(
     token: () -> String?,
 ) {
     val listState = rememberLazyListState()
+    // 一覧は下端（index 0 = 最新）に固定しているので、最新へ戻すのは先頭への移動。
     LaunchedEffect(viewModel.scrollSignal, viewModel.sending) {
-        val count = viewModel.messages.size + if (viewModel.sending) 1 else 0
-        if (count > 0) listState.animateScrollToItem(count - 1)
+        if (listState.layoutInfo.totalItemsCount > 0) listState.animateScrollToItem(0)
+    }
+    // 画面に戻るたびに日付を確かめ、0 時を過ぎていれば今日の分（空のチャット欄）にする。
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refreshIfNewDay()
+        onPauseOrDispose { }
     }
     val openReference: (ChatReference) -> Unit = { ref -> Screen.fromHref(ref.href)?.let { navigate(it, true) } }
 
@@ -107,30 +114,62 @@ fun ChatScreen(
                 "共有ノート",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.clickable { navigate(Screen.Notes, false) },
+                // チャットから開いたノートは、保存するとチャットへ戻る。
+                modifier = Modifier.clickable { navigate(Screen.Notes, true) },
             )
         }
         Divider()
         Box(Modifier.padding(horizontal = 16.dp)) { PageState(viewModel.loading, viewModel.error) }
-        LazyColumn(
-            state = listState,
+        ChatMessageList(
+            messages = if (viewModel.loading) emptyList() else viewModel.messages,
+            agent = agent,
+            listState = listState,
+            openReference = openReference,
+            resolveUrl = resolveUrl,
+            token = token,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(15.dp),
-        ) {
-            if (!viewModel.loading) {
-                items(viewModel.messages, key = { it.id }) { message ->
-                    MessageRow(message, agent, openReference, resolveUrl, token)
-                }
-                if (viewModel.sending) {
-                    item(key = "typing") { Typing(describeChatActivity(agent?.name, viewModel.activity), viewModel.slow) }
-                }
-            }
-        }
+            bottom = if (!viewModel.loading && viewModel.sending) {
+                { Typing(describeChatActivity(agent?.name, viewModel.activity), viewModel.slow) }
+            } else {
+                null
+            },
+        )
         Composer(viewModel)
     }
     // 画面を離れたら聞き取りを止める。
     DisposableEffect(viewModel) { onDispose { viewModel.stopListening() } }
+}
+
+/**
+ * 発言の一覧（チャットと過去の会話で共通）。
+ *
+ * 最新の発言を下端に固定する（`reverseLayout`・index 0 が最新）。上から順に並べて最後の発言へスクロール
+ * していた頃は、Markdown や画像の高さが後から決まるたびに見ている位置がずれ、キーボードの開閉でも跳ねていた。
+ * 下端を基準にすると、高さが変わるのは見ている位置より上（画面外）の発言だけになる。
+ */
+@Composable
+internal fun ChatMessageList(
+    messages: List<ChatMessage>,
+    agent: Agent?,
+    listState: LazyListState,
+    openReference: (ChatReference) -> Unit,
+    resolveUrl: (String) -> String,
+    token: () -> String?,
+    modifier: Modifier = Modifier,
+    bottom: (@Composable () -> Unit)? = null,
+) {
+    LazyColumn(
+        state = listState,
+        modifier = modifier,
+        reverseLayout = true,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(15.dp, Alignment.Bottom),
+    ) {
+        if (bottom != null) item(key = "typing") { bottom() }
+        items(messages.asReversed(), key = { it.id }) { message ->
+            MessageRow(message, agent, openReference, resolveUrl, token)
+        }
+    }
 }
 
 @Composable

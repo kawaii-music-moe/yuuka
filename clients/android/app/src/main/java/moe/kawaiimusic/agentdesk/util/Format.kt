@@ -5,6 +5,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.YearMonth
+import java.time.ZoneOffset
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -57,3 +58,20 @@ fun localMonthKey(month: YearMonth): String = month.toString()
 
 /** `2026年9月`。 */
 fun monthLabel(month: YearMonth): String = "${month.year}年${month.monthValue}月"
+
+/** 過去の会話の日付の見出し（`2026年12月2日（水）`）。`day` は `YYYY-MM-DD`。 */
+fun archiveDayLabel(day: String): String {
+    val date = LocalDate.parse(day)
+    return "${date.year}年${date.monthValue}月${date.dayOfMonth}日（${date.dayOfWeek.getDisplayName(TextStyle.SHORT, JA)}）"
+}
+
+/**
+ * 過去の会話で最初に出す日。発言のある日（新しい順）のうち、今日より前の最新の日（今日の分はチャット欄で読める）。
+ * 今日しか無ければ今日、何も無ければ null。
+ */
+fun defaultArchiveDay(days: List<String>, today: String): String? = days.firstOrNull { it < today } ?: days.firstOrNull()
+
+/** DatePicker の日付（UTC の 0 時のエポックミリ秒）と `YYYY-MM-DD` の相互変換。 */
+fun dayToEpochMillis(day: String): Long = LocalDate.parse(day).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+fun epochMillisToDay(millis: Long): String = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate().toString()

@@ -21,8 +21,18 @@ import { request, requestBytes, requestEmpty } from "./http";
 const clientRequest = <T>(path: string, init?: RequestInit) =>
 	request<T>(withSelectedAgent(path), init);
 
-const listChatMessages = () =>
-	clientRequest<ChatMessage[]>("/api/client/chat/messages");
+// 既定は今日（サーバーのローカル暦）の分。`date`（YYYY-MM-DD）でその日の分。
+const listChatMessages = (date?: string) =>
+	clientRequest<ChatMessage[]>(
+		date
+			? `/api/client/chat/messages?date=${encodeURIComponent(date)}`
+			: "/api/client/chat/messages",
+	);
+// 応答待ちのポーリング: sinceId より後の発言を日付に関係なく取る（0 時をまたいだ応答も拾う）。
+const listChatMessagesAfter = (sinceId: string) => () =>
+	clientRequest<ChatMessage[]>(
+		`/api/client/chat/messages?sinceId=${encodeURIComponent(sinceId)}`,
+	);
 const getChatActivity = () =>
 	clientRequest<ChatActivity>("/api/client/chat/activity");
 
@@ -80,6 +90,7 @@ export const httpAgentGateway: AgentGateway = {
 			body: JSON.stringify(image),
 		}),
 	listChatMessages,
+	listChatDays: () => clientRequest<string[]>("/api/client/chat/days"),
 	// 202 Accepted（応答はバックグラウンド生成）→ 履歴を sinceId 起点でポーリングして完了を検知する。
 	sendChatMessage: async (
 		content: string,
@@ -95,7 +106,7 @@ export const httpAgentGateway: AgentGateway = {
 			},
 		);
 		return pollForChatReply({
-			listMessages: listChatMessages,
+			listMessages: listChatMessagesAfter(accepted.sinceId),
 			getActivity: getChatActivity,
 			sinceId: accepted.sinceId,
 			...options,
@@ -103,7 +114,7 @@ export const httpAgentGateway: AgentGateway = {
 	},
 	waitForChatReply: (sinceId: string, options?: ChatWaitOptions) =>
 		pollForChatReply({
-			listMessages: listChatMessages,
+			listMessages: listChatMessagesAfter(sinceId),
 			getActivity: getChatActivity,
 			sinceId,
 			...options,

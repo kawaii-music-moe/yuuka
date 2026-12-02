@@ -43,7 +43,13 @@ export interface AgentGateway {
 	 * 形式不正・キー未設定（400）・読み取れない（422）・レート制限（429）等は `ApiError`（`serverMessage` に案内文）で失敗する。
 	 */
 	scanReceipt(image: ReceiptImage): Promise<ReceiptDraft>;
-	listChatMessages(): Promise<ChatMessage[]>;
+	/**
+	 * チャットの発言を古い順に返す。`date`（YYYY-MM-DD・ローカル暦日）を省くとサーバーの今日の分
+	 * （チャット欄は毎日 0 時に空になる）。過去の会話の閲覧では日付を指定する。
+	 */
+	listChatMessages(date?: string): Promise<ChatMessage[]>;
+	/** チャットの発言がある日（YYYY-MM-DD）を新しい順に返す（過去の会話の日付選択用）。 */
+	listChatDays(): Promise<string[]>;
 	/**
 	 * メッセージ（本文と添付）を送り、エージェントの応答が届くまで待って返す。本文が空でも添付があれば送れる。サーバーは重いターンを非同期実行する
 	 * （`202` + 履歴のポーリング）ため、この呼び出しは数十秒〜数分かかりうる。`onTick` で待機中の
