@@ -25,6 +25,10 @@ const composer = ref<InstanceType<typeof ChatComposer>>();
 const { loading, error, run } = useAsyncState();
 const sending = ref(false);
 const slow = ref(false);
+// 停止ボタンを押してから、取り消しが届くまで。
+const stopping = ref(false);
+// 直前に送った本文と添付（取り消したら入力欄へ戻して、直して送り直せるようにする）。
+let lastSent: { content: string; files: File[] } | undefined;
 // 応答待ちの進行状況（「〇〇が入力中...」「〇〇が△△を呼び出し中...」）。
 const activity = ref<ChatActivity>();
 const typingLabel = computed(() =>
@@ -74,6 +78,8 @@ async function awaitReply(
 	} finally {
 		if (pending === controller) {
 			sending.value = false;
+			stopping.value = false;
+			lastSent = undefined;
 			slow.value = false;
 			activity.value = undefined;
 			pending = undefined;
@@ -127,6 +133,7 @@ async function load() {
 async function send({ content, files }: { content: string; files: File[] }) {
 	if (sending.value) return;
 	error.value = "";
+	lastSent = { content, files };
 	// 送信中の自分の発言は、添付をこの端末のファイルのまま（object URL で）表示しておく。
 	const localFiles = files.map((file, index) => ({
 		id: `local-${index}`,
@@ -166,6 +173,32 @@ async function send({ content, files }: { content: string; files: File[] }) {
 		}
 	}
 }
+/**
+ * 応答待ちのターンを取り消す（間違えて送ったとき）。サーバーは取り消した旨の通知を返すので、応答待ちはそれを受け取って終わる。
+ * 送った直後（サーバーが受け付ける前）は取り消す対象がまだ無いので、少し待って何度か試す。
+ */
+async function stop() {
+	if (!sending.value || stopping.value) return;
+	stopping.value = true;
+	error.value = "";
+	const sent = lastSent;
+	try {
+		for (let attempt = 0; attempt < 5 && sending.value; attempt++) {
+			if (await agentGateway.cancelChatTurn()) {
+				// 送った内容を入力欄へ戻す（リロード後に再開した応答待ちは、戻すものが無い）。
+				if (sent) composer.value?.restore(sent.content, sent.files);
+				lastSent = undefined;
+				return;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 700));
+		}
+		if (sending.value) error.value = "送信を取り消せませんでした。";
+		stopping.value = false;
+	} catch {
+		error.value = "送信を取り消せませんでした。";
+		stopping.value = false;
+	}
+}
 onMounted(() => {
 	load();
 	scheduleMidnight();
@@ -185,7 +218,7 @@ onBeforeUnmount(() => {
       <ChatMessageItem v-for="message in messages" :key="message.id" :message="message" />
       <div v-if="sending" class="typing" role="status"><span></span><span></span><span></span> {{ typingLabel }}<em v-if="slow">（時間がかかっています。しばらくお待ちください）</em></div>
     </div>
-    <ChatComposer ref="composer" :disabled="sending" @send="send" />
+    <ChatComposer ref="composer" :disabled="sending" :busy="sending" :stopping="stopping" @send="send" @stop="stop" />
   </section>
 </template>
 <style scoped>

@@ -136,6 +136,53 @@ const chatMessages: ChatMessage[] = [
 const chatDelayMs = Number(process.env.MOCK_CHAT_DELAY_MS ?? 2500);
 // 同一ユーザーの同時ターンは 409（本番の InFlightTurns と同じ挙動）。
 let turnInFlight = false;
+// 応答を返すタイマー（送信の取り消しで止める）。
+let pendingTurn: ReturnType<typeof setTimeout> | undefined;
+
+// デイリータイムライン（本番は `/api/timeline/*`・`{ success, ... }` の封筒）。モックでは Bot で分けずメモリに置く。
+type MockPlan = {
+	id: number;
+	date: string;
+	start_time: string | null;
+	end_time: string | null;
+	type: string;
+	title: string;
+	description: string | null;
+	transit_from: string | null;
+	transit_to: string | null;
+	transit_line: string | null;
+};
+type MockRecord = {
+	id: number;
+	date: string;
+	recorded_at: string;
+	type: string;
+	title: string | null;
+	content: string | null;
+	amount: number | null;
+	expense_category: string | null;
+	media_path: string | null;
+	media_type: string | null;
+	location: string | null;
+};
+let timelineSeq = 0;
+const timelinePlans: MockPlan[] = [
+	{
+		id: ++timelineSeq,
+		date: localDay(new Date()),
+		start_time: "09:00",
+		end_time: "10:00",
+		type: "event",
+		title: "朝のミーティング",
+		description: null,
+		transit_from: null,
+		transit_to: null,
+		transit_line: null,
+	},
+];
+const timelineRecords: MockRecord[] = [];
+const orNull = (value: unknown) =>
+	typeof value === "string" && value.trim() ? value.trim() : null;
 
 // 添付ファイルのモック用に、依存なしで小さな PNG（グラデーションのバナー）を生成する。
 const crcTable = Array.from({ length: 256 }, (_, n) => {
@@ -667,6 +714,94 @@ createServer(async (req, res) => {
 		});
 		return res.end(file.bytes);
 	}
+	if (req.method === "POST" && apiPath === "/api/chat/cancel") {
+		if (!turnInFlight) return json(res, { cancelled: false });
+		clearTimeout(pendingTurn);
+		chatMessages.push({
+			id: nextChatId(),
+			role: "agent",
+			content: "送信を取り消しました。",
+			createdAt: new Date().toISOString(),
+		});
+		turnInFlight = false;
+		return json(res, { cancelled: true });
+	}
+	if (url.pathname.startsWith("/api/timeline/")) {
+		const botId = url.searchParams.get("botId")?.trim();
+		if (!botId || botId === "system_default")
+			return json(res, { success: false, message: "agent required" }, 403);
+		const path = url.pathname.slice("/api/timeline".length);
+		const date = url.searchParams.get("date") ?? localDay(new Date());
+		if (req.method === "GET" && path === "/day")
+			return json(res, {
+				success: true,
+				blocks: timelinePlans
+					.filter((plan) => plan.date === date)
+					.sort((a, b) =>
+						(a.start_time ?? "").localeCompare(b.start_time ?? ""),
+					),
+				records: timelineRecords.filter((record) => record.date === date),
+			});
+		if (req.method === "GET" && path === "/neighbors") {
+			const days = [
+				...new Set(
+					[...timelinePlans, ...timelineRecords].map((item) => item.date),
+				),
+			].sort();
+			return json(res, {
+				success: true,
+				prev: days.filter((day) => day < date).at(-1) ?? null,
+				next: days.find((day) => day > date) ?? null,
+			});
+		}
+		if (req.method === "POST") {
+			const body = await read(req);
+			if (path === "/plan" || path === "/plan/update") {
+				const existing = timelinePlans.find((plan) => plan.id === body.id);
+				if (path === "/plan/update" && !existing)
+					return json(res, { success: false, message: "Not found" }, 404);
+				const plan: MockPlan = {
+					id: existing?.id ?? ++timelineSeq,
+					date: body.date ?? existing?.date,
+					start_time: orNull(body.startTime),
+					end_time: orNull(body.endTime),
+					type: body.type ?? existing?.type ?? "event",
+					title: body.title ?? existing?.title ?? "",
+					description: orNull(body.description),
+					transit_from: orNull(body.transitFrom),
+					transit_to: orNull(body.transitTo),
+					transit_line: orNull(body.transitLine),
+				};
+				if (existing) Object.assign(existing, plan);
+				else timelinePlans.push(plan);
+				return json(res, { success: true, block: plan });
+			}
+			if (path === "/record" || path === "/media") {
+				const record: MockRecord = {
+					id: ++timelineSeq,
+					date: body.date,
+					recorded_at: `${body.date} ${new Date().toTimeString().slice(0, 8)}`,
+					type: path === "/media" ? "media" : body.type,
+					title: orNull(body.title),
+					content: orNull(body.content),
+					amount: typeof body.amount === "number" ? body.amount : null,
+					expense_category: orNull(body.category),
+					media_path: null,
+					media_type: null,
+					location: orNull(body.location),
+				};
+				timelineRecords.push(record);
+				return json(res, { success: true, record });
+			}
+			if (path === "/plan/delete" || path === "/record/delete") {
+				const list = path === "/plan/delete" ? timelinePlans : timelineRecords;
+				const index = list.findIndex((item) => item.id === body.id);
+				if (index >= 0) list.splice(index, 1);
+				return json(res, { success: index >= 0 });
+			}
+		}
+		return json(res, { success: false, message: "Not found" }, 404);
+	}
 	if (apiPath === "/api/chat/messages") {
 		if (req.method === "POST") {
 			// 本番と同じ契約: 本文が空でも添付（{ name, mimeType, dataBase64 }）があれば受け付け、添付は履歴の files に載せる。
@@ -709,7 +844,7 @@ createServer(async (req, res) => {
 			});
 			turnInFlight = true;
 			const prompt = text || `添付ファイル ${files.length} 件`;
-			setTimeout(() => {
+			pendingTurn = setTimeout(() => {
 				chatMessages.push({
 					id: nextChatId(),
 					createdAt: new Date().toISOString(),

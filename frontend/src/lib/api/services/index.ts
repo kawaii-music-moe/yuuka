@@ -18,5 +18,4 @@ export { reminderApi } from "./reminderApi";
 export { scheduleApi } from "./scheduleApi";
 export { settingsApi } from "./settingsApi";
 export { taskApi } from "./taskApi";
-export { timelineApi } from "./timelineApi";
 export { webhookApi } from "./webhookApi";

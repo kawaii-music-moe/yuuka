@@ -124,7 +124,7 @@ fun <T> SelectField(
 /** `HH:MM` を選ぶ入力欄（PWA の `datetime-local` の時刻部分）。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TimeField(label: String, value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
+fun TimeField(label: String, value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier, clearable: Boolean = false) {
     var open by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     LaunchedEffect(interaction) {
@@ -136,7 +136,13 @@ fun TimeField(label: String, value: String, onValueChange: (String) -> Unit, mod
         readOnly = true,
         singleLine = true,
         label = { Text(label) },
-        trailingIcon = { Icon(Icons.Outlined.Schedule, contentDescription = null) },
+        trailingIcon = {
+            if (clearable && value.isNotEmpty()) {
+                IconButton(onClick = { onValueChange("") }) { Icon(Icons.Outlined.Close, contentDescription = "クリア") }
+            } else {
+                Icon(Icons.Outlined.Schedule, contentDescription = null)
+            }
+        },
         interactionSource = interaction,
         modifier = modifier,
     )

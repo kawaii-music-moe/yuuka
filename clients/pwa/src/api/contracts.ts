@@ -145,3 +145,78 @@ export type NewVoice = Pick<
 	Voice,
 	"name" | "caption" | "source" | "seconds" | "speakerModel" | "mask"
 > & { stateBase64: string };
+/** デイリータイムラインの計画の種類。 */
+export type TimelinePlanType = "event" | "task" | "transit" | "free";
+/** デイリータイムラインの記録の種類（`media` は写真・動画のアップロードで作る）。 */
+export type TimelineRecordType =
+	| "memo"
+	| "expense"
+	| "task_done"
+	| "media"
+	| "location";
+/**
+ * デイリータイムラインの計画（`GET /api/timeline/day` の `blocks`）。管理画面と共通の API なので、
+ * 項目名はサーバーの形（snake_case・数値 id）のまま。
+ */
+export type TimelinePlanBlock = {
+	id: number;
+	date: string;
+	start_time: string | null;
+	end_time: string | null;
+	type: string;
+	title: string;
+	description: string | null;
+	transit_from: string | null;
+	transit_to: string | null;
+	transit_line: string | null;
+};
+/** デイリータイムラインの記録（`records`）。`media_path` は `GET /api/timeline/media/:filename` のファイル名。 */
+export type TimelineRecord = {
+	id: number;
+	date: string;
+	recorded_at: string;
+	type: string;
+	title: string | null;
+	content: string | null;
+	amount: number | null;
+	expense_category: string | null;
+	media_path: string | null;
+	media_type: string | null;
+	location: string | null;
+};
+export type TimelineDay = {
+	blocks: TimelinePlanBlock[];
+	records: TimelineRecord[];
+};
+/** 前後で計画か記録のある最寄りの日（無い方向は null）。 */
+export type TimelineNeighbors = { prev: string | null; next: string | null };
+/** 計画の追加・編集。時刻は `HH:MM`。 */
+export type TimelinePlanInput = {
+	date: string;
+	type: TimelinePlanType;
+	title: string;
+	startTime?: string;
+	endTime?: string;
+	description?: string;
+	transitFrom?: string;
+	transitTo?: string;
+	transitLine?: string;
+};
+/** 記録の追加（写真・動画は `TimelineMediaInput`）。 */
+export type TimelineRecordInput = {
+	date: string;
+	type: Exclude<TimelineRecordType, "media">;
+	title?: string;
+	content?: string;
+	location?: string;
+	amount?: number;
+	category?: string;
+};
+/** 写真・動画の記録。`base64` はデータ URI の頭を除いた本体。 */
+export type TimelineMediaInput = {
+	date: string;
+	base64: string;
+	mimeType: string;
+	title?: string;
+	location?: string;
+};

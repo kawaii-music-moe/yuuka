@@ -69,6 +69,13 @@ class ChatViewModel(
     var slow by mutableStateOf(false)
         private set
 
+    /** 停止ボタンを押してから、取り消しが届くまで。 */
+    var stopping by mutableStateOf(false)
+        private set
+
+    /** 直前に送った本文と添付（取り消したら入力欄へ戻し、直して送り直せるようにする）。 */
+    private var lastSent: Pair<String, List<LocalFile>>? = null
+
     /** 応答待ちの進行状況（「〇〇が入力中...」「〇〇が△△を呼び出し中...」）。まだ取れていなければ null。 */
     var activity by mutableStateOf<ChatActivity?>(null)
         private set
@@ -180,6 +187,8 @@ class ChatViewModel(
             throw e
         } finally {
             sending = false
+            stopping = false
+            lastSent = null
             slow = false
             activity = null
             scrollSignal++
@@ -238,6 +247,7 @@ class ChatViewModel(
         pendingFiles.clear()
         composerError = ""
         error = ""
+        lastSent = content to files
         // 送信中の自分の発言は、添付をこの端末のファイルのまま表示しておく。
         val local = ChatMessage(
             id = "local-${System.currentTimeMillis()}",
@@ -270,6 +280,41 @@ class ChatViewModel(
                         error = "添付ファイルが大きすぎます。"
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * 応答待ちのターンを取り消す（間違えて送ったとき・入力欄の停止ボタン）。サーバーは取り消した旨の通知を返すので、
+     * 応答待ちはそれを受け取って終わる。送った直後（サーバーが受け付ける前）は取り消す対象がまだ無いので、少し待って何度か試す。
+     */
+    fun stop() {
+        if (!sending || stopping) return
+        stopping = true
+        error = ""
+        val sent = lastSent
+        viewModelScope.launch {
+            try {
+                repeat(5) {
+                    if (!sending) return@launch
+                    if (gateway.cancelChatTurn()) {
+                        // 送った内容を入力欄へ戻す（開き直して再開した応答待ちは、戻すものが無い）。
+                        if (sent != null && draft.isEmpty() && pendingFiles.isEmpty()) {
+                            draft = sent.first
+                            pendingFiles.addAll(sent.second)
+                        }
+                        lastSent = null
+                        return@launch
+                    }
+                    delay(700)
+                }
+                if (sending) error = "送信を取り消せませんでした。"
+                stopping = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "送信を取り消せませんでした。"
+                stopping = false
             }
         }
     }

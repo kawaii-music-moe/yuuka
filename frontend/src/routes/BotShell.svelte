@@ -28,7 +28,7 @@ import { currentUser } from "$lib/stores/session";
 import { theme, toggleTheme } from "$lib/stores/theme";
 import { pushToast } from "$lib/stores/toast";
 
-// §P1b ルート遅延ロード: 16タブの静的 import を loader マップに変換する。
+// §P1b ルート遅延ロード: 各タブの静的 import を loader マップに変換する。
 // Vite は各 import() を個別チャンク（BotDashboard-*.js 等）に分割するため、
 // 初期 entry（index-*.js）からタブ実体が外れ初期JSが軽くなる。
 // 各タブは props 形状が異なり得るため Component<Record<string, never>> で受ける。
@@ -38,7 +38,6 @@ type Loader = () => Promise<{ default: Component<Record<string, never>> }>;
 const TAB_LOADERS: Record<BotTab, Loader> = {
 	dashboard: () => import("./BotDashboard.svelte"),
 	tasks: () => import("./BotTasks.svelte"),
-	timeline: () => import("./BotTimeline.svelte"),
 	schedules: () => import("./BotSchedules.svelte"),
 	expenses: () => import("./BotExpenses.svelte"),
 	reminders: () => import("./BotReminders.svelte"),
@@ -63,7 +62,6 @@ let { tab = DEFAULT_BOT_TAB }: { tab?: BotTab } = $props();
 // /bot/settings ハブへ集約（BotSettingsHub）。
 const SECRETARY_ONLY_TABS: BotTab[] = [
 	"tasks",
-	"timeline",
 	"schedules",
 	"expenses",
 	"reminders",
@@ -77,7 +75,6 @@ const ALL_MENU: { tab: BotTab; label: string; icon: string }[] = [
 	{ tab: "tasks", label: "タスク管理", icon: "checklist" },
 	{ tab: "schedules", label: "予定スケジュール", icon: "calendar_today" },
 	{ tab: "reminders", label: "リマインダー", icon: "alarm" },
-	{ tab: "timeline", label: "タイムライン", icon: "timeline" },
 	{ tab: "expenses", label: "経費・収支管理", icon: "payments" },
 	{ tab: "personal", label: "メモ・連絡先", icon: "contacts" },
 	{ tab: "settings", label: "Bot設定", icon: "settings" },
@@ -88,7 +85,6 @@ const ALL_MENU: { tab: BotTab; label: string; icon: string }[] = [
 const TAB_TITLES: Partial<Record<BotTab, string>> = {
 	dashboard: "ダッシュボード",
 	tasks: "タスク管理",
-	timeline: "デイリータイムライン",
 	schedules: "予定スケジュール",
 	expenses: "家計管理",
 	reminders: "リマインダー",
