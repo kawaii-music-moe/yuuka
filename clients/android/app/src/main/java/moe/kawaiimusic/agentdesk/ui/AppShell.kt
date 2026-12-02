@@ -245,7 +245,7 @@ private fun AgentNavHost(
                         Screen.Calendar -> CalendarScreen(gateway)
                         Screen.Finance -> FinanceScreen(gateway)
                         Screen.Notes -> NotesScreen(gateway)
-                        Screen.Settings -> SettingsScreen(gateway, agents)
+                        Screen.Settings -> SettingsScreen(gateway)
                         Screen.Chat -> ChatScreen(
                             viewModel = viewModel(key = "chat-${agents.selectedId}") { ChatViewModel(gateway, context.contentResolver, SpeechInput(context.applicationContext)) },
                             agent = agents.selected,
