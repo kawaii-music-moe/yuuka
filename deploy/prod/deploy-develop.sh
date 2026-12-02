@@ -171,7 +171,9 @@ deploy() {
   log 'ビルド（Rust・管理画面・PWA・Android）'
   pnpm install --frozen-lockfile --silent
   # dev の Vite も同じ node_modules を使っているので、消さずに lock に合わせる（ci は消してから入れ直す）。
-  npm --prefix clients/pwa install --no-audit --no-fund --silent
+  # --no-save: npm の版の違いで package-lock.json が書き換わり、次のデプロイが「未コミットの変更」で止まるのを防ぐ。
+  npm --prefix clients/pwa install --no-audit --no-fund --silent --no-save
+  git diff --quiet -- clients/pwa/package-lock.json || die 'clients/pwa/package-lock.json が書き換わりました'
   cargo build --release --bin yuuka
   # 本番が配信中の dist/public には書かず、別の場所に作ってから入れ替える。
   stage="$ROOT/target/prod-stage-$ts"
