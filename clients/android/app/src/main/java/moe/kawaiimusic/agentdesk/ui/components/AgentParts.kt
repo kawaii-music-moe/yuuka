@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,13 +32,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import coil.compose.SubcomposeAsyncImage
 import moe.kawaiimusic.agentdesk.data.Agent
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
@@ -66,6 +74,7 @@ fun AgentAvatar(url: String?, size: Dp = 32.dp) {
 
 /**
  * サイドバーのエージェント選択（PWA の `AgentSelect`）。アイコンと名前のボタンを押すと、その下に候補が開く。
+ * 候補はポップアップで下のメニューの上に重ねて出し、サイドバーのレイアウトは動かさない（PWA の `position: absolute` と同じ）。
  * 切り替え先が 1 つなら表示だけにする。
  */
 @Composable
@@ -73,66 +82,79 @@ fun AgentPicker(agents: List<Agent>, selected: Agent, onSelect: (Agent) -> Unit,
     var expanded by remember { mutableStateOf(false) }
     val switchable = agents.size > 1
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, label = "chevron")
+    // 候補の幅と位置をボタンに合わせるため、ボタンの大きさを覚えておく。
+    var anchorSize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("エージェント", fontSize = 12.sp, color = AgentColors.TextMedium, modifier = Modifier.padding(start = 4.dp))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(AgentColors.Surface2)
-                .border(1.dp, if (expanded) AgentColors.PrimaryBorder else AgentColors.Field, RoundedCornerShape(12.dp))
-                .clickable(enabled = switchable) { expanded = !expanded }
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AgentAvatar(selected.avatarUrl)
-            Text(selected.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (switchable) {
-                Icon(
-                    Icons.Outlined.ExpandMore,
-                    contentDescription = if (expanded) "候補を閉じる" else "エージェントを切り替える",
-                    tint = AgentColors.TextMedium,
-                    modifier = Modifier.rotate(chevron),
-                )
-            }
-        }
-        if (expanded) {
-            Column(
+        Box {
+            Row(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .onSizeChanged { anchorSize = it }
+                    .clip(RoundedCornerShape(12.dp))
                     .background(AgentColors.Surface2)
-                    .border(1.dp, AgentColors.Line, RoundedCornerShape(16.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    .border(1.dp, if (expanded) AgentColors.PrimaryBorder else AgentColors.Field, RoundedCornerShape(12.dp))
+                    .clickable(enabled = switchable) { expanded = !expanded }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                agents.forEach { agent ->
-                    val isSelected = agent.id == selected.id
-                    Row(
+                AgentAvatar(selected.avatarUrl)
+                Text(selected.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (switchable) {
+                    Icon(
+                        Icons.Outlined.ExpandMore,
+                        contentDescription = if (expanded) "候補を閉じる" else "エージェントを切り替える",
+                        tint = AgentColors.TextMedium,
+                        modifier = Modifier.rotate(chevron),
+                    )
+                }
+            }
+            if (expanded) {
+                Popup(
+                    offset = IntOffset(0, anchorSize.height + with(density) { 6.dp.roundToPx() }),
+                    onDismissRequest = { expanded = false },
+                    properties = PopupProperties(focusable = true),
+                ) {
+                    Column(
                         Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(50))
-                            .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                            .clickable {
-                                expanded = false
-                                if (!isSelected) onSelect(agent)
-                            }
-                            .padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .width(with(density) { anchorSize.width.toDp() })
+                            .heightIn(max = 320.dp)
+                            .shadow(12.dp, RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(AgentColors.Surface2)
+                            .border(1.dp, AgentColors.Line, RoundedCornerShape(16.dp))
+                            .verticalScroll(rememberScrollState())
+                            .padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        AgentAvatar(agent.avatarUrl)
-                        Text(
-                            agent.name,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isSelected) Color(0xFF1A1A1A) else AgentColors.TextHigh,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        agents.forEach { agent ->
+                            val isSelected = agent.id == selected.id
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                    .clickable {
+                                        expanded = false
+                                        if (!isSelected) onSelect(agent)
+                                    }
+                                    .padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AgentAvatar(agent.avatarUrl)
+                                Text(
+                                    agent.name,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isSelected) Color(0xFF1A1A1A) else AgentColors.TextHigh,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
