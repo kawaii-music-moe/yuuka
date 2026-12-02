@@ -43,6 +43,32 @@ class CalendarModelTest {
     }
 
     @Test
+    fun eventsSpanningMidnightContinueOnTheNextDay() {
+        fun span(id: String, start: String, end: String) =
+            CalendarEvent(id, id, "${start}:00+09:00", "${end}:00+09:00", "primary", null, "#bb86fc")
+        val events = listOf(
+            span("overnight", "2026-10-06T23:00", "2026-10-07T02:00"),
+            span("ends-at-midnight", "2026-10-06T22:00", "2026-10-07T00:00"),
+            span("morning", "2026-10-07T09:00", "2026-10-07T10:00"),
+        )
+        val day = LocalDate.of(2026, 10, 6)
+        val next = LocalDate.of(2026, 10, 7)
+
+        assertEquals(listOf("overnight", "morning"), eventsOn(events, next, tokyo).map { it.id })
+        val placed = layoutDayEvents(events, next, tokyo).associateBy { it.event.id }
+        assertEquals(0 to 120, placed.getValue("overnight").start to placed.getValue("overnight").end)
+        assertEquals(null, placed["ends-at-midnight"])
+
+        assertEquals("〜02:00", eventTimeLabel(events[0], next, tokyo))
+        assertEquals("23:00", eventTimeLabel(events[0], day, tokyo))
+
+        assertEquals(
+            listOf(day to listOf("ends-at-midnight", "overnight"), next to listOf("overnight", "morning")),
+            agendaDays(CalendarView.Month, day, events, tokyo).map { it.day to it.events.map { e -> e.id } },
+        )
+    }
+
+    @Test
     fun calendarLabelHidesRawGoogleIds() {
         assertEquals("", calendarLabel(event("a", "09:00", "10:00", calendar = "abc@group.calendar.google.com")))
         assertEquals("仕事", calendarLabel(event("a", "09:00", "10:00", calendar = "abc@group.calendar.google.com", name = "仕事")))

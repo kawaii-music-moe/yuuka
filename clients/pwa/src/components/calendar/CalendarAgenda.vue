@@ -1,6 +1,11 @@
 <script setup lang="ts">
-import { type AgendaDay, calendarLabel, weekdayLabel } from "@/utils/calendar";
-import { localDateKey, time } from "@/utils/format";
+import {
+	type AgendaDay,
+	calendarLabel,
+	eventTimeLabel,
+	weekdayLabel,
+} from "@/utils/calendar";
+import { localDateKey } from "@/utils/format";
 
 // スマホ向けの日ごとの予定一覧（月・週表示）。予定の無い日（週表示）からはその日の予定追加を依頼できる。
 const props = defineProps<{ days: AgendaDay[]; today: Date }>();
@@ -23,7 +28,7 @@ const todayKey = () => localDateKey(props.today);
       </button>
       <ul>
         <li v-for="event in group.events" :key="event.id" class="agenda-item" :style="{ borderLeftColor: event.color }">
-          <time>{{ time(event.startsAt) }}</time>
+          <time>{{ eventTimeLabel(event, group.day) }}</time>
           <div><strong>{{ event.title }}</strong><small v-if="calendarLabel(event)">{{ calendarLabel(event) }}</small></div>
         </li>
         <li v-if="!group.events.length" class="agenda-none"><button type="button" @click="emit('add', group.day)">予定なし（追加する）</button></li>

@@ -1,7 +1,7 @@
 // カレンダー画面の日付計算（DOM 非依存）。日付の比較はすべてローカル日付（`localDateKey`）で行う。
 // UTC の `toISOString()` ベースで比較すると、JST の 09:00〜23:59 の予定が翌日の枠に表示されてしまう（issue #43）。
 import type { CalendarEvent } from "../api/contracts";
-import { localDateKey } from "./format";
+import { localDateKey, time } from "./format";
 
 /** 表示の種類。 */
 export type CalendarView = "day" | "week" | "month";
@@ -90,13 +90,31 @@ export const weekdayLabel = (day: Date) => format(day, { weekday: "short" });
 const byStart = (a: CalendarEvent, b: CalendarEvent) =>
 	a.startsAt.localeCompare(b.startsAt);
 
-/** その日に始まる予定（開始時刻順）。 */
-export const eventsOn = (events: CalendarEvent[], day: Date) =>
-	events
-		.filter(
-			(event) => localDateKey(new Date(event.startsAt)) === localDateKey(day),
-		)
+/** 予定が前日以前から続いていて、その日の 0 時より前に始まっているか。 */
+export const startsBefore = (event: CalendarEvent, day: Date) =>
+	new Date(event.startsAt).getTime() < startOfDay(day).getTime();
+
+/**
+ * その日に掛かる予定（開始時刻順）。その日に始まる予定に加え、前日以前に始まりその日の 0 時より後まで続く
+ * （日付をまたぐ）予定も含める。終了がちょうど 0 時の予定は翌日に出さない。
+ */
+export const eventsOn = (events: CalendarEvent[], day: Date) => {
+	const dayStart = startOfDay(day).getTime();
+	const dayEnd = addDays(day, 1).getTime();
+	return events
+		.filter((event) => {
+			const start = new Date(event.startsAt).getTime();
+			if (start >= dayEnd) return false;
+			if (start >= dayStart) return true;
+			const end = new Date(event.endsAt).getTime();
+			return end > dayStart;
+		})
 		.sort(byStart);
+};
+
+/** その日の欄に出す時刻。前日から続く予定は終了時刻（`〜02:00`）、それ以外は開始時刻。 */
+export const eventTimeLabel = (event: CalendarEvent, day: Date) =>
+	startsBefore(event, day) ? `〜${time(event.endsAt)}` : time(event.startsAt);
 
 export type AgendaDay = { day: Date; events: CalendarEvent[] };
 
@@ -114,19 +132,15 @@ export function agendaDays(
 			day,
 			events: eventsOn(events, day),
 		}));
-	const groups = new Map<string, AgendaDay>();
-	for (const event of [...events].sort(byStart)) {
-		const day = startOfDay(new Date(event.startsAt));
-		if (
-			day.getFullYear() !== anchor.getFullYear() ||
-			day.getMonth() !== anchor.getMonth()
-		)
-			continue;
-		const group = groups.get(localDateKey(day)) ?? { day, events: [] };
-		group.events.push(event);
-		groups.set(localDateKey(day), group);
-	}
-	return [...groups.values()];
+	const first = startOfMonth(anchor);
+	const length = new Date(
+		anchor.getFullYear(),
+		anchor.getMonth() + 1,
+		0,
+	).getDate();
+	return range(first, length)
+		.map((day) => ({ day, events: eventsOn(events, day) }))
+		.filter((group) => group.events.length > 0);
 }
 
 /**
@@ -153,7 +167,7 @@ const minutesOf = (value: Date) => value.getHours() * 60 + value.getMinutes();
 
 /**
  * 時間軸に並べる予定の配置を求める。重なり合う予定のまとまりごとに、同時に重なる最大数で横に等分する。
- * 翌日以降に終わる予定はその日の終わりまで描く。
+ * 翌日以降に終わる予定はその日の終わりまで、前日以前から続く予定はその日の 0 時から描く。
  */
 export function layoutDayEvents(
 	events: CalendarEvent[],
@@ -162,7 +176,9 @@ export function layoutDayEvents(
 	const dayKey = localDateKey(day);
 	const items = eventsOn(events, day)
 		.map((event) => {
-			const start = minutesOf(new Date(event.startsAt));
+			const start = startsBefore(event, day)
+				? 0
+				: minutesOf(new Date(event.startsAt));
 			const endDate = new Date(event.endsAt);
 			const end =
 				localDateKey(endDate) === dayKey ? minutesOf(endDate) : DAY_MINUTES;
