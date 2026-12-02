@@ -82,6 +82,7 @@ import moe.kawaiimusic.agentdesk.ui.screens.TodoScreen
 import moe.kawaiimusic.agentdesk.ui.screens.VoiceScreen
 import moe.kawaiimusic.agentdesk.ui.screens.VoiceViewModel
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
+import moe.kawaiimusic.agentdesk.voice.SpeechInput
 
 private fun NavHostController.go(screen: Screen, fromChat: Boolean = false) {
     if (fromChat) {
@@ -246,7 +247,7 @@ private fun AgentNavHost(
                         Screen.Notes -> NotesScreen(gateway)
                         Screen.Settings -> SettingsScreen(gateway, agents)
                         Screen.Chat -> ChatScreen(
-                            viewModel = viewModel(key = "chat-${agents.selectedId}") { ChatViewModel(gateway, context.contentResolver) },
+                            viewModel = viewModel(key = "chat-${agents.selectedId}") { ChatViewModel(gateway, context.contentResolver, SpeechInput(context.applicationContext)) },
                             agent = agents.selected,
                             navigate = { target, fromChatRef -> nav.go(target, fromChatRef) },
                             resolveUrl = resolveUrl,

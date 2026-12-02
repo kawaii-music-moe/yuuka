@@ -25,6 +25,7 @@ import moe.kawaiimusic.agentdesk.data.ChatRole
 import moe.kawaiimusic.agentdesk.util.LocalFile
 import moe.kawaiimusic.agentdesk.util.chatAttachmentError
 import moe.kawaiimusic.agentdesk.util.prepareChatAttachment
+import moe.kawaiimusic.agentdesk.voice.SpeechInput
 import java.time.Instant
 
 /** この時間を超えても応答が届かなければ「時間がかかっています」を表示する。 */
@@ -39,8 +40,13 @@ private val RESTORE_STATUSES = setOf(400, 409, 413, 429)
 /**
  * チャット画面（clients/pwa/src/pages/ChatPage.vue・ChatComposer.vue）のロジック。画面回転や画面遷移をまたいでも
  * 応答待ちを継続できるよう ViewModel に置く。本文か添付のどちらかがあれば送信できる。
+ * 本文も添付も無いときは送信の代わりにマイクを出し、話した内容を文字起こしして、そのままチャットとして送る。
  */
-class ChatViewModel(private val gateway: AgentGateway, private val resolver: ContentResolver) : ViewModel() {
+class ChatViewModel(
+    private val gateway: AgentGateway,
+    private val resolver: ContentResolver,
+    private val speech: SpeechInput,
+) : ViewModel() {
     val messages = mutableStateListOf<ChatMessage>()
     var draft by mutableStateOf("")
 
@@ -69,7 +75,15 @@ class ChatViewModel(private val gateway: AgentGateway, private val resolver: Con
 
     val canSend: Boolean get() = draft.isNotBlank() || pendingFiles.isNotEmpty()
 
+    /** 音声入力が使えるか（使えなければマイクを出さない）。 */
+    val canListen: Boolean = speech.available()
+
+    /** 聞き取り中か（話している途中の文字を入力欄に出す）。 */
+    var listening by mutableStateOf(false)
+        private set
+
     private var pending: Job? = null
+    private var listenJob: Job? = null
 
     init {
         load()
@@ -138,10 +152,52 @@ class ChatViewModel(private val gateway: AgentGateway, private val resolver: Con
         }
     }
 
+    /**
+     * マイクのボタン（RECORD_AUDIO を許可済みのときに呼ぶ）。聞き取りを始め、聞き終えたらそのまま送る。
+     * 聞き取り中にもう一度押すと、そこまでの文字で送る。
+     */
+    fun onMic() {
+        if (listening) {
+            speech.finish()
+            return
+        }
+        if (sending || !canListen) return
+        composerError = ""
+        listening = true
+        listenJob = viewModelScope.launch {
+            try {
+                val text = speech.listenOnce { draft = it }
+                listening = false
+                draft = text
+                if (text.isNotBlank()) send()
+            } catch (e: CancellationException) {
+                draft = ""
+                throw e
+            } catch (e: Exception) {
+                draft = ""
+                composerError = e.message ?: "音声を聞き取れませんでした。"
+            } finally {
+                listening = false
+                listenJob = null
+            }
+        }
+    }
+
+    /** マイクを許可してもらえなかったとき。 */
+    fun onMicDenied(message: String) {
+        composerError = message
+    }
+
+    /** 画面を離れたら、聞き取りを止める（途中の文字は送らない）。 */
+    fun stopListening() {
+        listenJob?.cancel()
+    }
+
     fun send() {
         val content = draft.trim()
         val files = pendingFiles.toList()
-        if ((content.isEmpty() && files.isEmpty()) || sending) return
+        // 聞き取り中は、聞き終えてから送る（Enter で途中の文字を送らない）。
+        if ((content.isEmpty() && files.isEmpty()) || sending || listening) return
         draft = ""
         pendingFiles.clear()
         composerError = ""
