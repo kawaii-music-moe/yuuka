@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { agentGateway } from "@/api";
 import FormField from "@/components/FormField.vue";
 import PageState from "@/components/PageState.vue";
@@ -14,6 +14,7 @@ const { loading, error, run } = useAsyncState();
 const { visible: saved, show: showSaved } = useSavedNotice();
 const saveError = ref("");
 const router = useRouter();
+const route = useRoute();
 
 async function load() {
 	const result = await run(
@@ -30,8 +31,8 @@ async function save() {
 		const result = await agentGateway.saveSharedNote(note.value);
 		note.value = { title: result.title, body: result.body };
 		showSaved();
-		// 保存したらチャットへ戻る。
-		await router.push("/chat");
+		// 保存したら開いた元（設定・チャット）へ戻る。
+		await router.push(route.query.from === "settings" ? "/settings" : "/chat");
 	} catch {
 		saveError.value =
 			"共有ノートを保存できませんでした。もう一度お試しください。";

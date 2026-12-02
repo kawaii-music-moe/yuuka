@@ -1,5 +1,9 @@
 package moe.kawaiimusic.agentdesk.data
 
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import java.net.URLEncoder
 
 /** UI が依存する唯一の API 契約（clients/pwa/src/api/gateway.ts と同じ）。バックエンド変更時は adapter だけを変更する。 */
@@ -47,12 +51,33 @@ interface AgentGateway {
         onActivity: ChatActivityListener? = null,
     ): ChatMessage
 
+    /**
+     * 応答待ちのターンを取り消す（間違えて送ったとき）。サーバーはターンを止めて取り消した旨の通知を履歴に残すので、
+     * 待っている [sendChatMessage] / [waitForChatReply] はそれを応答として受け取って終わる。取り消せたら true。
+     */
+    suspend fun cancelChatTurn(): Boolean
+
     /** 送信済みだが応答待ちのターン（再起動後など）の応答を待つ。`sinceId` は最後に見えた id。 */
     suspend fun waitForChatReply(
         sinceId: String,
         onTick: ChatPollTick? = null,
         onActivity: ChatActivityListener? = null,
     ): ChatMessage
+
+    /** デイリータイムライン（その日の計画と記録）。`date` は `YYYY-MM-DD`。 */
+    suspend fun getTimelineDay(date: String): TimelineDay
+
+    /** `date` の前後で計画か記録のある最寄りの日。 */
+    suspend fun getTimelineNeighbors(date: String): TimelineNeighbors
+    suspend fun addTimelinePlan(plan: TimelinePlanInput)
+    suspend fun updateTimelinePlan(id: Long, plan: TimelinePlanInput)
+    suspend fun deleteTimelinePlan(id: Long)
+    suspend fun addTimelineRecord(record: TimelineRecordInput)
+    suspend fun uploadTimelineMedia(media: TimelineMediaInput)
+    suspend fun deleteTimelineRecord(id: Long)
+
+    /** 記録の写真・動画のパス（`ApiClient.resolve` で URL にする。同じオリジンなので認証ヘッダーが付く）。 */
+    fun timelineMediaPath(filename: String): String = "/api/timeline/media/${q(filename)}"
 
     /** 音声チャットの声（ユーザー本人のもの・エージェントに依らない）。 */
     suspend fun listVoices(): List<Voice>
@@ -123,6 +148,45 @@ class HttpAgentGateway(
         val accepted: ChatSendAccepted =
             api.send("POST", c("/api/client/chat/messages"), ChatSendInput(content, attachments), slow = attachments.isNotEmpty())
         return pollForChatReply({ listChatMessagesAfter(accepted.sinceId) }, accepted.sinceId, onTick, getActivity = ::getChatActivity, onActivity = onActivity)
+    }
+
+    override suspend fun cancelChatTurn(): Boolean =
+        api.send<JsonObject, ChatCancelResult>("POST", c("/api/client/chat/cancel"), JsonObject(emptyMap())).cancelled
+
+    override suspend fun getTimelineDay(date: String): TimelineDay = api.get(c("/api/timeline/day?date=${q(date)}"))
+    override suspend fun getTimelineNeighbors(date: String): TimelineNeighbors = api.get(c("/api/timeline/neighbors?date=${q(date)}"))
+    override suspend fun addTimelinePlan(plan: TimelinePlanInput) = timelinePost("/api/timeline/plan", planJson(plan, id = null))
+    override suspend fun updateTimelinePlan(id: Long, plan: TimelinePlanInput) = timelinePost("/api/timeline/plan/update", planJson(plan, id))
+    override suspend fun deleteTimelinePlan(id: Long) = timelinePost("/api/timeline/plan/delete", idJson(id))
+    override suspend fun addTimelineRecord(record: TimelineRecordInput) {
+        api.send<TimelineRecordInput, TimelineWriteResult>("POST", c("/api/timeline/record"), record)
+    }
+    override suspend fun uploadTimelineMedia(media: TimelineMediaInput) {
+        api.send<TimelineMediaInput, TimelineWriteResult>("POST", c("/api/timeline/media"), media, slow = true)
+    }
+    override suspend fun deleteTimelineRecord(id: Long) = timelinePost("/api/timeline/record/delete", idJson(id))
+
+    private suspend fun timelinePost(path: String, body: JsonObject) {
+        api.send<JsonObject, TimelineWriteResult>("POST", c(path), body)
+    }
+
+    private fun idJson(id: Long) = buildJsonObject { put("id", JsonPrimitive(id)) }
+
+    /**
+     * 計画の本文。編集では空にした欄も消せるよう、時刻・移動は null を、説明は空文字を明示して送る
+     * （省くとサーバーは「変更しない」と扱う。`AppJson` は null の項目を省くので JsonObject で組む）。
+     */
+    private fun planJson(plan: TimelinePlanInput, id: Long?) = buildJsonObject {
+        if (id != null) put("id", JsonPrimitive(id))
+        put("date", JsonPrimitive(plan.date))
+        put("type", JsonPrimitive(plan.type.value))
+        put("title", JsonPrimitive(plan.title))
+        put("description", JsonPrimitive(plan.description.orEmpty()))
+        put("startTime", plan.startTime?.let(::JsonPrimitive) ?: JsonNull)
+        put("endTime", plan.endTime?.let(::JsonPrimitive) ?: JsonNull)
+        put("transitFrom", plan.transitFrom?.let(::JsonPrimitive) ?: JsonNull)
+        put("transitTo", plan.transitTo?.let(::JsonPrimitive) ?: JsonNull)
+        put("transitLine", plan.transitLine?.let(::JsonPrimitive) ?: JsonNull)
     }
 
     override suspend fun waitForChatReply(sinceId: String, onTick: ChatPollTick?, onActivity: ChatActivityListener?): ChatMessage =

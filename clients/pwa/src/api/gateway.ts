@@ -11,6 +11,11 @@ import type {
 	NewVoice,
 	ReceiptDraft,
 	SharedNote,
+	TimelineDay,
+	TimelineMediaInput,
+	TimelineNeighbors,
+	TimelinePlanInput,
+	TimelineRecordInput,
 	Todo,
 	Transaction,
 	Voice,
@@ -62,11 +67,29 @@ export interface AgentGateway {
 		attachments: ChatAttachment[],
 		options?: ChatWaitOptions,
 	): Promise<ChatMessage>;
+	/**
+	 * 応答待ちのターンを取り消す（間違えて送ったとき）。サーバーはターンを止め、取り消した旨の通知を履歴に残す
+	 * （待っている `sendChatMessage` / `waitForChatReply` はその通知を応答として受け取って終わる）。
+	 * 取り消せた（進行中のターンがあった）なら true。
+	 */
+	cancelChatTurn(): Promise<boolean>;
 	/** 送信済みだが応答待ちのターン（リロード後など）の応答を待つ。`sinceId` は最後に見えた id。 */
 	waitForChatReply(
 		sinceId: string,
 		options?: ChatWaitOptions,
 	): Promise<ChatMessage>;
+	/** デイリータイムライン（その日の計画と記録）。`date` は YYYY-MM-DD。 */
+	getTimelineDay(date: string): Promise<TimelineDay>;
+	/** `date` の前後で計画か記録のある最寄りの日。 */
+	getTimelineNeighbors(date: string): Promise<TimelineNeighbors>;
+	addTimelinePlan(plan: TimelinePlanInput): Promise<void>;
+	updateTimelinePlan(id: number, plan: TimelinePlanInput): Promise<void>;
+	deleteTimelinePlan(id: number): Promise<void>;
+	addTimelineRecord(record: TimelineRecordInput): Promise<void>;
+	uploadTimelineMedia(media: TimelineMediaInput): Promise<void>;
+	deleteTimelineRecord(id: number): Promise<void>;
+	/** 記録の写真・動画の URL（Cookie で認証されるので `<img>` 等の src にそのまま使える）。 */
+	timelineMediaUrl(filename: string): string;
 	/** 音声チャットの声（ユーザー本人のもの・エージェントに依らない）。 */
 	listVoices(): Promise<Voice[]>;
 	/** 声の話者条件の本体（f32 リトルエンディアン）。 */

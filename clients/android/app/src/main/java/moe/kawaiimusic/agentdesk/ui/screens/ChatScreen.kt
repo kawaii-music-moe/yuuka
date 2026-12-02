@@ -306,7 +306,18 @@ private fun Composer(viewModel: ChatViewModel) {
                         }
                     },
             )
-            if (viewModel.listening || (viewModel.canListen && !viewModel.canSend)) {
+            if (viewModel.sending && !viewModel.listening) {
+                // 応答待ちの間は、マイク・送信の代わりに停止ボタン（間違えて送ったときに止める）。
+                IconButton(
+                    onClick = viewModel::stop,
+                    enabled = !viewModel.stopping,
+                    modifier = Modifier
+                        .padding(bottom = ButtonLift)
+                        .background(AgentColors.TextHigh, CircleShape),
+                ) {
+                    Icon(Icons.Outlined.Stop, contentDescription = "送信を取り消す", tint = Color.Black)
+                }
+            } else if (viewModel.listening || (viewModel.canListen && !viewModel.canSend)) {
                 MicButton(
                     listening = viewModel.listening,
                     enabled = viewModel.listening || !viewModel.sending,

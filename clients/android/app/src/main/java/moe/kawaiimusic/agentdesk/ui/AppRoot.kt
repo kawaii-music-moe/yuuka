@@ -75,7 +75,7 @@ fun AppRoot(container: AppContainer) {
                 attempt++
             }) { Text("再試行") }
         }
-        Session.SignedOut -> LoginScreen(container.deviceAuth, container.serverUrl, container::updateServer) { token ->
+        Session.SignedOut -> LoginScreen(container.deviceAuth) { token ->
             container.tokenStore.set(token)
             session = Session.Checking
             attempt++

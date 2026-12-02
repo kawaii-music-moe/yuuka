@@ -8,7 +8,6 @@ import type { ContactListData } from "./generated/ContactListData";
 import type { ContextNoteData } from "./generated/ContextNoteData";
 import type { Credential as WireCredentialView } from "./generated/Credential";
 import type { CredentialListData } from "./generated/CredentialListData";
-import type { DayPlanBlock as WireDayPlanBlock } from "./generated/DayPlanBlock";
 import type { Envelope } from "./generated/Envelope";
 import type { Expense as WireExpenseRecord } from "./generated/Expense";
 import type { ExpenseListData } from "./generated/ExpenseListData";
@@ -32,9 +31,6 @@ import type { TaskData } from "./generated/TaskData";
 import type { TaskDetailData } from "./generated/TaskDetailData";
 import type { TaskListData } from "./generated/TaskListData";
 import type { TaskProgressLog as WireTaskProgressLogRecord } from "./generated/TaskProgressLog";
-import type { TimelineDayData } from "./generated/TimelineDayData";
-import type { TimelineNeighborsData } from "./generated/TimelineNeighborsData";
-import type { TimelineRecord as WireTimelineRecord } from "./generated/TimelineRecord";
 import type { Todo as WireTodoRecord } from "./generated/Todo";
 import type { TodoWithSubtasks as WireTodoWithSubtasks } from "./generated/TodoWithSubtasks";
 import type { JsonWire } from "./wire";
@@ -158,28 +154,6 @@ export type ReminderStatus = "pending" | "sent" | "cancelled";
 
 export type ReminderRecord = JsonWire<WireReminderRecord>;
 export type RemindersResponse = ApiResponse<JsonWire<ReminderListData>>;
-
-// ─── timeline（timelineRepo） ────────────────────────────────────────────────
-
-export type PlanBlockType = "task" | "transit" | "event" | "free";
-export type RecordType =
-	| "memo"
-	| "expense"
-	| "task_done"
-	| "media"
-	| "location";
-
-export type DayPlanBlock = JsonWire<WireDayPlanBlock>;
-
-export type TimelineRecord = JsonWire<WireTimelineRecord>;
-
-// 注: サーバ（GET /api/timeline/day）は `blocks` キーで返す（`plan` ではない）。
-export type TimelineDayResponse = ApiResponse<JsonWire<TimelineDayData>>;
-
-/** GET /api/timeline/neighbors（前後で計画か記録のある最寄りの日付。無い方向は null） */
-export type TimelineNeighborsResponse = ApiResponse<
-	JsonWire<TimelineNeighborsData>
->;
 
 // ─── personal（contextNote / clipboard / contacts） ──────────────────────────
 

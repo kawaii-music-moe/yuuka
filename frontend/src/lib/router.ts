@@ -82,11 +82,10 @@ export type RouteView =
 	| "tasks-guide" // /tasks/guide
 	| "notfound"; // 未知パス
 
-/** /bot/<tab> の 16 タブ識別子（§8 + 設定ハブ "settings"）。 */
+/** /bot/<tab> のタブ識別子（§8 + 設定ハブ "settings"）。 */
 export type BotTab =
 	| "dashboard"
 	| "tasks"
-	| "timeline"
 	| "schedules"
 	| "expenses"
 	| "reminders"
@@ -111,13 +110,12 @@ export interface ResolvedRoute {
 }
 
 /**
- * Bot タブ: 日常機能 7 + 設定ハブ配下 9（$lib/botTabs）+ 設定ハブ自身。
+ * Bot タブ: 日常機能 6 + 設定ハブ配下 9（$lib/botTabs）+ 設定ハブ自身。
  * 未知タブ（再構成で無くなった旧 /bot/config・/bot/devices・/bot/mcp を含む）→ DEFAULT_BOT_TAB。
  */
 export const BOT_TABS: BotTab[] = [
 	"dashboard",
 	"tasks",
-	"timeline",
 	"schedules",
 	"expenses",
 	"reminders",

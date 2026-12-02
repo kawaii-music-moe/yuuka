@@ -34,6 +34,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
+use tokio::sync::Notify;
 use tokio::time::timeout;
 use yuuka_core::datetime::{browser_local_to_db, db_to_utc_iso};
 use yuuka_core::{BotId, UserId, UserScope};
@@ -59,11 +60,11 @@ use yuuka_web::{resolve_scope, AppState, AuthenticatedUser, Db, DomainError, Sco
 
 use crate::date_util::{day_start, next_day_start, parse_local_date, parse_local_month};
 use crate::dto::{
-    CalendarEventView, ChatActivityView, ChatAttachmentInput, ChatEmbedFieldView, ChatEmbedView,
-    ChatFileView, ChatMessageView, ChatSendAccepted, ChatSendInput, FinanceSummaryView,
-    NewCalendarEventInput, NewTodoInput, NewTransactionInput, ReceiptScanInput, SettingsUpdate,
-    SettingsView, SharedNoteUpdate, SharedNoteView, StatusView, TodoPatch, TodoView,
-    TransactionView,
+    CalendarEventView, ChatActivityView, ChatAttachmentInput, ChatCancelView, ChatEmbedFieldView,
+    ChatEmbedView, ChatFileView, ChatMessageView, ChatSendAccepted, ChatSendInput,
+    FinanceSummaryView, NewCalendarEventInput, NewTodoInput, NewTransactionInput, ReceiptScanInput,
+    SettingsUpdate, SettingsView, SharedNoteUpdate, SharedNoteView, StatusView, TodoPatch,
+    TodoView, TransactionView,
 };
 use crate::error::ClientApiError;
 use crate::references::infer_reference;
@@ -82,6 +83,8 @@ const FALLBACK_ERROR_TEXT: &str = "⚠️ 応答の生成中にエラーが発�
 /// バックグラウンドターンが [`CHAT_TURN_TIMEOUT`] を超えた際に保存するフォールバック応答文言。
 const FALLBACK_TIMEOUT_TEXT: &str =
     "⚠️ 応答の生成に時間がかかりすぎました。もう一度お試しください。";
+/// 利用者がターンを取り消した（[`chat_cancel`]）ときに保存する通知行の文言。
+const CANCELLED_TEXT: &str = "送信を取り消しました。";
 
 /// `/api/client/*` ルータ（`AppState` 上で他ドメインと同様に `merge` される）。
 ///
@@ -116,6 +119,7 @@ pub fn routes_with(
         )
         .route("/api/client/chat/days", get(chat_days))
         .route("/api/client/chat/activity", get(chat_activity))
+        .route("/api/client/chat/cancel", post(chat_cancel))
         .route("/api/client/chat/attachments/{id}", get(chat_attachment))
         .merge(crate::voices::routes())
         .merge(crate::tts_proxy::routes())
@@ -176,6 +180,9 @@ struct Slot {
     /// ターンの進行状況（[`InFlightGuard::activity_sink`] が更新・[`chat_activity`] が返す）。
     /// `None` はまだ何も通知されていない（受理直後）で、「考え中」として扱う。
     activity: Option<BotStatus>,
+    /// 取り消しの合図（[`chat_cancel`] が鳴らし、[`run_pwa_turn_in_background`] が待つ）。
+    /// `Notify::notify_one` は待ち手がいなくても 1 回分を覚えているので、ターンが待ち始める前の取り消しも落ちない。
+    cancel: Arc<Notify>,
 }
 
 /// `user_id × bot_id` の枠のキー（改行は Discord ID / Bot ID に現れないため、区切りとして衝突しない）。
@@ -193,6 +200,7 @@ impl InFlightState {
                 token,
                 since_id: None,
                 activity: None,
+                cancel: Arc::new(Notify::new()),
             },
         );
         token
@@ -228,6 +236,19 @@ impl InFlightTurns {
                 state: "thinking",
                 tool: None,
             },
+        }
+    }
+
+    /// 進行中のターンに取り消しを合図する。受理済み（ユーザー発言を保存済み）のターンがあれば true。
+    /// 受理前（事前チェック中）のターンはまだ `sinceId` をクライアントへ返していないので対象にしない。
+    fn cancel(&self, user_id: &str, bot_id: &str) -> bool {
+        let state = self.lock();
+        match state.slots.get(&slot_key(user_id, bot_id)) {
+            Some(slot) if slot.since_id.is_some() => {
+                slot.cancel.notify_one();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -322,6 +343,16 @@ impl InFlightGuard {
                 }
             }
         })
+    }
+
+    /// このターンの取り消しの合図（[`InFlightTurns::cancel`]）。枠が既に引き継がれていれば鳴らない合図を返す。
+    fn cancel_signal(&self) -> Arc<Notify> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .slots
+            .get(&self.key)
+            .filter(|slot| slot.token == self.token)
+            .map_or_else(|| Arc::new(Notify::new()), |slot| slot.cancel.clone())
     }
 
     /// この枠がまだ自分のものか（完了済みとして新しいターンに引き継がれていないか）。
@@ -996,6 +1027,21 @@ async fn chat_activity(
     Json(in_flight.activity(scope.user_id().as_str(), scope.bot_id().as_str()))
 }
 
+/// `POST /api/client/chat/cancel`（応答待ちのターンの取り消し・間違えて送ったとき）。
+///
+/// 進行中のターンに取り消しを合図するだけで、待たずに返す。バックグラウンドのターン
+/// （[`run_pwa_turn_in_background`]）は生成を止め、ユーザー発言を LLM の文脈から外したうえで、取り消した旨の
+/// 通知行を保存する。応答待ちのクライアントはその通知行を応答として受け取って終わる（契約は通常の送信と同じ）。
+/// 取り消しが届く前に応答が保存されていたら、その応答がそのまま残る。
+async fn chat_cancel(
+    ClientScope(scope): ClientScope,
+    Extension(in_flight): Extension<InFlightTurns>,
+) -> Json<ChatCancelView> {
+    Json(ChatCancelView {
+        cancelled: in_flight.cancel(scope.user_id().as_str(), scope.bot_id().as_str()),
+    })
+}
+
 /// [`chat_history`] のクエリ。どちらも無ければ「今日（サーバーのローカル暦）」の分を返す。
 #[derive(Debug, Deserialize)]
 struct ChatHistoryQuery {
@@ -1355,6 +1401,7 @@ async fn chat_send(
         user_id,
         incoming,
         since_id,
+        user_message_id: accepted.message_id,
         turn_timeout: CHAT_TURN_TIMEOUT,
     }));
 
@@ -1379,6 +1426,8 @@ struct PwaTurnJob {
     user_id: UserId,
     incoming: IncomingChat,
     since_id: i64,
+    /// このターンのユーザー発言（取り消したとき LLM の文脈から外す）。
+    user_message_id: i64,
     turn_timeout: Duration,
 }
 
@@ -1413,19 +1462,26 @@ async fn run_pwa_turn_in_background(job: PwaTurnJob) {
         user_id,
         incoming,
         since_id,
+        user_message_id,
         turn_timeout,
     } = job;
 
     // 進行状況（考え中・ツール実行中・書き込み中）は in-flight の枠へ書き、クライアントは
     // `GET /api/client/chat/activity`（[`chat_activity`]）をポーリングして表示する。
     let status = guard.activity_sink();
-    let outcome = timeout(
-        turn_timeout,
-        engine.secretary_turn_pwa(permit, incoming, &status),
-    )
-    .await;
+    let cancel = guard.cancel_signal();
+    // 取り消し（[`chat_cancel`]）が来たら、生成の future を落として止める。
+    let outcome = tokio::select! {
+        biased;
+        () = cancel.notified() => None,
+        outcome = timeout(turn_timeout, engine.secretary_turn_pwa(permit, incoming, &status)) => Some(outcome),
+    };
 
     let (uid, bid) = (user_id.as_str(), bot_id.as_str());
+    let Some(outcome) = outcome else {
+        finish_cancelled_turn(&db, &guard, uid, bid, since_id, user_message_id).await;
+        return;
+    };
     // 履歴に応答が無かった場合に通知行として保存する文言。
     let notice_text: String = match outcome {
         Ok(Ok(reply)) if !reply.text.trim().is_empty() => reply.text,
@@ -1472,6 +1528,39 @@ async fn run_pwa_turn_in_background(job: PwaTurnJob) {
             error = %e,
             user_id = uid,
             "client-api: 通知行の保存に失敗（クライアントは最大待機時間までポーリングを続ける）"
+        );
+    }
+}
+
+/// 取り消したターンの後始末。応答が既に保存されていればそのまま残し、無ければユーザー発言を LLM の文脈から外して
+/// 取り消しの通知行を書く（応答待ちのクライアントはこれを応答として受け取る）。
+async fn finish_cancelled_turn(
+    db: &Db,
+    guard: &InFlightGuard,
+    uid: &str,
+    bid: &str,
+    since_id: i64,
+    user_message_id: i64,
+) {
+    match message_log::has_pwa_assistant_reply_after(db, uid, bid, since_id).await {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => tracing::warn!(
+            error = %e,
+            user_id = uid,
+            "client-api: 取り消したターンの応答存在確認に失敗（通知行の保存を試みる）"
+        ),
+    }
+    if !guard.is_current() {
+        return;
+    }
+    if let Err(e) =
+        message_log::cancel_pwa_turn(db, uid, bid, user_message_id, CANCELLED_TEXT).await
+    {
+        tracing::error!(
+            error = %e,
+            user_id = uid,
+            "client-api: 取り消しの通知行の保存に失敗（クライアントは最大待機時間までポーリングを続ける）"
         );
     }
 }
@@ -1674,10 +1763,10 @@ mod tests {
             ..IncomingChat::default()
         };
         // `chat_send` と同じく、ターンの前にユーザー発言を受理（永続化）しておく（issue #77）。
-        let since_id = message_log::accept_pwa_user_message(&db, "u1", BOT_ID, "hello")
+        let accepted = message_log::accept_pwa_user_message(&db, "u1", BOT_ID, "hello")
             .await
-            .unwrap()
-            .since_id;
+            .unwrap();
+        let since_id = accepted.since_id;
         guard.mark_accepted(since_id);
 
         // 実 CHAT_TURN_TIMEOUT（180 秒）は現実的な時間で HTTP 経由で再現できないため、この
@@ -1694,6 +1783,7 @@ mod tests {
             user_id,
             incoming,
             since_id,
+            user_message_id: accepted.message_id,
             turn_timeout: Duration::from_millis(50),
         })
         .await;
@@ -1723,6 +1813,89 @@ mod tests {
             in_flight.acquire(&db, "u1", BOT_ID).await.is_some(),
             "run_pwa_turn_in_background を抜けると in-flight から解放される"
         );
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_the_turn_and_drops_the_message_from_context() {
+        let (db, path) = fresh_db();
+        let crypto = Arc::new(
+            yuuka_crypto::SystemCrypto::new(SecretString::from(
+                "routes-test-secret-0123456789ab".to_owned(),
+            ))
+            .unwrap(),
+        );
+        seed_user_with_key(&path, &crypto, "u1");
+
+        let started = Arc::new(Notify::new());
+        let engine = Arc::new(ChatEngine::new(
+            db.db(),
+            Some(crypto),
+            ToolRegistry::new(),
+            Arc::new(NeverRespondingFactory {
+                started: started.clone(),
+            }),
+            None,
+            Arc::new(yuuka_mcp::NullMcpClient),
+            None,
+        ));
+
+        let in_flight = InFlightTurns::default();
+        // 受理前（sinceId 未確定）のターンは取り消せない。
+        let guard = in_flight
+            .acquire(&db, "u1", BOT_ID)
+            .await
+            .expect("first acquire succeeds");
+        assert!(!in_flight.cancel("u1", BOT_ID));
+
+        let bot_id = BotId::new(BOT_ID);
+        let user_id = UserId::new("u1".to_owned());
+        let accepted = message_log::accept_pwa_user_message(&db, "u1", BOT_ID, "まちがい")
+            .await
+            .unwrap();
+        guard.mark_accepted(accepted.since_id);
+        let permit = engine
+            .acquire_turn(&bot_id, &user_id, yuuka_orchestrator::Channel::Pwa)
+            .await
+            .expect("permit");
+        let turn = tokio::spawn(run_pwa_turn_in_background(PwaTurnJob {
+            permit,
+            guard,
+            engine,
+            db: db.db(),
+            bot_id,
+            user_id,
+            incoming: IncomingChat {
+                text: "まちがい".to_owned(),
+                ..IncomingChat::default()
+            },
+            since_id: accepted.since_id,
+            user_message_id: accepted.message_id,
+            turn_timeout: Duration::from_secs(60),
+        }));
+        // 生成が始まってから取り消す（タイムアウトより先に終わる）。
+        started.notified().await;
+        assert!(in_flight.cancel("u1", BOT_ID));
+        timeout(Duration::from_secs(5), turn)
+            .await
+            .expect("取り消すとすぐ終わる")
+            .unwrap();
+
+        // 応答待ちのクライアントが受け取れるよう、取り消しの通知行が保存されている。
+        let history = message_log::list_pwa_messages(&db, "u1", BOT_ID, 50)
+            .await
+            .unwrap();
+        let last = history.last().expect("history is not empty");
+        assert_eq!(last.role, "assistant");
+        assert_eq!(last.content, CANCELLED_TEXT);
+        // 取り消した発言は履歴には残るが、LLM の文脈からは外れる。
+        assert!(history.iter().any(|m| m.content == "まちがい"));
+        let context = message_log::recent_pwa_context(&db, "u1", BOT_ID, 50)
+            .await
+            .unwrap();
+        assert!(context.is_empty(), "context={context:?}");
+        // 枠は解放され、次のターンを始められる（取り消すターンも無い）。
+        assert!(!in_flight.cancel("u1", BOT_ID));
+        assert!(in_flight.acquire(&db, "u1", BOT_ID).await.is_some());
     }
 
     // ─── 終端行の永続化から導出する in-flight 枠（PR #83 フォロー: 応答直後の 409 誤発火） ─────────

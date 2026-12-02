@@ -218,6 +218,12 @@ pub struct ChatActivityView {
     pub tool: Option<String>,
 }
 
+/// `POST /api/client/chat/cancel`（応答待ちのターンの取り消し）。`cancelled` は取り消すターンがあったか。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatCancelView {
+    pub cancelled: bool,
+}
+
 /// `GET /api/client/chat/messages` の 1 件（`ChatMessage`）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

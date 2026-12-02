@@ -11,9 +11,15 @@ import AppIcon from "../AppIcon.vue";
 // Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
 // 送信が同期的に拒否されたときは、親が `restore` で本文と添付を戻す。
 // 本文も添付も無いときは送信の代わりにマイクを出す。話すと文字起こしして、そのままチャットとして送る。
-const props = defineProps<{ disabled: boolean }>();
+// 応答待ち（`busy`）の間は右端を停止ボタンにする（間違えて送ったときに止める・押すと `stop`）。
+const props = defineProps<{
+	disabled: boolean;
+	busy?: boolean;
+	stopping?: boolean;
+}>();
 const emit = defineEmits<{
 	send: [payload: { content: string; files: File[] }];
+	stop: [];
 }>();
 
 type Pending = { id: number; file: File; previewUrl?: string };
@@ -164,7 +170,8 @@ onBeforeUnmount(() => {
       <button type="button" class="icon-button attach" :disabled="disabled" aria-label="ファイルを添付" title="ファイルを添付" @click="picker?.click()"><AppIcon name="add_circle" /></button>
       <input ref="picker" class="file-input" type="file" multiple :accept="CHAT_ATTACHMENT_ACCEPT" @change="handlePick" />
       <textarea ref="input" v-model="draft" rows="1" :disabled="disabled" :readonly="listening" :placeholder="listening ? '聞いています…' : 'メッセージを入力'" aria-label="メッセージ" @keydown="handleKeydown" @paste="handlePaste" />
-      <button v-if="listening || (canListen && !canSend)" type="button" class="icon-button mic" :class="{ listening }" :disabled="disabled && !listening" :aria-pressed="listening" :aria-label="listening ? '話し終えて送信' : '音声で入力'" :title="listening ? '話し終えて送信' : '音声で入力'" @click="toggleListening"><AppIcon :name="listening ? 'stop' : 'mic'" /></button>
+      <button v-if="busy && !listening" type="button" class="icon-button stop" :disabled="stopping" aria-label="送信を取り消す" title="送信を取り消す" @click="emit('stop')"><AppIcon name="stop" /></button>
+      <button v-else-if="listening || (canListen && !canSend)" type="button" class="icon-button mic" :class="{ listening }" :disabled="disabled && !listening" :aria-pressed="listening" :aria-label="listening ? '話し終えて送信' : '音声で入力'" :title="listening ? '話し終えて送信' : '音声で入力'" @click="toggleListening"><AppIcon :name="listening ? 'stop' : 'mic'" /></button>
       <button v-else-if="canSend" class="icon-button send" type="submit" :disabled="disabled" aria-label="送信" title="送信"><AppIcon name="send" /></button>
     </div>
   </form>
@@ -182,6 +189,8 @@ onBeforeUnmount(() => {
 .attach { color: var(--text-medium); }
 .attach:hover:not(:disabled) { color: var(--text-high); }
 .send { color: var(--primary); }
+.stop { color: #000; background: var(--text-high); }
+.stop:hover:not(:disabled) { background: #fff; }
 .mic { color: var(--text-medium); }
 .mic:hover:not(:disabled) { color: var(--text-high); }
 .mic.listening, .mic.listening:hover { color: #000; background: var(--primary); animation: pulse 1.4s ease-in-out infinite; }

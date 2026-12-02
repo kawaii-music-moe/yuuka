@@ -51,7 +51,7 @@ class ApiClient(
     private val tokenProvider: () -> String?,
     okHttp: OkHttpClient = defaultOkHttp(),
 ) {
-    /** 接続先オリジン。ログイン画面で変更できる（[ServerConfig]）。 */
+    /** 接続先オリジン（`BuildConfig.API_BASE` に固定。テストでは差し替える）。 */
     @Volatile
     var base: HttpUrl = parseBase(baseUrl)
         private set

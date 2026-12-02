@@ -143,3 +143,11 @@ fun prepareReceiptImage(resolver: ContentResolver, file: LocalFile): ReceiptImag
     downscaleImage(resolver, file.uri)?.let { return ReceiptImage(base64(it), "image/jpeg") }
     return ReceiptImage(base64(readBytes(resolver, file.uri)), file.mimeType)
 }
+
+/** タイムラインの写真・動画を送信用に base64 にする（写真は長辺 2000px の JPEG に縮小）。`(base64, mimeType)`。 */
+fun prepareTimelineMedia(resolver: ContentResolver, file: LocalFile): Pair<String, String> {
+    if (file.mimeType.startsWith("image/") && file.mimeType != "image/gif") {
+        downscaleImage(resolver, file.uri)?.let { return base64(it) to "image/jpeg" }
+    }
+    return base64(readBytes(resolver, file.uri)) to file.mimeType
+}

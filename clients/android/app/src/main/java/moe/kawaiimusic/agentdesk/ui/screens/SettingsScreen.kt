@@ -38,7 +38,7 @@ import moe.kawaiimusic.agentdesk.ui.components.rememberSavedNotice
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 
 @Composable
-fun SettingsScreen(gateway: AgentGateway) {
+fun SettingsScreen(gateway: AgentGateway, onOpenNotes: () -> Unit) {
     var settings by remember { mutableStateOf<AgentSettings?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
@@ -114,6 +114,12 @@ fun SettingsScreen(gateway: AgentGateway) {
             val models = if (current.model in GEMINI_MODELS) GEMINI_MODELS else GEMINI_MODELS + current.model
             SelectField("使用モデル", current.model, models, { settings = current.copy(model = it) }, Modifier.fillMaxWidth())
             Text("管理画面の「あなたの設定 › AI モデル」と同じ設定です。秘書の Bot はこのモデルで応答します。", fontSize = 12.sp, color = AgentColors.TextMedium)
+        }
+        Section("共有ノート") {
+            AccentBox {
+                Text("エージェントと共有する長期メモです。", fontSize = 12.sp, color = AgentColors.TextMedium, modifier = Modifier.weight(1f))
+                OutlinedButton(onClick = onOpenNotes) { Text("開く") }
+            }
         }
         Section("ペルソナ") {
             OutlinedTextField(

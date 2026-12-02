@@ -10,6 +10,11 @@ import type {
 	NewCalendarEvent,
 	NewVoice,
 	SharedNote,
+	TimelineDay,
+	TimelineMediaInput,
+	TimelineNeighbors,
+	TimelinePlanInput,
+	TimelineRecordInput,
 	Todo,
 	Transaction,
 	Voice,
@@ -35,6 +40,14 @@ const listChatMessagesAfter = (sinceId: string) => () =>
 	);
 const getChatActivity = () =>
 	clientRequest<ChatActivity>("/api/client/chat/activity");
+
+// デイリータイムラインは管理画面と同じ `/api/timeline/*`（`{ success, ... }` の封筒・`?botId=` で Bot を選ぶ）。
+const timelinePost = async (path: string, body: unknown) => {
+	await clientRequest<{ success: boolean }>(path, {
+		method: "POST",
+		body: JSON.stringify(body),
+	});
+};
 
 // このファイルだけが未確定の HTTP req/res 形式を知る。画面・状態管理層は Gateway のみを利用する。
 export const httpAgentGateway: AgentGateway = {
@@ -112,6 +125,12 @@ export const httpAgentGateway: AgentGateway = {
 			...options,
 		});
 	},
+	cancelChatTurn: async () =>
+		(
+			await clientRequest<{ cancelled: boolean }>("/api/client/chat/cancel", {
+				method: "POST",
+			})
+		).cancelled,
 	waitForChatReply: (sinceId: string, options?: ChatWaitOptions) =>
 		pollForChatReply({
 			listMessages: listChatMessagesAfter(sinceId),
@@ -119,6 +138,42 @@ export const httpAgentGateway: AgentGateway = {
 			sinceId,
 			...options,
 		}),
+	getTimelineDay: async (date: string) => {
+		const { blocks, records } = await clientRequest<TimelineDay>(
+			`/api/timeline/day?date=${encodeURIComponent(date)}`,
+		);
+		return { blocks, records };
+	},
+	getTimelineNeighbors: async (date: string) => {
+		const { prev, next } = await clientRequest<TimelineNeighbors>(
+			`/api/timeline/neighbors?date=${encodeURIComponent(date)}`,
+		);
+		return { prev, next };
+	},
+	addTimelinePlan: (plan: TimelinePlanInput) =>
+		timelinePost("/api/timeline/plan", plan),
+	updateTimelinePlan: (id: number, plan: TimelinePlanInput) =>
+		// 空にした欄は消す（省くと「変更しない」になる。時刻・移動は null、説明は空文字で消える）。
+		timelinePost("/api/timeline/plan/update", {
+			...plan,
+			id,
+			startTime: plan.startTime ?? null,
+			endTime: plan.endTime ?? null,
+			description: plan.description ?? "", // description は空文字で消す
+			transitFrom: plan.transitFrom ?? null,
+			transitTo: plan.transitTo ?? null,
+			transitLine: plan.transitLine ?? null,
+		}),
+	deleteTimelinePlan: (id: number) =>
+		timelinePost("/api/timeline/plan/delete", { id }),
+	addTimelineRecord: (record: TimelineRecordInput) =>
+		timelinePost("/api/timeline/record", record),
+	uploadTimelineMedia: (media: TimelineMediaInput) =>
+		timelinePost("/api/timeline/media", media),
+	deleteTimelineRecord: (id: number) =>
+		timelinePost("/api/timeline/record/delete", { id }),
+	timelineMediaUrl: (filename: string) =>
+		`/api/timeline/media/${encodeURIComponent(filename)}`,
 	// 声はユーザー本人のもの（`?botId=` を付けない）。
 	listVoices: () => request<Voice[]>("/api/client/voices"),
 	getVoiceState: (id: string) =>

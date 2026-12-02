@@ -20,10 +20,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,8 +59,6 @@ import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 @Composable
 fun LoginScreen(
     deviceAuth: DeviceAuth,
-    initialServer: String,
-    onServerChange: (String) -> Unit,
     onToken: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -75,16 +69,9 @@ fun LoginScreen(
     var error by remember { mutableStateOf("") }
     var starting by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
-    var server by rememberSaveable { mutableStateOf(initialServer) }
 
     fun start() {
         error = ""
-        try {
-            onServerChange(server)
-        } catch (_: IllegalArgumentException) {
-            error = "サーバーの URL が正しくありません（例: https://agent.example.com）。"
-            return
-        }
         starting = true
         job?.cancel()
         job = scope.launch {
@@ -122,17 +109,8 @@ fun LoginScreen(
             }
             val issued = code
             if (issued == null) {
-                OutlinedTextField(
-                    value = server,
-                    onValueChange = { server = it },
-                    label = { Text("サーバー") },
-                    placeholder = { Text("https://agent.example.com") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth(),
-                )
                 Text("ブラウザで共有ログイン画面を開き、この端末を承認します。", fontSize = 14.sp, textAlign = TextAlign.Center)
-                Button(onClick = ::start, enabled = !starting && server.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("ログイン") }
+                Button(onClick = ::start, enabled = !starting, modifier = Modifier.fillMaxWidth()) { Text("ログイン") }
             } else {
                 Text("次のコードをコピーしてから、ブラウザで承認画面を開いてください。承認画面にこのコードが表示されていることを確認して承認します。", fontSize = 14.sp, textAlign = TextAlign.Center)
                 Text(issued.user_code, fontSize = 28.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
