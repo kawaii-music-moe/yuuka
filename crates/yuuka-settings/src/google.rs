@@ -24,7 +24,7 @@ use crate::SettingsRuntime;
 /// `ADMIN_PREFIX`（`/manage`）配下に閉じたため、そのままではルートに何も無く連携結果が表示されない
 /// （issue #34 症状5）。連携操作の起点である「連携サービス」（`IntegratedOverlay.svelte`）へ戻す。
 fn oauth_landing(query: &str) -> String {
-    format!("{ADMIN_PREFIX}/integrated?{query}")
+    format!("{ADMIN_PREFIX}/integrated/accounts?{query}")
 }
 
 /// Google を連携してよいか。1 人 1 アカウントなので、連携が無いか、連携中と同じ email の再認可だけ通す。
@@ -325,11 +325,11 @@ mod tests {
         // 症状5（連携結果が表示されない）が再発するため固定文字列で凍結する。
         assert_eq!(
             oauth_landing("oauth=success"),
-            "/manage/integrated?oauth=success"
+            "/manage/integrated/accounts?oauth=success"
         );
         assert_eq!(
             oauth_landing("oauth=error&msg=invalid_state"),
-            "/manage/integrated?oauth=error&msg=invalid_state"
+            "/manage/integrated/accounts?oauth=error&msg=invalid_state"
         );
     }
 

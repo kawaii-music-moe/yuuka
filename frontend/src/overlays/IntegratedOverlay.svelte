@@ -133,7 +133,7 @@ $effect(() => {
 	);
 });
 
-// Google の認可から戻ってきたとき（/integrated?oauth=...&msg=...）に結果を知らせ、クエリを消す。
+// Google の認可から戻ってきたとき（/integrated/accounts?oauth=...&msg=...）に結果を知らせ、クエリを消す。
 const GOOGLE_OAUTH_ERRORS: Record<string, string> = {
 	already_linked:
 		"Google アカウントは 1 つだけ連携できます。別のアカウントにするには、いまの連携を解除してください。",
@@ -434,10 +434,6 @@ async function connectGoogle() {
 >
 	{#snippet children(section)}
 <section id="tab-integrated" class="tab-view">
-	<!-- Discord（後から連携・解除。旧 あなたの設定 › 表示名とテーマ から移設） -->
-	{#if section === "discord"}
-		<DiscordLinkCard />
-	{/if}
 
 	<!-- Credentials -->
 	{#if section === "credentials"}
@@ -630,8 +626,9 @@ async function connectGoogle() {
 		</div>
 	{/if}
 
-	<!-- Google accounts -->
-	{#if section === "google"}
+	<!-- 外部アカウント連携（Google / Discord） -->
+	{#if section === "accounts"}
+		<h3 class="int-account-heading">Google</h3>
 		<div class="int-google-body">
 			<div class="int-list">
 				{#each googleAccounts as a (a.id)}
@@ -684,6 +681,9 @@ async function connectGoogle() {
 			</div>
 			{/if}
 		</div>
+
+		<h3 class="int-account-heading">Discord</h3>
+		<DiscordLinkCard />
 	{/if}
 </section>
 	{/snippet}
@@ -773,8 +773,12 @@ async function connectGoogle() {
 	.int-cb-label {
 		margin: 0;
 	}
-	.int-google-body {
-		margin-top: 12px;
+	.int-account-heading {
+		margin: 20px 0 8px;
+		font-size: 0.95rem;
+	}
+	.int-account-heading:first-child {
+		margin-top: 4px;
 	}
 	.int-ga-sub {
 		font-size: 0.72rem;

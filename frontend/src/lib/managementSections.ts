@@ -23,9 +23,9 @@ export interface ManagementSection {
 
 export const INTEGRATED_SECTIONS: ManagementSection[] = [
 	{
-		key: "google",
-		label: "Google アカウント",
-		desc: "Googleアカウントの連携（複数可）・カレンダー設定・Botごとに使うアカウント",
+		key: "accounts",
+		label: "外部アカウント連携",
+		desc: "Google・Discord アカウントの連携と解除、カレンダー設定、Botごとに Google を使うか",
 		scope: "user",
 	},
 	{
@@ -38,12 +38,6 @@ export const INTEGRATED_SECTIONS: ManagementSection[] = [
 		key: "credentials",
 		label: "認証情報",
 		desc: "パスワード等の登録（パスワードマネージャ）と、使えるBot",
-		scope: "user",
-	},
-	{
-		key: "discord",
-		label: "Discord",
-		desc: "Discord アカウントの連携と解除（Bot との会話・DM 通知に使う）",
 		scope: "user",
 	},
 ];
