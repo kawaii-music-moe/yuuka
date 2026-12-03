@@ -11,7 +11,7 @@ let loaded = $state(false);
 let linked = $state(false);
 let discordId = $state<string | null>(null);
 let displayName = $state<string | null>(null);
-let avatarUrl = $state<string | null>(null);| null>(null);
+let avatarUrl = $state<string | null>(null);
 let available = $state(false);
 
 const RESULTS: Record<string, [string, "success" | "error" | "info"]> = {
