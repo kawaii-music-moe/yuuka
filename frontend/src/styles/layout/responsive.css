@@ -36,7 +36,7 @@
 		top: 0;
 		bottom: 0;
 		left: 0;
-		width: min(300px, 82vw);
+		width: min(280px, 82vw);
 		height: 100dvh;
 		z-index: 1600;
 		transform: translateX(-100%);

@@ -10,10 +10,10 @@
 
 /* Sidebar Shell */
 .sidebar {
-	width: 260px;
+	width: 240px;
 	background-color: var(--bg-sidebar);
-	border-right: 1px solid var(--border-matte);
-	padding: 24px 16px;
+	border-right: 1px solid var(--border-divider);
+	padding: 20px 14px;
 	display: flex;
 	flex-direction: column;
 	flex-shrink: 0;
@@ -21,7 +21,7 @@
 	/* メニュー項目が増えても画面外に溢れず内部スクロールする */
 	position: sticky;
 	top: 0;
-	height: 100vh;
+	height: 100dvh;
 	overflow-y: auto;
 }
 
@@ -120,9 +120,9 @@
 	display: flex;
 	align-items: center;
 	gap: 12px;
-	padding: 12px 16px;
+	padding: 11px 14px;
 	border-radius: 4px;
-	font-size: 0.88rem;
+	font-size: 14px;
 	font-weight: 500;
 	color: var(--text-medium);
 	transition: var(--transition-smooth);
@@ -156,8 +156,8 @@
 	align-items: center;
 	gap: 8px;
 	min-width: 0;
-	color: var(--text-secondary);
-	font-size: 0.82rem;
+	color: var(--text-medium);
+	font-size: 13px;
 	font-weight: 600;
 }
 
