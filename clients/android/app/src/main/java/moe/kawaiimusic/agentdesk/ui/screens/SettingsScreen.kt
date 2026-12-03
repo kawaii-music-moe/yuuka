@@ -3,12 +3,11 @@ package moe.kawaiimusic.agentdesk.ui.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,6 +25,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.AgentSettings
+import moe.kawaiimusic.agentdesk.data.AndroidAppInfo
+import moe.kawaiimusic.agentdesk.data.AppUpdater
 import moe.kawaiimusic.agentdesk.data.GEMINI_MODELS
 import moe.kawaiimusic.agentdesk.ui.components.AccentBox
 import moe.kawaiimusic.agentdesk.ui.components.Divider
@@ -117,21 +118,123 @@ fun SettingsScreen(gateway: AgentGateway, onOpenNotes: () -> Unit) {
         }
         Section("共有ノート") {
             AccentBox {
-                Text("エージェントと共有する長期メモです。", fontSize = 12.sp, color = AgentColors.TextMedium, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text("エージェントと共有する長期メモ", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "好み・決まりごとなど、エージェントに覚えておいてほしいことを書いておけます。",
+                        fontSize = 12.sp,
+                        color = AgentColors.TextMedium,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
                 OutlinedButton(onClick = onOpenNotes) { Text("開く") }
             }
         }
-        Section("ペルソナ") {
-            OutlinedTextField(
-                current.persona,
-                { settings = current.copy(persona = it) },
-                label = { Text("エージェントの口調・振る舞い") },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
-            )
-        }
+        // PWA の「Android アプリ」（APK のダウンロード）に当たる欄。アプリ内では更新の確認とインストールにする。
+        Section("Android アプリ") { AppUpdateSection() }
         Section("この端末") { DeviceSection() }
     }
 }
+
+private sealed interface UpdateState {
+    data object Checking : UpdateState
+    data object Unavailable : UpdateState
+    data class Failed(val message: String) : UpdateState
+    data class Ready(val info: AndroidAppInfo) : UpdateState
+    data class Downloading(val info: AndroidAppInfo, val progress: Float) : UpdateState
+}
+
+@Composable
+private fun AppUpdateSection() {
+    val context = LocalContext.current
+    val updater = remember { AppUpdater(context.applicationContext) }
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf<UpdateState>(UpdateState.Checking) }
+
+    fun check() {
+        state = UpdateState.Checking
+        scope.launch {
+            state = try {
+                updater.fetchLatest()?.let { UpdateState.Ready(it) } ?: UpdateState.Unavailable
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                UpdateState.Failed("更新を確認できませんでした。")
+            }
+        }
+    }
+
+    fun install(info: AndroidAppInfo) {
+        if (!updater.canInstall()) {
+            // 初回は「この提供元のアプリを許可」が要る。許可して戻ったらもう一度押してもらう。
+            context.startActivity(updater.installPermissionIntent())
+            return
+        }
+        state = UpdateState.Downloading(info, 0f)
+        scope.launch {
+            try {
+                val apk = updater.download { p -> state = UpdateState.Downloading(info, p) }
+                state = UpdateState.Ready(info)
+                context.startActivity(updater.installIntent(apk))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                state = UpdateState.Failed("ダウンロードできませんでした。もう一度お試しください。")
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { check() }
+
+    AccentBox {
+        Column(Modifier.weight(1f)) {
+            val current = "バージョン ${updater.currentVersionName}（${updater.currentVersionCode}）"
+            when (val s = state) {
+                UpdateState.Checking -> {
+                    Text(current, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Hint("更新を確認しています…")
+                }
+                UpdateState.Unavailable -> {
+                    Text(current, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Hint("サーバーに APK が置かれていません。")
+                }
+                is UpdateState.Failed -> {
+                    Text(current, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    ErrorText(s.message, Modifier.padding(top = 4.dp))
+                }
+                is UpdateState.Ready -> if (updater.isNewer(s.info)) {
+                    Text("新しいバージョンがあります", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Hint("$current → ${s.info.versionName}（${s.info.versionCode}・${formatBytes(s.info.size)}）")
+                } else {
+                    Text(current, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Hint("最新です。")
+                }
+                is UpdateState.Downloading -> {
+                    Text("ダウンロード中…", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                }
+            }
+        }
+        when (val s = state) {
+            is UpdateState.Ready -> if (updater.isNewer(s.info)) {
+                Button(onClick = { install(s.info) }) { Text("更新する") }
+            } else {
+                OutlinedButton(onClick = ::check) { Text("再確認") }
+            }
+            is UpdateState.Failed, UpdateState.Unavailable -> OutlinedButton(onClick = ::check) { Text("再確認") }
+            else -> Unit
+        }
+    }
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(text, fontSize = 12.sp, color = AgentColors.TextMedium, modifier = Modifier.padding(top = 4.dp))
+}
+
+/** `1964753` → `1.9 MB`（PWA の formatBytes と同じ）。 */
+private fun formatBytes(size: Long): String =
+    if (size < 1024 * 1024) "${maxOf(1, Math.round(size / 1024.0))} KB" else String.format("%.1f MB", size / (1024.0 * 1024.0))
 
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
