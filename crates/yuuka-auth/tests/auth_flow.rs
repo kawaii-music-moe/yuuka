@@ -1246,7 +1246,7 @@ async fn discord_can_be_linked_later_without_merging_and_unlinked() {
 
     assert_eq!(
         link_discord(&t, &alice).await,
-        "/manage/integrated/discord?discord=linked"
+        "/manage/integrated/accounts?discord=linked"
     );
     let (_, linked, _) = user_by_subject(&t.db_path, "acc-a").expect("alice");
     assert_eq!(linked.as_deref(), Some("555"));
@@ -1263,7 +1263,7 @@ async fn discord_can_be_linked_later_without_merging_and_unlinked() {
     let bob = login_session(&t, &provider, json!({ "sub": "acc-b", "name": "B" })).await;
     assert_eq!(
         link_discord(&t, &bob).await,
-        "/manage/integrated/discord?discord=conflict"
+        "/manage/integrated/accounts?discord=conflict"
     );
     assert_eq!(user_by_subject(&t.db_path, "acc-b").expect("bob").1, None);
 
@@ -1285,7 +1285,7 @@ async fn discord_can_be_linked_later_without_merging_and_unlinked() {
     .await;
     assert_eq!(
         location(&response),
-        "/manage/integrated/discord?discord=error"
+        "/manage/integrated/accounts?discord=error"
     );
     assert_eq!(user_by_subject(&t.db_path, "acc-b").expect("bob").1, None);
 

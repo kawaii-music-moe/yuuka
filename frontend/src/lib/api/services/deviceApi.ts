@@ -18,6 +18,8 @@ export interface DesktopDevice {
 	created_at: string;
 	last_used_at?: string | null;
 	current?: boolean;
+	/** クライアント種別（Android アプリの端末は "android"） */
+	client?: string | null;
 }
 export type DesktopDevicesResponse = ApiResponse & {
 	devices?: DesktopDevice[];

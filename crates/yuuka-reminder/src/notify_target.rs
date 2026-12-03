@@ -18,6 +18,8 @@ pub enum UserNotifyTarget {
     Channel(String),
     /// Web の受信箱（Discord を使わない利用者・docs/design/optional_discord.md §6.1）。
     Web,
+    /// Android アプリの端末（端末トークン ID）。Web の受信箱にも残す。
+    Device(i64),
 }
 
 /// 既定送信先を同じ接続（トランザクション内を含む）で読む。
@@ -41,6 +43,10 @@ pub(crate) fn query(conn: &Connection, user_id: &str) -> Result<UserNotifyTarget
             UserNotifyTarget::Channel(id)
         }
         Some((kind, _)) if kind == "web" => UserNotifyTarget::Web,
+        Some((kind, Some(id))) if kind == "device" => match id.parse() {
+            Ok(id) => UserNotifyTarget::Device(id),
+            Err(_) => UserNotifyTarget::Web,
+        },
         _ => UserNotifyTarget::Dm,
     })
 }

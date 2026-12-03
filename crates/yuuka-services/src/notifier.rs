@@ -25,6 +25,8 @@ pub enum NotifyTarget {
     Channel(String),
     /// Web の受信箱（`web_notifications`）。Discord へは送らない（docs/design/optional_discord.md §6.1）。
     Web,
+    /// Android アプリの端末（端末トークン ID）。その端末だけに出し、Web の受信箱にも残す。Discord へは送らない。
+    Device(i64),
 }
 
 /// 1 通の通知（現行 `NotifyPayload` の text / embeds 経路）。
@@ -125,7 +127,7 @@ impl Notifier for DefaultTargetNotifier {
         // 届けられた通知は Android アプリ（常駐接続中の端末）にも出す。配信に失敗した通知は呼び出し側が
         // 次 tick で再試行するので、そのたびに端末へ重ねて出さないよう、成功したときだけ積む。
         let mirror = notification.clone();
-        let delivered = self.deliver(notification).await;
+        let (delivered, device) = self.deliver(notification).await;
         if delivered {
             let body = crate::inbox::render(&mirror);
             let title = mirror
@@ -133,8 +135,10 @@ impl Notifier for DefaultTargetNotifier {
                 .iter()
                 .find_map(|e| e.title.as_deref().map(str::trim).filter(|t| !t.is_empty()))
                 .unwrap_or("お知らせ");
-            yuuka_device::DeviceHub::global().notify(
+            // 通知先が端末なら、その端末だけに出す（それ以外はつながっている端末すべて）。
+            yuuka_device::DeviceHub::global().notify_device(
                 mirror.user_id.as_str(),
+                device,
                 mirror.bot_id.as_str(),
                 title,
                 &body,
@@ -145,18 +149,29 @@ impl Notifier for DefaultTargetNotifier {
 }
 
 impl DefaultTargetNotifier {
-    async fn deliver(&self, mut notification: Notification) -> bool {
+    /// 配信して、成功したかと、端末だけに出すならその端末（端末トークン ID）を返す。
+    async fn deliver(&self, mut notification: Notification) -> (bool, Option<i64>) {
         let setting = user_notify_target(&self.db, notification.user_id.as_str()).await;
+        // 通知先を端末にしている利用者には、Web の受信箱に残してその端末へ出す（Discord へは送らない）。
+        let device = match (&notification.target, &setting) {
+            (NotifyTarget::Device(id), _) | (_, Ok(UserNotifyTarget::Device(id))) => Some(*id),
+            _ => None,
+        };
+        if device.is_some() {
+            return (crate::inbox::store(&self.db, &notification).await, device);
+        }
         // 通知先を Web にしている利用者（Discord 未連携の既定）には、送信先の指定にかかわらず受信箱へ届ける。
         // Discord の DM・チャンネルはその利用者の Discord ID が無いと送れないため。
         if notification.target == NotifyTarget::Web || matches!(setting, Ok(UserNotifyTarget::Web))
         {
-            return crate::inbox::store(&self.db, &notification).await;
+            return (crate::inbox::store(&self.db, &notification).await, None);
         }
         if notification.target == NotifyTarget::Default {
             notification.target = match setting {
                 Ok(UserNotifyTarget::Channel(id)) => NotifyTarget::Channel(id),
-                Ok(UserNotifyTarget::Dm | UserNotifyTarget::Web) => NotifyTarget::Dm,
+                Ok(UserNotifyTarget::Dm | UserNotifyTarget::Web | UserNotifyTarget::Device(_)) => {
+                    NotifyTarget::Dm
+                }
                 Err(e) => {
                     tracing::warn!(
                         user_id = %notification.user_id,
@@ -167,7 +182,7 @@ impl DefaultTargetNotifier {
                 }
             };
         }
-        self.inner.send(notification).await
+        (self.inner.send(notification).await, None)
     }
 }
 

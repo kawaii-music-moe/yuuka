@@ -239,7 +239,7 @@ onDestroy(() => {
 		{:else if ownedBot}
 			<p class="description-text">
 				カレンダー連携などでこのBotが使う、あなたの Google アカウントです。アカウントの連携・削除は<a
-					href={withBasePath("/integrated/google")}>連携サービス › Google アカウント</a
+					href={withBasePath("/integrated/accounts")}>連携サービス › 外部アカウント連携</a
 				>で行います。
 			</p>
 			{#if googleAccounts.length === 0}

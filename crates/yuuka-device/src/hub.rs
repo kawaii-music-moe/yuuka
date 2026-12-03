@@ -131,6 +131,8 @@ impl std::error::Error for CommandError {}
 struct Stored {
     seq: u64,
     at: Instant,
+    /// 宛先の端末（端末トークン ID）。`None` は利用者のすべての端末。
+    device: Option<i64>,
     event: DeviceEvent,
 }
 
@@ -157,11 +159,16 @@ impl Slot {
     }
 
     fn push(&mut self, event: DeviceEvent) -> u64 {
+        self.push_to(None, event)
+    }
+
+    fn push_to(&mut self, device: Option<i64>, event: DeviceEvent) -> u64 {
         self.last_seq += 1;
         let now = Instant::now();
         self.events.push_back(Stored {
             seq: self.last_seq,
             at: now,
+            device,
             event,
         });
         while self.events.len() > MAX_EVENTS
@@ -176,11 +183,12 @@ impl Slot {
         self.last_seq
     }
 
-    fn collect(&self, after: u64) -> Vec<EventEnvelope> {
+    fn collect(&self, after: u64, device: Option<i64>) -> Vec<EventEnvelope> {
         let now = Instant::now();
         self.events
             .iter()
             .filter(|e| e.seq > after)
+            .filter(|e| e.device.is_none() || e.device == device)
             .filter(|e| {
                 !matches!(e.event, DeviceEvent::Command { .. })
                     || now.duration_since(e.at) <= COMMAND_TTL
@@ -276,17 +284,33 @@ impl DeviceHub {
 
     /// お知らせを積む（Notifier 経由の通知）。
     pub fn notify(&self, user_id: &str, bot_id: &str, title: &str, body: &str) {
+        self.notify_device(user_id, None, bot_id, title, body);
+    }
+
+    /// お知らせを積む。`device` を指定するとその端末（端末トークン ID）だけに届く。
+    pub fn notify_device(
+        &self,
+        user_id: &str,
+        device: Option<i64>,
+        bot_id: &str,
+        title: &str,
+        body: &str,
+    ) {
         if body.trim().is_empty() {
             return;
         }
-        self.publish(
-            user_id,
-            DeviceEvent::Notification {
-                title: title.to_owned(),
-                body: truncate_chars(body.trim(), 2000),
-                bot_id: bot_id.to_owned(),
-            },
-        );
+        let mut st = self.lock();
+        st.slots
+            .entry(user_id.to_owned())
+            .or_insert_with(Slot::new)
+            .push_to(
+                device,
+                DeviceEvent::Notification {
+                    title: title.to_owned(),
+                    body: truncate_chars(body.trim(), 2000),
+                    bot_id: bot_id.to_owned(),
+                },
+            );
     }
 
     /// チャットの返信が届いたことを積む。
@@ -313,6 +337,20 @@ impl DeviceHub {
     pub async fn poll(
         &self,
         user_id: &str,
+        boot: Option<&str>,
+        after: Option<u64>,
+        wait: Duration,
+        capabilities: HashSet<String>,
+    ) -> PollResponse {
+        self.poll_device(user_id, None, boot, after, wait, capabilities)
+            .await
+    }
+
+    /// [`Self::poll`] を端末（端末トークン ID）を名乗って行う。その端末宛てのイベントも受け取る。
+    pub async fn poll_device(
+        &self,
+        user_id: &str,
+        device: Option<i64>,
         boot: Option<&str>,
         after: Option<u64>,
         wait: Duration,
@@ -345,9 +383,9 @@ impl DeviceHub {
         loop {
             let (events, cursor) = {
                 let st = self.lock();
-                st.slots
-                    .get(user_id)
-                    .map_or((Vec::new(), after), |s| (s.collect(after), s.last_seq))
+                st.slots.get(user_id).map_or((Vec::new(), after), |s| {
+                    (s.collect(after, device), s.last_seq)
+                })
             };
             if !events.is_empty() {
                 return PollResponse {
@@ -695,5 +733,36 @@ mod tests {
     fn long_text_is_truncated() {
         assert_eq!(truncate_chars("あいうえお", 3), "あいう…");
         assert_eq!(truncate_chars("あい", 3), "あい");
+    }
+
+    #[tokio::test]
+    async fn device_notification_reaches_only_that_device() {
+        let hub = DeviceHub::new();
+        let boot = hub.boot_id().to_owned();
+        hub.notify_device("u", Some(1), "b", "t", "端末 1 だけ");
+        hub.notify("u", "b", "t", "全端末");
+        let one = hub
+            .poll_device(
+                "u",
+                Some(1),
+                Some(&boot),
+                Some(0),
+                Duration::ZERO,
+                caps(&[]),
+            )
+            .await;
+        let two = hub
+            .poll_device(
+                "u",
+                Some(2),
+                Some(&boot),
+                Some(0),
+                Duration::ZERO,
+                caps(&[]),
+            )
+            .await;
+        assert_eq!(one.events.len(), 2);
+        assert_eq!(two.events.len(), 1);
+        assert_eq!(two.events[0].seq, 2);
     }
 }

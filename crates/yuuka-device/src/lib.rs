@@ -12,6 +12,7 @@
 
 pub mod hub;
 pub mod routes;
+pub mod token;
 pub mod tools;
 
 pub use hub::{CommandError, CommandResult, DeviceEvent, DeviceHub};

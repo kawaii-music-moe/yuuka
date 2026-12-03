@@ -4,25 +4,73 @@
 // GET /api/settings/user から読む。保存は POST /api/settings/user。
 
 import { onMount } from "svelte";
-import { settingsApi } from "$lib/api/services";
+import { deviceApi, settingsApi } from "$lib/api/services";
 import { Button } from "$lib/components/ui";
 import { pushToast, toastError } from "$lib/stores/toast";
-import TargetField from "../delivery/TargetField.svelte";
+import TargetField, { type TargetType } from "../delivery/TargetField.svelte";
 
 let loaded = $state(false);
 let richReply = $state(true);
 let remindDefault = $state(10);
-let notifyType = $state<"dm" | "channel">("dm");
+let notifyType = $state<TargetType>("dm");
 let notifyId = $state("");
 // Discord を使わず、通知を Web の受信箱（下の「通知一覧」）で受け取る。
 let webOnly = $state(false);
+// 選べる送り先。DM・チャンネルは Discord 連携中だけ、デバイスは Android アプリでログイン中の端末があるときだけ。
+let discordLinked = $state(false);
+let devices = $state<{ value: string; label: string }[]>([]);
+const targetOptions = $derived([
+	...(discordLinked
+		? [
+				{ value: "dm" as const, label: "DM" },
+				{ value: "channel" as const, label: "チャンネル" },
+			]
+		: []),
+	...(devices.length > 0
+		? [{ value: "device" as const, label: "デバイス" }]
+		: []),
+]);
+const noTarget = $derived(targetOptions.length === 0);
+
+// 選べなくなった送り先（Discord の連携解除・端末のログアウト）は、選べるものへ寄せる。
+$effect(() => {
+	if (!loaded || noTarget) return;
+	if (!targetOptions.some((o) => o.value === notifyType)) {
+		notifyType = targetOptions[0].value;
+		notifyId = "";
+	}
+	if (notifyType === "device" && !devices.some((d) => d.value === notifyId)) {
+		notifyId = devices[0]?.value ?? "";
+	}
+});
+
+async function loadTargets() {
+	const [link, list] = await Promise.allSettled([
+		settingsApi.discordLink(),
+		deviceApi.list(),
+	]);
+	discordLinked = link.status === "fulfilled" && link.value.linked;
+	devices =
+		list.status === "fulfilled"
+			? (list.value.devices ?? [])
+					.filter((d) => d.client === "android")
+					.map((d) => ({
+						value: String(d.id),
+						label: d.device_name || `端末 #${d.id}`,
+					}))
+			: [];
+}
 
 onMount(async () => {
 	try {
-		const c = await settingsApi.getUserSettings();
+		const [c] = await Promise.all([
+			settingsApi.getUserSettings(),
+			loadTargets(),
+		]);
 		richReply = c.richReplyEnabled !== false;
 		remindDefault = c.remindDefaultMinutes ?? 10;
-		notifyType = c.notifyTarget?.type === "channel" ? "channel" : "dm";
+		const t = c.notifyTarget?.type;
+		notifyType = t === "channel" || t === "device" ? t : "dm";
 		notifyId = c.notifyTarget?.id ?? "";
 		webOnly = c.notifyTarget?.type === "web";
 		loaded = true;
@@ -36,7 +84,7 @@ async function submit(e: SubmitEvent) {
 	const payload: Record<string, unknown> = {
 		richReplyEnabled: richReply,
 		remindDefaultMinutes: Number(remindDefault) || 0,
-		notifyTargetType: webOnly ? "web" : notifyType,
+		notifyTargetType: webOnly || noTarget ? "web" : notifyType,
 		notifyTargetId: notifyId.trim(),
 	};
 	try {
@@ -71,6 +119,10 @@ async function submit(e: SubmitEvent) {
 				<TargetField
 					id="user-notify-type"
 					idInputId="user-notify-id"
+					options={targetOptions}
+					{devices}
+					disabled={noTarget}
+					placeholder="Discord 連携か Android アプリのログインが必要です"
 					bind:type={notifyType}
 					bind:targetId={notifyId}
 				/>

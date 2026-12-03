@@ -18,6 +18,9 @@ async-trait.workspace = true
 tracing.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+sha2.workspace = true
+rusqlite.workspace = true
+yuuka-db.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
