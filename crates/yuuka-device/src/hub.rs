@@ -742,10 +742,24 @@ mod tests {
         hub.notify_device("u", Some(1), "b", "t", "端末 1 だけ");
         hub.notify("u", "b", "t", "全端末");
         let one = hub
-            .poll_device("u", Some(1), Some(&boot), Some(0), Duration::ZERO, caps(&[]))
+            .poll_device(
+                "u",
+                Some(1),
+                Some(&boot),
+                Some(0),
+                Duration::ZERO,
+                caps(&[]),
+            )
             .await;
         let two = hub
-            .poll_device("u", Some(2), Some(&boot), Some(0), Duration::ZERO, caps(&[]))
+            .poll_device(
+                "u",
+                Some(2),
+                Some(&boot),
+                Some(0),
+                Duration::ZERO,
+                caps(&[]),
+            )
             .await;
         assert_eq!(one.events.len(), 2);
         assert_eq!(two.events.len(), 1);
