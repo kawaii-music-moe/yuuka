@@ -17,16 +17,14 @@
 // ─────────────────────────────────────────────────────────────────────────
 import type { Component } from "svelte";
 import { derived } from "svelte/store";
-import { authApi } from "$lib/api/services";
 import { botPreset, hubItemOf, SETTINGS_CHILD_TABS } from "$lib/botTabs";
 import { Icon } from "$lib/components/ui";
 import { type BotTab, DEFAULT_BOT_TAB, navigateTo } from "$lib/router";
-import { activeBot, selectBot } from "$lib/stores/activeBot";
+import { activeBot } from "$lib/stores/activeBot";
 import { disabledTabs, refreshDisabledTabs } from "$lib/stores/disabledTabs";
 import { headerExtra } from "$lib/stores/headerExtra";
-import { currentUser } from "$lib/stores/session";
-import { theme, toggleTheme } from "$lib/stores/theme";
 import { pushToast } from "$lib/stores/toast";
+import SidebarUserPanel from "../overlays/SidebarUserPanel.svelte";
 
 // §P1b ルート遅延ロード: 各タブの静的 import を loader マップに変換する。
 // Vite は各 import() を個別チャンク（BotDashboard-*.js 等）に分割するため、
@@ -102,18 +100,6 @@ function backToBots(): void {
 	navigateTo("/");
 }
 
-// ログアウト（旧 btnLogout: /api/logout → Bot 選択解除 → /login）。
-async function logout(): Promise<void> {
-	try {
-		await authApi.logout();
-	} catch {
-		/* ログアウトはローカル状態の破棄を優先。通信失敗でも続行 */
-	}
-	selectBot(null);
-	currentUser.set(null);
-	navigateTo("/login");
-}
-
 // 現タブに対応するチャンクの Promise（未知タブは config フォールバック）。
 // tab をキーに $derived で一度だけ Promise を生成することで、tab 変更時のみ
 // import() が再評価される。同一タブ内の他の再レンダリングでは同じ Promise 参照の
@@ -140,19 +126,6 @@ const botIdLabel = $derived(botId.startsWith("bot_") ? botId.slice(4) : botId);
 const botAvatar = $derived($activeBot?.avatar ?? "");
 const DEFAULT_AVATAR =
 	"https://assets-global.website-files.com/6257adef93867e50d84d30e2/636e0a6a49cf127bf92de1e2_icon_clyde_blurple_RGB.png";
-
-// ヘッダのユーザー表示（旧 current-user-display: "username (discordId)"）。
-const userDisplay = $derived(
-	$currentUser
-		? `${$currentUser.username} (${$currentUser.discordId})`
-		: "ロード中...",
-);
-
-// テーマトグルのアイコン/ツールチップ（旧 applyThemeIcon）。
-const themeIcon = $derived($theme === "dark" ? "light_mode" : "dark_mode");
-const themeTitle = $derived(
-	$theme === "dark" ? "ライトテーマに切り替え" : "ダークテーマに切り替え",
-);
 </script>
 
 <svelte:window
@@ -201,33 +174,7 @@ const themeTitle = $derived(
 			{/each}
 		</nav>
 
-		<!-- サイドバー最下部ユーザーパネル（テーマ切替/ログアウト集約。ヘッダーから移設） -->
-		<div class="sidebar-user-panel">
-			<div class="sidebar-user-info" title={userDisplay}>
-				<Icon name="person" class="icon-small" />
-				<span class="sidebar-user-name">{userDisplay}</span>
-			</div>
-			<div class="sidebar-user-actions">
-				<button
-					type="button"
-					class="btn-icon"
-					title={themeTitle}
-					aria-label={themeTitle}
-					onclick={toggleTheme}
-				>
-					<Icon name={themeIcon} />
-				</button>
-				<button
-					type="button"
-					class="btn-icon"
-					title="ログアウト"
-					aria-label="ログアウト"
-					onclick={logout}
-				>
-					<Icon name="logout" />
-				</button>
-			</div>
-		</div>
+		<SidebarUserPanel />
 	</aside>
 
 	<!-- ドロワー背面オーバーレイ（スマホのみ。タップで閉じる） -->
