@@ -112,6 +112,12 @@ fn resolve_target(reminder: &DueReminder) -> NotifyTarget {
     if reminder.target_type.as_deref() == Some("web") {
         return NotifyTarget::Web;
     }
+    if reminder.target_type.as_deref() == Some("device") {
+        return match reminder.target_id.as_deref().and_then(|id| id.parse().ok()) {
+            Some(id) => NotifyTarget::Device(id),
+            None => NotifyTarget::Web,
+        };
+    }
     if reminder.target_type.as_deref() == Some("channel") {
         match reminder.target_id.as_deref() {
             Some(id) if !id.is_empty() => NotifyTarget::Channel(id.to_owned()),

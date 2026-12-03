@@ -129,6 +129,8 @@ pub struct DesktopTokenInfo {
     pub token_hash: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// クライアント種別（`android` など・不明は `None`）。
+    pub client: Option<String>,
 }
 
 /// 本人の**未失効**デスクトップトークンを列挙する（Node `listDesktopTokensForUser`）。
@@ -145,7 +147,7 @@ pub async fn list_for_user(
         .read(move |conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, device_name, token_hash, created_at, last_used_at \
+                    "SELECT id, device_name, token_hash, created_at, last_used_at, client \
                      FROM desktop_tokens WHERE user_id = ?1 AND revoked = 0 \
                      ORDER BY COALESCE(last_used_at, created_at) DESC",
                 )
@@ -158,6 +160,7 @@ pub async fn list_for_user(
                         token_hash: row.get(2)?,
                         created_at: row.get(3)?,
                         last_used_at: row.get(4)?,
+                        client: row.get(5)?,
                     })
                 })
                 .map_err(map_sqlite)?;

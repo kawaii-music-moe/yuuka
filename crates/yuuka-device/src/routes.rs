@@ -10,12 +10,13 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use axum::extract::{Path, Query};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::http::{header, HeaderMap};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use yuuka_web::{AppState, BearerUser};
+use yuuka_web::{AppState, BearerUser, Db};
 
 use crate::hub::{CommandResult, DeviceHub, PollResponse};
 
@@ -51,11 +52,22 @@ fn parse_caps(raw: Option<&str>) -> HashSet<String> {
         .collect()
 }
 
-async fn events(user: BearerUser, Query(q): Query<EventsQuery>) -> Json<PollResponse> {
+async fn events(
+    user: BearerUser,
+    State(db): State<Db>,
+    headers: HeaderMap,
+    Query(q): Query<EventsQuery>,
+) -> Json<PollResponse> {
     let wait = Duration::from_secs(q.wait.unwrap_or(DEFAULT_WAIT_SECS));
+    // どの端末か（通知先「デバイス」の宛先）。常駐接続をはじめた端末を Android の端末として記録する。
+    let device = match bearer_token(&headers) {
+        Some(tok) => crate::token::android_device_id(&db, &user.0.user_id, tok).await,
+        None => None,
+    };
     let response = DeviceHub::global()
-        .poll(
+        .poll_device(
             &user.0.user_id,
+            device,
             q.boot.as_deref().filter(|b| !b.is_empty()),
             q.after,
             wait,
@@ -63,6 +75,14 @@ async fn events(user: BearerUser, Query(q): Query<EventsQuery>) -> Json<PollResp
         )
         .await;
     Json(response)
+}
+
+/// `Authorization: Bearer <token>` の生トークン。
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, rest) = raw.split_once(char::is_whitespace)?;
+    let tok = rest.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !tok.is_empty()).then_some(tok)
 }
 
 async fn command_result(

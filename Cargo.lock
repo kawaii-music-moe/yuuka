@@ -4461,11 +4461,14 @@ dependencies = [
  "axum",
  "getrandom 0.2.17",
  "hex",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
  "yuuka-core",
+ "yuuka-db",
  "yuuka-web",
 ]
 

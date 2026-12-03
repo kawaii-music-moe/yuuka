@@ -25,7 +25,9 @@ use crate::ports::{
 fn to_deliver_target(target: NotifyTarget) -> DeliverTarget {
     match target {
         // Web 宛ては services の DefaultTargetNotifier が受信箱へ回すので、ここへは来ない（来たら DM）。
-        NotifyTarget::Default | NotifyTarget::Dm | NotifyTarget::Web => DeliverTarget::Dm,
+        NotifyTarget::Default | NotifyTarget::Dm | NotifyTarget::Web | NotifyTarget::Device(_) => {
+            DeliverTarget::Dm
+        }
         NotifyTarget::Channel(id) => DeliverTarget::Channel(id),
     }
 }

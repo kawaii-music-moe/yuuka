@@ -126,10 +126,12 @@ impl<'a> ReminderRepo<'a> {
                     Some("channel") => ("channel", input.target_id),
                     Some("dm") => ("dm", input.target_id),
                     Some("web") => ("web", None),
+                    Some("device") => ("device", input.target_id),
                     _ => match crate::notify_target::query(tx, &uid)? {
                         UserNotifyTarget::Channel(id) => ("channel", input.target_id.or(Some(id))),
                         UserNotifyTarget::Dm => ("dm", input.target_id),
                         UserNotifyTarget::Web => ("web", None),
+                        UserNotifyTarget::Device(id) => ("device", Some(id.to_string())),
                     },
                 };
                 tx.execute(

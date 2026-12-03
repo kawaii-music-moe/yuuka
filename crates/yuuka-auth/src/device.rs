@@ -45,6 +45,7 @@ async fn list_devices(
                 "device_name": t.device_name,
                 "created_at": t.created_at,
                 "last_used_at": t.last_used_at,
+                "client": t.client,
                 "current": current_hash.as_deref() == Some(t.token_hash.as_str()),
             })
         })

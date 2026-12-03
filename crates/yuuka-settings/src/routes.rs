@@ -136,6 +136,8 @@ pub(crate) async fn user_settings(
                 Some("channel") => Some("channel"),
                 // Web の受信箱（Discord を使わない利用者・docs/design/optional_discord.md §6.1）。
                 Some("web") => Some("web"),
+                // Android アプリの端末（notifyTargetId に端末トークン ID）。
+                Some("device") => Some("device"),
                 _ => Some("dm"),
             };
         }
