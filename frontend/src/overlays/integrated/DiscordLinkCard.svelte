@@ -3,12 +3,15 @@
 // 連携は Discord の認可画面へのページ遷移で行い、戻ってきたら ?discord=... で結果を伝える。
 import { onMount } from "svelte";
 import { settingsApi } from "$lib/api/services";
-import { confirmDialog } from "$lib/components/ui";
+import { Button, confirmDialog, Icon } from "$lib/components/ui";
 import { pushToast, toastError } from "$lib/stores/toast";
+import LinkedAccountRow from "./LinkedAccountRow.svelte";
 
 let loaded = $state(false);
 let linked = $state(false);
 let discordId = $state<string | null>(null);
+let displayName = $state<string | null>(null);
+let avatarUrl = $state<string | null>(null);
 let available = $state(false);
 
 const RESULTS: Record<string, [string, "success" | "error" | "info"]> = {
@@ -27,6 +30,8 @@ async function load(): Promise<void> {
 		const res = await settingsApi.discordLink();
 		linked = res.linked;
 		discordId = res.discordId ?? null;
+		displayName = res.displayName ?? null;
+		avatarUrl = res.avatarUrl ?? null;
 		available = res.available;
 		loaded = true;
 	} catch (err) {
@@ -73,18 +78,21 @@ async function unlink(): Promise<void> {
 <!-- 見出しはページ側（連携サービス › Discord）に出るので、カード内には置かない。 -->
 <div class="config-card card discord-link-card">
 	{#if loaded}
-		{#if linked}
-			<p class="description-text">連携中の Discord ID: <code>{discordId}</code></p>
-			<button type="button" class="btn btn-secondary" onclick={unlink}>連携を解除</button>
+		<p class="description-text">
+			Discord を連携すると、Discord の Bot との会話や DM での通知が使えます（任意）。
+		</p>
+		{#if linked && discordId}
+			<LinkedAccountRow name={displayName} sub={discordId} {avatarUrl}>
+				{#snippet actions()}
+					<Button variant="secondary" small onclick={unlink}>連携を解除</Button>
+				{/snippet}
+			</LinkedAccountRow>
+		{:else if available}
+			<Button variant="secondary" block onclick={startLink}>
+				<Icon name="add" size={16} /> Discord アカウントを追加
+			</Button>
 		{:else}
-			<p class="description-text">
-				Discord を連携すると、Discord の Bot との会話や DM での通知が使えます（任意）。
-			</p>
-			{#if available}
-				<button type="button" class="btn btn-primary" onclick={startLink}>Discord を連携</button>
-			{:else}
-				<p class="description-text">このサーバーでは Discord 連携が設定されていません。</p>
-			{/if}
+			<p class="description-text">このサーバーでは Discord 連携が設定されていません。</p>
 		{/if}
 	{/if}
 </div>

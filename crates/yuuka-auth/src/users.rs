@@ -348,18 +348,36 @@ pub async fn upsert_from_oidc(
         .await
 }
 
-/// 利用者の Discord 連携の状態（`users.discord_id`）。利用者がいなければ `Ok(None)`。
+/// 連携中の Discord アカウント（画面表示用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscordLink {
+    pub discord_id: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+/// 利用者の Discord 連携の状態（`users.discord_id` と表示名・アイコン）。利用者がいなければ `Ok(None)`、
+/// 未連携なら `Ok(Some(None))`。
 ///
 /// # Errors
 /// 読み取り失敗時 [`DbError`]。
-pub async fn discord_link_of(db: &Db, user_id: &str) -> Result<Option<Option<String>>, DbError> {
+pub async fn discord_link_of(
+    db: &Db,
+    user_id: &str,
+) -> Result<Option<Option<DiscordLink>>, DbError> {
     let id = user_id.to_owned();
     db.read
         .read(move |conn| {
             conn.query_row(
-                "SELECT discord_id FROM users WHERE id = ?1",
+                "SELECT discord_id, discord_display_name, discord_avatar_url FROM users WHERE id = ?1",
                 params![id],
-                |r| r.get::<_, Option<String>>(0),
+                |r| {
+                    Ok(r.get::<_, Option<String>>(0)?.map(|discord_id| DiscordLink {
+                        discord_id,
+                        display_name: r.get(1).ok().flatten(),
+                        avatar_url: r.get(2).ok().flatten(),
+                    }))
+                },
             )
             .optional()
             .map_err(map_sqlite)
@@ -375,9 +393,10 @@ pub async fn discord_link_of(db: &Db, user_id: &str) -> Result<Option<Option<Str
 pub async fn link_discord(
     db: &Db,
     user_id: &str,
-    discord_id: &str,
+    profile: &crate::discord_link::DiscordProfile,
 ) -> Result<Result<(), LoginRejection>, DbError> {
-    let (user_id, discord_id) = (user_id.to_owned(), discord_id.to_owned());
+    let (user_id, discord_id) = (user_id.to_owned(), profile.id.clone());
+    let (display_name, avatar_url) = (profile.display_name.clone(), profile.avatar_url.clone());
     db.writer
         .transaction(move |tx| {
             let current: Option<Option<String>> = tx
@@ -390,7 +409,15 @@ pub async fn link_discord(
                 .map_err(map_sqlite)?;
             match current {
                 None => return Err(DbError::Operation("利用者が見つかりません".to_owned())),
-                Some(Some(have)) if have == discord_id => return Ok(Ok(())),
+                Some(Some(have)) if have == discord_id => {
+                    // 同じアカウントの再連携は、表示名とアイコンだけ新しくする。
+                    tx.execute(
+                        "UPDATE users SET discord_display_name = ?1, discord_avatar_url = ?2 WHERE id = ?3",
+                        params![display_name, avatar_url, user_id],
+                    )
+                    .map_err(map_sqlite)?;
+                    return Ok(Ok(()));
+                }
                 Some(Some(_)) => return Ok(Err(LoginRejection::Conflict(DISCORD_MISMATCH))),
                 Some(None) => {}
             }
@@ -406,8 +433,9 @@ pub async fn link_discord(
             }
             tx.execute(
                 "UPDATE users SET discord_id = ?1, discord_linked_at = datetime('now','localtime'), \
+                 discord_display_name = ?3, discord_avatar_url = ?4, \
                  updated_at = datetime('now','localtime') WHERE id = ?2",
-                params![discord_id, user_id],
+                params![discord_id, user_id, display_name, avatar_url],
             )
             .map_err(map_sqlite)?;
             Ok(Ok(()))
@@ -450,6 +478,7 @@ pub async fn unlink_discord(db: &Db, user_id: &str) -> Result<UnlinkOutcome, DbE
             }
             tx.execute(
                 "UPDATE users SET discord_id = NULL, discord_linked_at = NULL, \
+                 discord_display_name = NULL, discord_avatar_url = NULL, \
                  notify_target_type = CASE WHEN notify_target_type IN ('dm', 'channel') THEN 'web' \
                                            ELSE notify_target_type END, \
                  updated_at = datetime('now','localtime') WHERE id = ?1",

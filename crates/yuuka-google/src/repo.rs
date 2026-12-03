@@ -17,6 +17,10 @@ use yuuka_web::Db;
 pub struct GoogleAccountSafe {
     pub id: i64,
     pub email: Option<String>,
+    /// Google の表示名（連携時に取得・既存の連携は `None`）。
+    pub display_name: Option<String>,
+    /// Google のアイコン URL（連携時に取得・既存の連携は `None`）。
+    pub picture_url: Option<String>,
     pub calendar_id: Option<String>,
     pub calendars: Vec<String>,
     pub is_primary: bool,
@@ -185,7 +189,7 @@ pub async fn list_accounts_safe(db: &Db, user_id: &str) -> Result<Vec<GoogleAcco
         .read(move |conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, email, calendar_id, calendars, is_primary \
+                    "SELECT id, email, calendar_id, calendars, is_primary, display_name, picture_url \
                      FROM user_google_accounts WHERE user_id = ?1 ORDER BY is_primary DESC, id ASC",
                 )
                 .map_err(map_sqlite)?;
@@ -198,6 +202,8 @@ pub async fn list_accounts_safe(db: &Db, user_id: &str) -> Result<Vec<GoogleAcco
                         calendar_id: r.get(2)?,
                         calendars: parse_calendars(&calendars),
                         is_primary: r.get::<_, i64>(4)? == 1,
+                        display_name: r.get(5)?,
+                        picture_url: r.get(6)?,
                     })
                 })
                 .map_err(map_sqlite)?;
@@ -243,6 +249,7 @@ pub async fn get_account(db: &Db, account_id: i64) -> Result<Option<AccountOwner
 ///
 /// # Errors
 /// 書き込み失敗時 [`DbError`]。
+#[allow(clippy::too_many_arguments)]
 pub async fn add_or_update_account(
     db: &Db,
     user_id: &str,
@@ -251,6 +258,8 @@ pub async fn add_or_update_account(
     refresh_iv: String,
     refresh_tag: String,
     calendar_id: Option<String>,
+    display_name: Option<String>,
+    picture_url: Option<String>,
 ) -> Result<i64, DbError> {
     let user_id = user_id.to_owned();
     db.writer
@@ -283,9 +292,11 @@ pub async fn add_or_update_account(
                 tx.execute(
                     "UPDATE user_google_accounts \
                      SET refresh_token_encrypted = ?1, refresh_token_iv = ?2, refresh_token_tag = ?3, \
-                         calendar_id = COALESCE(?4, calendar_id), updated_at = datetime('now','localtime') \
+                         calendar_id = COALESCE(?4, calendar_id), \
+                         display_name = COALESCE(?6, display_name), picture_url = COALESCE(?7, picture_url), \
+                         updated_at = datetime('now','localtime') \
                      WHERE id = ?5",
-                    params![refresh_enc, refresh_iv, refresh_tag, calendar_id, id],
+                    params![refresh_enc, refresh_iv, refresh_tag, calendar_id, id, display_name, picture_url],
                 )
                 .map_err(map_sqlite)?;
                 return Ok(id);
@@ -293,9 +304,9 @@ pub async fn add_or_update_account(
 
             tx.execute(
                 "INSERT INTO user_google_accounts \
-                 (user_id, email, refresh_token_encrypted, refresh_token_iv, refresh_token_tag, calendar_id, is_primary) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![user_id, email, refresh_enc, refresh_iv, refresh_tag, calendar_id, is_primary],
+                 (user_id, email, refresh_token_encrypted, refresh_token_iv, refresh_token_tag, calendar_id, is_primary, display_name, picture_url) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![user_id, email, refresh_enc, refresh_iv, refresh_tag, calendar_id, is_primary, display_name, picture_url],
             )
             .map_err(map_sqlite)?;
             Ok(tx.last_insert_rowid())

@@ -413,10 +413,12 @@ async fn discord_status(
     Extension(rt): Extension<Arc<AuthRuntime>>,
 ) -> Response {
     match users::discord_link_of(&state.db, &user.0.user_id).await {
-        Ok(Some(discord_id)) => Json(json!({
+        Ok(Some(link)) => Json(json!({
             "success": true,
-            "linked": discord_id.is_some(),
-            "discordId": discord_id,
+            "linked": link.is_some(),
+            "discordId": link.as_ref().map(|l| &l.discord_id),
+            "displayName": link.as_ref().and_then(|l| l.display_name.as_ref()),
+            "avatarUrl": link.as_ref().and_then(|l| l.avatar_url.as_ref()),
             "available": rt.discord_link.is_some(),
         }))
         .into_response(),
@@ -467,14 +469,15 @@ async fn discord_link_callback(
     let (Some(code), Some(link_state)) = (query.code.filter(|c| !c.is_empty()), query.state) else {
         return account_redirect("cancelled");
     };
-    let discord_id = match link.finish(&user.0.user_id, &link_state, &code).await {
-        Ok(id) => id,
+    let profile = match link.finish(&user.0.user_id, &link_state, &code).await {
+        Ok(p) => p,
         Err(e) => {
             tracing::warn!(error = ?e, "Discord 連携を確かめられない");
             return account_redirect("error");
         }
     };
-    match users::link_discord(&state.db, &user.0.user_id, &discord_id).await {
+    let discord_id = profile.id.clone();
+    match users::link_discord(&state.db, &user.0.user_id, &profile).await {
         Ok(Ok(())) => {
             crate::audit::add_audit_log(
                 &state.db,

@@ -1172,7 +1172,13 @@ async fn start_fake_discord() -> (String, Arc<Mutex<String>>) {
                         return (StatusCode::UNAUTHORIZED, Json(json!({}))).into_response();
                     }
                     let value = id.lock().expect("lock").clone();
-                    Json(json!({ "id": value, "username": "someone" })).into_response()
+                    Json(json!({
+                        "id": value,
+                        "username": "someone",
+                        "global_name": "Someone",
+                        "avatar": "abc123",
+                    }))
+                    .into_response()
                 }
             }),
         );
@@ -1247,6 +1253,11 @@ async fn discord_can_be_linked_later_without_merging_and_unlinked() {
     let status = json_body(get_with(&t.router, "/api/me/discord", Some(&alice)).await).await;
     assert_eq!(status["linked"], true);
     assert_eq!(status["discordId"], "555");
+    assert_eq!(status["displayName"], "Someone");
+    assert_eq!(
+        status["avatarUrl"],
+        "https://cdn.discordapp.com/avatars/555/abc123.png?size=128"
+    );
 
     // 同じ Discord アカウントを別の利用者に連携しようとしても、統合せずに断る。
     let bob = login_session(&t, &provider, json!({ "sub": "acc-b", "name": "B" })).await;

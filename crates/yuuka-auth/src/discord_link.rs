@@ -56,6 +56,46 @@ struct TokenResponse {
 #[derive(Deserialize)]
 struct DiscordUser {
     id: String,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    global_name: Option<String>,
+    #[serde(default)]
+    avatar: Option<String>,
+}
+
+/// 連携した Discord アカウント（ID と、画面に出す表示名・アイコン）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscordProfile {
+    pub id: String,
+    /// 表示名（`global_name`、無ければ `username`）。
+    pub display_name: Option<String>,
+    /// アイコンの URL（未設定なら `None`）。
+    pub avatar_url: Option<String>,
+}
+
+impl DiscordUser {
+    fn into_profile(self) -> DiscordProfile {
+        let display_name = self
+            .global_name
+            .filter(|s| !s.is_empty())
+            .or(self.username.filter(|s| !s.is_empty()));
+        // アイコンのハッシュは英数字（アニメーションは `a_` 始まり）。それ以外は URL に入れない。
+        let avatar_url = self
+            .avatar
+            .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            .map(|h| {
+                format!(
+                    "https://cdn.discordapp.com/avatars/{}/{h}.png?size=128",
+                    self.id
+                )
+            });
+        DiscordProfile {
+            id: self.id,
+            display_name,
+            avatar_url,
+        }
+    }
 }
 
 impl DiscordLinkClient {
@@ -127,7 +167,7 @@ impl DiscordLinkClient {
         Ok(url.into())
     }
 
-    /// 戻ってきた `state` と `code` を確かめ、Discord のユーザー ID を返す。
+    /// 戻ってきた `state` と `code` を確かめ、Discord のユーザー（ID・表示名・アイコン）を返す。
     ///
     /// # Errors
     /// [`LinkError`]。
@@ -136,7 +176,7 @@ impl DiscordLinkClient {
         user_id: &str,
         state: &str,
         code: &str,
-    ) -> Result<String, LinkError> {
+    ) -> Result<DiscordProfile, LinkError> {
         let owner = self
             .pending
             .lock()
@@ -185,6 +225,6 @@ impl DiscordLinkClient {
         if user.id.is_empty() || !user.id.bytes().all(|b| b.is_ascii_digit()) {
             return Err(LinkError::Rejected("Discord ID が数字ではない".to_owned()));
         }
-        Ok(user.id)
+        Ok(user.into_profile())
     }
 }

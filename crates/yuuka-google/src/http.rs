@@ -27,7 +27,7 @@ use yuuka_web::Db;
 
 use crate::ports::{
     CalendarEventsPort, CalendarPort, CalendarSummary, GoogleError, GoogleEvent, GoogleEventInput,
-    GoogleOAuthPort, GoogleTokens, LinkedGoogleAccount,
+    GoogleOAuthPort, GoogleProfile, GoogleTokens, LinkedGoogleAccount,
 };
 use crate::repo;
 
@@ -264,13 +264,23 @@ fn parse_tokens(body: &str) -> Option<GoogleTokens> {
     })
 }
 
-/// userinfo 応答 JSON から `email` を抜く（`None` = 不在/非文字列・Node は握り潰す）。
-fn parse_email(body: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    value
-        .get("email")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
+/// userinfo 応答 JSON から `email` / `name` / `picture` を抜く（不在・非文字列・空は `None`）。
+fn parse_profile(body: &str) -> GoogleProfile {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return GoogleProfile::default();
+    };
+    let field = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    GoogleProfile {
+        email: field("email"),
+        name: field("name"),
+        picture: field("picture"),
+    }
 }
 
 /// キャッシュエントリを採用できるか（Node `getCachedCalendars`: 非空 + TTL 内のみヒット）。
@@ -350,20 +360,24 @@ impl GoogleOAuthPort for GoogleHttpClient {
             .ok_or_else(|| GoogleError::Upstream("malformed token response".to_owned()))
     }
 
-    async fn fetch_email(&self, access_token: &str) -> Option<String> {
-        let resp = self
+    async fn fetch_profile(&self, access_token: &str) -> GoogleProfile {
+        let Ok(resp) = self
             .http
             .get(USERINFO_ENDPOINT)
             .bearer_auth(access_token)
             .timeout(HTTP_TIMEOUT)
             .send()
             .await
-            .ok()?;
+        else {
+            return GoogleProfile::default();
+        };
         if !resp.status().is_success() {
-            return None;
+            return GoogleProfile::default();
         }
-        let body = resp.text().await.ok()?;
-        parse_email(&body)
+        match resp.text().await {
+            Ok(body) => parse_profile(&body),
+            Err(_) => GoogleProfile::default(),
+        }
     }
 }
 
@@ -681,8 +695,8 @@ mod tests {
 
     use super::{
         cache_entry_is_fresh, encode_component, google_time_to_local, local_to_rfc3339,
-        one_hour_after, parse_access_token, parse_calendar_list, parse_email, parse_events,
-        parse_tokens, CalendarSummary, CACHE_TTL, OAUTH_SCOPES,
+        one_hour_after, parse_access_token, parse_calendar_list, parse_events, parse_profile,
+        parse_tokens, CalendarSummary, GoogleProfile, CACHE_TTL, OAUTH_SCOPES,
     };
 
     #[test]
@@ -826,12 +840,19 @@ mod tests {
     }
 
     #[test]
-    fn parse_email_from_userinfo() {
-        let body = r#"{"id":"1","email":"user@example.com","verified_email":true}"#;
-        assert_eq!(parse_email(body).as_deref(), Some("user@example.com"));
-        // email 不在 → None（非致命）。
-        assert!(parse_email(r#"{"id":"1"}"#).is_none());
-        assert!(parse_email("garbage").is_none());
+    fn parse_profile_from_userinfo() {
+        let body = r#"{"id":"1","email":"user@example.com","verified_email":true,"name":"ユウカ","picture":"https://lh3.googleusercontent.com/a/x"}"#;
+        let p = parse_profile(body);
+        assert_eq!(p.email.as_deref(), Some("user@example.com"));
+        assert_eq!(p.name.as_deref(), Some("ユウカ"));
+        assert_eq!(
+            p.picture.as_deref(),
+            Some("https://lh3.googleusercontent.com/a/x")
+        );
+        // 不在・空 → None（非致命）。
+        let p = parse_profile(r#"{"id":"1","name":""}"#);
+        assert!(p.email.is_none() && p.name.is_none() && p.picture.is_none());
+        assert_eq!(parse_profile("garbage"), GoogleProfile::default());
     }
 
     #[test]

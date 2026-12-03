@@ -413,6 +413,10 @@ export interface IntegratedCredentialView {
 export interface IntegratedGoogleAccountView {
 	id: number;
 	email: string | null;
+	/** Google の表示名（連携時に取得。古い連携は null） */
+	display_name: string | null;
+	/** Google のアイコン URL（連携時に取得。古い連携は null） */
+	picture_url: string | null;
 	is_primary: boolean;
 	calendars: string[];
 	[k: string]: unknown;

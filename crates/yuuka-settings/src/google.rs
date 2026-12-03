@@ -27,6 +27,14 @@ fn oauth_landing(query: &str) -> String {
     format!("{ADMIN_PREFIX}/integrated?{query}")
 }
 
+/// Google を連携してよいか。1 人 1 アカウントなので、連携が無いか、連携中と同じ email の再認可だけ通す。
+fn may_link_google(
+    existing: &[yuuka_google::repo::GoogleAccountSafe],
+    email: Option<&str>,
+) -> bool {
+    existing.is_empty() || (email.is_some() && existing.iter().all(|a| a.email.as_deref() == email))
+}
+
 /// OAuth の redirect_uri を構築する（Node `buildOAuthRedirectUri`）。base_url があればそれを使い、無ければ
 /// localhost/127.0.0.1 のときのみ Host から構築する（攻撃者操作可能な Host での偽装を防ぐ）。不能なら `None`。
 fn build_redirect_uri(base_url: Option<&str>, host_header: Option<&str>) -> Option<String> {
@@ -130,11 +138,22 @@ pub(crate) async fn oauth_callback(
         Err(_) => return redirect(&oauth_landing("oauth=error&msg=token_exchange_failed")),
     };
 
-    // email 取得は非致命（失敗は None・Node は握り潰す）。
-    let email = match tokens.access_token.as_deref() {
-        Some(at) => rt.oauth.fetch_email(at).await,
-        None => None,
+    // プロフィール取得は非致命（失敗は None・Node は握り潰す）。
+    let profile = match tokens.access_token.as_deref() {
+        Some(at) => rt.oauth.fetch_profile(at).await,
+        None => yuuka_google::GoogleProfile::default(),
     };
+    let email = profile.email.clone();
+
+    // Google 連携は 1 人につき 1 アカウント。連携中と同じアカウントの再認可（トークン更新）だけ通す。
+    match yuuka_google::repo::list_accounts_safe(&state.db, &user_id).await {
+        Ok(existing) => {
+            if !may_link_google(&existing, email.as_deref()) {
+                return redirect(&oauth_landing("oauth=error&msg=already_linked"));
+            }
+        }
+        Err(_) => return redirect(&oauth_landing("oauth=error&msg=token_exchange_failed")),
+    }
 
     let Some(refresh_token) = tokens.refresh_token else {
         // refresh_token が来ない（再同意なし）→ 明示エラー（URL 生成側で prompt=consent 済み）。
@@ -156,6 +175,8 @@ pub(crate) async fn oauth_callback(
         enc.iv,
         enc.auth_tag,
         email.clone(),
+        profile.name,
+        profile.picture,
     )
     .await
     {
@@ -270,7 +291,32 @@ pub(crate) async fn backup_trigger(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_redirect_uri, oauth_landing};
+    use super::{build_redirect_uri, may_link_google, oauth_landing};
+    use yuuka_google::repo::GoogleAccountSafe;
+
+    fn account(email: Option<&str>) -> GoogleAccountSafe {
+        GoogleAccountSafe {
+            id: 1,
+            email: email.map(str::to_owned),
+            display_name: None,
+            picture_url: None,
+            calendar_id: None,
+            calendars: Vec::new(),
+            is_primary: true,
+        }
+    }
+
+    #[test]
+    fn google_is_one_account_per_user() {
+        // 未連携なら通す。
+        assert!(may_link_google(&[], Some("a@example.com")));
+        assert!(may_link_google(&[], None));
+        // 同じアカウントの再認可は通す。別アカウント・email 不明は断る。
+        let have = [account(Some("a@example.com"))];
+        assert!(may_link_google(&have, Some("a@example.com")));
+        assert!(!may_link_google(&have, Some("b@example.com")));
+        assert!(!may_link_google(&have, None));
+    }
 
     #[test]
     fn oauth_landing_stays_under_admin_prefix() {

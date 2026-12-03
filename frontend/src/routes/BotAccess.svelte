@@ -22,12 +22,14 @@ import type {
 	IntegratedBotView,
 	IntegratedGoogleAccountView,
 } from "$lib/api/types";
-import { Button, EmptyState, Icon, Select, TagChip } from "$lib/components/ui";
 import {
-	googleAssignOptions,
-	googleAssignValue,
-	googleGrantBody,
-} from "$lib/googleAssign";
+	Button,
+	Checkbox,
+	EmptyState,
+	Icon,
+	TagChip,
+} from "$lib/components/ui";
+import { googleEnabled, googleGrantBody } from "$lib/googleAssign";
 import { withBasePath } from "$lib/router";
 import { activeBot } from "$lib/stores/activeBot";
 import { pushToast, toastError } from "$lib/stores/toast";
@@ -45,8 +47,6 @@ let toolsById = $state<Record<number, string[]>>({});
 let ownedBot = $state<IntegratedBotView | null>(null);
 let googleAccounts = $state<IntegratedGoogleAccountView[]>([]);
 let overviewLoaded = $state(false);
-// Bot が使う Google アカウントの選択肢
-const assignOptions = $derived(googleAssignOptions(googleAccounts));
 
 async function loadBotGrants(id: string) {
 	await loadBotGrantsRequest.run(
@@ -121,11 +121,16 @@ async function setGrant(serverId: number, granted: boolean) {
 }
 
 // このBotで使う Google アカウント（primary / none / account）。
-async function onAssignChange(value: string) {
+async function onAssignChange(enabled: boolean) {
 	if (!botId) return;
 	try {
-		await integratedApi.grantGoogle(googleGrantBody(botId, value));
-		pushToast("このBotで使う Google アカウントを変更しました。", "success");
+		await integratedApi.grantGoogle(googleGrantBody(botId, enabled));
+		pushToast(
+			enabled
+				? "このBotで Google アカウントを使います。"
+				: "このBotでは Google アカウントを使いません。",
+			"success",
+		);
 		await loadOverview(botId);
 	} catch (e) {
 		toastError(e);
@@ -237,15 +242,18 @@ onDestroy(() => {
 					href={withBasePath("/integrated/google")}>連携サービス › Google アカウント</a
 				>で行います。
 			</p>
-			<div class="form-group access-google">
-				<label for="access-google-account">このBotで使うアカウント</label>
-				<Select
-					id="access-google-account"
-					options={assignOptions}
-					value={googleAssignValue(ownedBot)}
-					onchange={onAssignChange}
-				/>
-			</div>
+			{#if googleAccounts.length === 0}
+				<p class="description-text">Google アカウントは連携されていません。</p>
+			{:else}
+				<div class="form-group access-google">
+					<Checkbox
+						id="access-google-account"
+						label="このBotで Google アカウントを使う"
+						checked={googleEnabled(ownedBot)}
+						onchange={onAssignChange}
+					/>
+				</div>
+			{/if}
 		{:else}
 			<p class="description-text">
 				Google アカウントを選べるのは、自分が所有する Bot だけです。
