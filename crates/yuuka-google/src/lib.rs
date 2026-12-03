@@ -18,7 +18,7 @@ pub use backup::{
 pub use http::GoogleHttpClient;
 pub use ports::{
     BackupPort, CalendarEventsPort, CalendarPort, CalendarSummary, GoogleError, GoogleEvent,
-    GoogleEventInput, GoogleOAuthPort, GoogleTokens, LinkedGoogleAccount, NullBackup, NullCalendar,
+    GoogleEventInput, GoogleOAuthPort, GoogleProfile, GoogleTokens, LinkedGoogleAccount, NullBackup, NullCalendar,
     NullCalendarEvents, NullGoogleOAuth, OAuthStateStore,
 };
 pub use repo::{

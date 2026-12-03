@@ -45,6 +45,8 @@ export const settingsApi = {
 			ApiResponse & {
 				linked: boolean;
 				discordId: string | null;
+				displayName: string | null;
+				avatarUrl: string | null;
 				available: boolean;
 			}
 		>("/api/me/discord", USER),

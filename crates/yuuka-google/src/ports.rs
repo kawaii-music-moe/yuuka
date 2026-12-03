@@ -27,6 +27,14 @@ pub struct GoogleTokens {
     pub refresh_token: Option<String>,
 }
 
+/// userinfo から取れる利用者のプロフィール（取れなかった項目は `None`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GoogleProfile {
+    pub email: Option<String>,
+    pub name: Option<String>,
+    pub picture: Option<String>,
+}
+
 /// Google サブシステム呼び出しの失敗（内部詳細は握り潰し、ルートは固定メッセージへ写像）。
 #[derive(Debug, Clone)]
 pub enum GoogleError {
@@ -49,8 +57,8 @@ pub trait GoogleOAuthPort: Send + Sync {
         redirect_uri: &str,
         code: &str,
     ) -> Result<GoogleTokens, GoogleError>;
-    /// アクセストークンからユーザーの email を取得する（失敗は `None`・Node は握り潰す）。
-    async fn fetch_email(&self, access_token: &str) -> Option<String>;
+    /// アクセストークンからユーザーのプロフィール（email・表示名・アイコン）を取得する（失敗は既定値・非致命）。
+    async fn fetch_profile(&self, access_token: &str) -> GoogleProfile;
 }
 
 /// gateway 未配線時の OAuth 縮退（未設定扱い）。
@@ -71,8 +79,8 @@ impl GoogleOAuthPort for NullGoogleOAuth {
     ) -> Result<GoogleTokens, GoogleError> {
         Err(GoogleError::NotConfigured)
     }
-    async fn fetch_email(&self, _access_token: &str) -> Option<String> {
-        None
+    async fn fetch_profile(&self, _access_token: &str) -> GoogleProfile {
+        GoogleProfile::default()
     }
 }
 

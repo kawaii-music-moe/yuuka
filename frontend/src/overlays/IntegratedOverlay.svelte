@@ -28,30 +28,26 @@ import type {
 } from "$lib/api/types";
 import {
 	Button,
+	Checkbox,
 	confirmDialog,
 	Icon,
 	SecretInput,
 	Select,
 } from "$lib/components/ui";
-import {
-	googleAssignOptions,
-	googleAssignValue,
-	googleGrantBody,
-} from "$lib/googleAssign";
+import { googleEnabled, googleGrantBody } from "$lib/googleAssign";
 import { INTEGRATED_SECTIONS } from "$lib/managementSections";
 import { isAdmin } from "$lib/stores/session";
 import { pushToast, toastError } from "$lib/stores/toast";
 import DiscordLinkCard from "./integrated/DiscordLinkCard.svelte";
 import IntCalendarsModal from "./integrated/IntCalendarsModal.svelte";
 import IntGrantChips from "./integrated/IntGrantChips.svelte";
+import LinkedAccountRow from "./integrated/LinkedAccountRow.svelte";
 import ManagementOverlayShell from "./ManagementOverlayShell.svelte";
 
 let bots = $state<IntegratedBotView[]>([]);
 let mcpServers = $state<IntegratedMcpServerView[]>([]);
 let credentials = $state<IntegratedCredentialView[]>([]);
 let googleAccounts = $state<IntegratedGoogleAccountView[]>([]);
-// Bot が使う Google アカウントの選択肢
-const assignOptions = $derived(googleAssignOptions(googleAccounts));
 let loading = $state(false);
 
 // MCP の詳細（認証の状態・画面付きツール）。overview には無いので mcpApi.list で引く（serverId → view）。
@@ -129,6 +125,32 @@ $effect(() => {
 	);
 	params.delete("mcp_oauth");
 	params.delete("message");
+	const q = params.toString();
+	history.replaceState(
+		history.state,
+		"",
+		`${window.location.pathname}${q ? `?${q}` : ""}`,
+	);
+});
+
+// Google の認可から戻ってきたとき（/integrated?oauth=...&msg=...）に結果を知らせ、クエリを消す。
+const GOOGLE_OAUTH_ERRORS: Record<string, string> = {
+	already_linked:
+		"Google アカウントは 1 つだけ連携できます。別のアカウントにするには、いまの連携を解除してください。",
+};
+$effect(() => {
+	const params = new URLSearchParams(window.location.search);
+	const result = params.get("oauth");
+	if (!result) return;
+	const msg = params.get("msg") ?? "";
+	pushToast(
+		result === "success"
+			? "Google アカウントを連携しました。"
+			: (GOOGLE_OAUTH_ERRORS[msg] ?? "Google アカウントを連携できませんでした。"),
+		result === "success" ? "success" : "error",
+	);
+	params.delete("oauth");
+	params.delete("msg");
 	const q = params.toString();
 	history.replaceState(
 		history.state,
@@ -380,12 +402,12 @@ async function saveCalendars(payload: {
 	}
 }
 
-// Bot 別 使用 Google アカウント割当（primary / none / account）。
+// Bot ごとに Google アカウントを使うかどうか（使う＝primary / 使わない＝none）。
 // overview はシステム Bot を含まない（案内役のため・issue #143）ので、bots はすべて所有 Bot。
 const ownedBots = $derived(bots);
-async function onAssignChange(botId: string, value: string) {
+async function onAssignChange(botId: string, enabled: boolean) {
 	try {
-		await integratedApi.grantGoogle(googleGrantBody(botId, value));
+		await integratedApi.grantGoogle(googleGrantBody(botId, enabled));
 		await loadOverview();
 	} catch (e) {
 		toastError(e);
@@ -610,55 +632,52 @@ async function connectGoogle() {
 	<!-- Google accounts -->
 	{#if section === "google"}
 		<div class="int-google-body">
-			<Button variant="primary" onclick={connectGoogle}>
-				<Icon name="add" size={16} /> Googleアカウントを連携
-			</Button>
 			<div class="int-list">
+				{#each googleAccounts as a (a.id)}
+					<LinkedAccountRow
+						name={a.display_name}
+						sub={a.email || "(メール不明)"}
+						avatarUrl={a.picture_url}
+					>
+						{#snippet extra()}
+							<span class="int-ga-sub">同期対象: {a.calendars.length}件</span>
+						{/snippet}
+						{#snippet actions()}
+							{#if !a.is_primary}
+								<!-- 1 人 1 アカウントになる前の連携が複数残っている場合だけ出る -->
+								<Button variant="secondary" small onclick={() => setPrimary(a.id)}
+									>primaryに</Button
+								>
+							{/if}
+							<Button variant="secondary" small onclick={() => openCalendars(a)}
+								>カレンダー</Button
+							>
+							<Button variant="secondary" small onclick={() => deleteGoogle(a.id)}
+								>連携を解除</Button
+							>
+						{/snippet}
+					</LinkedAccountRow>
+				{/each}
+				<!-- Google 連携は 1 人 1 アカウント。連携中なら追加ボタンは出さない。 -->
 				{#if googleAccounts.length === 0}
-					<p class="description-text">連携アカウントはありません。</p>
-				{:else}
-					{#each googleAccounts as a (a.id)}
-						<div class="glass int-ga-row">
-							<div>
-								<strong>{a.email || "(メール不明)"}</strong>
-								{#if a.is_primary}<span class="int-ga-primary">primary</span>{/if}
-								<div class="int-ga-sub">同期対象: {a.calendars.length}件</div>
-							</div>
-							<div class="int-ga-actions">
-								{#if !a.is_primary}
-									<Button variant="secondary" small onclick={() => setPrimary(a.id)}
-										>primaryに</Button
-									>
-								{/if}
-								<Button variant="secondary" small onclick={() => openCalendars(a)}
-									>カレンダー</Button
-								>
-								<Button variant="secondary" small onclick={() => deleteGoogle(a.id)}
-									>削除</Button
-								>
-							</div>
-						</div>
-					{/each}
+					<Button variant="secondary" block onclick={connectGoogle}>
+						<Icon name="add" size={16} /> Google アカウントを追加
+					</Button>
 				{/if}
 			</div>
 
 			{#if googleAccounts.length > 0}
-			<p class="description-text int-assign-heading"><strong>各Botで使うアカウント</strong></p>
+			<p class="description-text int-assign-heading"><strong>各Botで Google アカウントを使う</strong></p>
 			<div class="int-assign-list">
 				{#if ownedBots.length === 0}
 					<p class="description-text">所有Botがありません。</p>
 				{:else}
 					{#each ownedBots as b (b.id)}
-						<div class="int-assign-row">
-							<span class="int-assign-name">{b.name}</span>
-							<Select
-								class="int-assign-select"
-								ariaLabel="{b.name} で使うアカウント"
-								options={assignOptions}
-								value={googleAssignValue(b)}
-								onchange={(v) => onAssignChange(b.id, v)}
-							/>
-						</div>
+						<Checkbox
+							label={b.name}
+							checked={googleEnabled(b)}
+							onchange={(v) => onAssignChange(b.id, v)}
+						/>
 					{/each}
 				{/if}
 			</div>
@@ -756,25 +775,9 @@ async function connectGoogle() {
 	.int-google-body {
 		margin-top: 12px;
 	}
-	.int-ga-row {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 8px;
-		padding: 12px 14px;
-		border-radius: 8px;
-	}
-	.int-ga-primary {
-		font-size: 0.7rem;
-		color: #10b981;
-	}
 	.int-ga-sub {
 		font-size: 0.72rem;
 		color: var(--color-zinc-muted, #a1a1aa);
-	}
-	.int-ga-actions {
-		display: flex;
-		gap: 6px;
 	}
 	.int-assign-heading {
 		margin-top: 16px;
@@ -784,17 +787,5 @@ async function connectGoogle() {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
-	}
-	.int-assign-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 10px;
-	}
-	.int-assign-name {
-		font-size: 0.85rem;
-	}
-	.int-assign-row :global(.int-assign-select) {
-		min-width: 200px;
 	}
 </style>
