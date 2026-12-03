@@ -11,7 +11,10 @@ describe("googleEnabled", () => {
 
 describe("googleGrantBody", () => {
 	it("使うなら primary、使わないなら none にする", () => {
-		expect(googleGrantBody("b1", true)).toEqual({ botId: "b1", mode: "primary" });
+		expect(googleGrantBody("b1", true)).toEqual({
+			botId: "b1",
+			mode: "primary",
+		});
 		expect(googleGrantBody("b1", false)).toEqual({ botId: "b1", mode: "none" });
 	});
 

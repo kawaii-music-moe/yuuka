@@ -22,7 +22,13 @@ import type {
 	IntegratedBotView,
 	IntegratedGoogleAccountView,
 } from "$lib/api/types";
-import { Button, Checkbox, EmptyState, Icon, TagChip } from "$lib/components/ui";
+import {
+	Button,
+	Checkbox,
+	EmptyState,
+	Icon,
+	TagChip,
+} from "$lib/components/ui";
 import { googleEnabled, googleGrantBody } from "$lib/googleAssign";
 import { withBasePath } from "$lib/router";
 import { activeBot } from "$lib/stores/activeBot";

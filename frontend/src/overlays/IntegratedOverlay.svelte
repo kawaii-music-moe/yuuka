@@ -146,7 +146,8 @@ $effect(() => {
 	pushToast(
 		result === "success"
 			? "Google アカウントを連携しました。"
-			: (GOOGLE_OAUTH_ERRORS[msg] ?? "Google アカウントを連携できませんでした。"),
+			: (GOOGLE_OAUTH_ERRORS[msg] ??
+					"Google アカウントを連携できませんでした。"),
 		result === "success" ? "success" : "error",
 	);
 	params.delete("oauth");
