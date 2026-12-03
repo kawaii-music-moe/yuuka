@@ -23,6 +23,8 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- アプリ内アップデート: サーバーから落とした新しい APK のインストーラーを開く。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Android 11 以降のパッケージ可視性: 音声認識・読み上げ・撮影のアプリを見つけるため。 -->
     <queries>
