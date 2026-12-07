@@ -111,7 +111,11 @@ export async function playAudio(audio: Float32Array): Promise<void> {
 	playback ??= { ctx: new AudioContext() };
 	const { ctx } = playback;
 	if (ctx.state === "suspended") await ctx.resume();
-	const buffer = ctx.createBuffer(1, Math.max(1, audio.length), TTS_SAMPLE_RATE);
+	const buffer = ctx.createBuffer(
+		1,
+		Math.max(1, audio.length),
+		TTS_SAMPLE_RATE,
+	);
 	buffer.getChannelData(0).set(audio);
 	const source = ctx.createBufferSource();
 	source.buffer = buffer;

@@ -6,8 +6,7 @@ import { api } from "../client";
 import { ApiError } from "../errors";
 import type { BotVoice, BotVoicePatch, NewBotVoice } from "../types";
 
-const voicePath = (id: string) =>
-	`/api/bots/voices/${encodeURIComponent(id)}`;
+const voicePath = (id: string) => `/api/bots/voices/${encodeURIComponent(id)}`;
 const opts = (botId: string) => ({ scope: "user" as const, query: { botId } });
 
 /** 話者条件（声の特徴）。`state` は f32 の tokens × 768。 */
@@ -73,7 +72,10 @@ export function pcm16ToFloat(bytes: Uint8Array): Float32Array {
 
 async function ttsFailure(res: Response, fallback: string): Promise<ApiError> {
 	const body = (await res.json().catch(() => ({}))) as { message?: string };
-	return new ApiError(res.status, body.message ?? `${fallback}（${res.status}）`);
+	return new ApiError(
+		res.status,
+		body.message ?? `${fallback}（${res.status}）`,
+	);
 }
 
 async function ttsPost(path: string, body: unknown): Promise<Response> {
@@ -90,7 +92,11 @@ async function speakerFrom(res: Response): Promise<SpeakerCondition> {
 	const body = (await res.json()) as { stateBase64: string; mask: boolean[] };
 	const bytes = fromBase64(body.stateBase64);
 	return {
-		state: new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4),
+		state: new Float32Array(
+			bytes.buffer,
+			bytes.byteOffset,
+			bytes.byteLength / 4,
+		),
 		mask: body.mask,
 	};
 }
@@ -137,7 +143,10 @@ export const voiceApi = {
 		url.searchParams.set("botId", botId);
 		const res = await fetch(url, { credentials: "same-origin" });
 		if (!res.ok) throw await ttsFailure(res, "声を読み込めませんでした");
-		return { state: new Float32Array(await res.arrayBuffer()), mask: voice.mask };
+		return {
+			state: new Float32Array(await res.arrayBuffer()),
+			mask: voice.mask,
+		};
 	},
 
 	/** サーバーでの音声生成が使えるか（`TTS_SERVER_URL` が設定され、音声生成サーバーが動いているか）。 */
@@ -171,7 +180,8 @@ export const voiceApi = {
 	/** 文を読み上げた音声（48 kHz モノラル）を、生成し終えてからまとめて返す。 */
 	async speak(text: string, voice: SpeakVoice): Promise<Float32Array> {
 		const res = await ttsPost("speak", speakBody(text, voice));
-		if (!res.ok) throw await ttsFailure(res, "サーバーで音声を作れませんでした");
+		if (!res.ok)
+			throw await ttsFailure(res, "サーバーで音声を作れませんでした");
 		return pcm16ToFloat(new Uint8Array(await res.arrayBuffer()));
 	},
 };

@@ -9,9 +9,9 @@
 // ─────────────────────────────────────────────────────────────────────────
 import { onDestroy } from "svelte";
 import {
+	SPEAKER_MODEL,
 	type SpeakerCondition,
 	type SpeakVoice,
-	SPEAKER_MODEL,
 	stateToBase64,
 	voiceApi,
 } from "$lib/api/services/voiceApi";
@@ -74,7 +74,10 @@ $effect(() => {
 		const b = await fetchBotAttr(id);
 		if (id !== ($activeBot?.id ?? "")) return;
 		bot = b;
-		if (b && isOwnerOrAdmin(b, $currentUser?.discordId ?? "", $currentUser?.role)) {
+		if (
+			b &&
+			isOwnerOrAdmin(b, $currentUser?.discordId ?? "", $currentUser?.role)
+		) {
 			const [list, ready] = await Promise.all([
 				voiceApi.list(id).catch((err) => {
 					toastError(err, "声の一覧を読み込めませんでした。");
@@ -137,7 +140,11 @@ function previewSaved(voice: BotVoice) {
 
 function replace(updated: BotVoice) {
 	voices = voices.map((v) =>
-		v.id === updated.id ? updated : updated.active ? { ...v, active: false } : v,
+		v.id === updated.id
+			? updated
+			: updated.active
+				? { ...v, active: false }
+				: v,
 	);
 }
 
@@ -179,14 +186,21 @@ async function toggleRecording() {
 	if (recording) {
 		const current = recording;
 		recording = null;
-		await run("record", async () => takeSample(await current.stop()), "録音できませんでした。");
+		await run(
+			"record",
+			async () => takeSample(await current.stop()),
+			"録音できませんでした。",
+		);
 		return;
 	}
 	try {
 		recording = await startRecording(() => {
 			const current = recording;
 			recording = null;
-			if (current) void current.stop().then(takeSample, (err) => toastError(err, "録音できませんでした。"));
+			if (current)
+				void current
+					.stop()
+					.then(takeSample, (err) => toastError(err, "録音できませんでした。"));
 		});
 	} catch (err) {
 		toastError(err, "録音できませんでした。");
@@ -198,14 +212,21 @@ async function pickFile(event: Event) {
 	const file = input.files?.[0];
 	input.value = "";
 	if (!file) return;
-	await run("file", async () => takeSample(await decodeSample(file)), "音声ファイルを読み込めませんでした。");
+	await run(
+		"file",
+		async () => takeSample(await decodeSample(file)),
+		"音声ファイルを読み込めませんでした。",
+	);
 }
 
 function takeSample(s: VoiceSample) {
 	cloned = null;
 	if (s.seconds < MIN_SAMPLE_SECONDS) {
 		sample = null;
-		pushToast(`声のサンプルは ${MIN_SAMPLE_SECONDS} 秒以上にしてください。`, "error");
+		pushToast(
+			`声のサンプルは ${MIN_SAMPLE_SECONDS} 秒以上にしてください。`,
+			"error",
+		);
 		return;
 	}
 	sample = s;
@@ -240,7 +261,8 @@ function save() {
 			if (mode === "design") {
 				speaker = await voiceApi.design(caption.trim(), voiceSeed);
 			} else {
-				if (!cloned || !sample) throw new Error("先に声のサンプルから声を作ってください。");
+				if (!cloned || !sample)
+					throw new Error("先に声のサンプルから声を作ってください。");
 				speaker = cloned.speaker;
 				seconds = Math.round(sample.seconds * 10) / 10;
 			}
