@@ -194,6 +194,8 @@ data class ChatMessage(
     val references: List<ChatReference>? = null,
     val embeds: List<ChatEmbed>? = null,
     val files: List<ChatFile>? = null,
+    /** リマインド・予定などの「お知らせ」をチャットにも残したもの（返信ではないので、応答待ちの完了とみなさない）。 */
+    val notification: Boolean = false,
 )
 
 @Serializable

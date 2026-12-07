@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 import moe.kawaiimusic.agentdesk.AppContainer
 import moe.kawaiimusic.agentdesk.data.SessionUser
 import moe.kawaiimusic.agentdesk.data.revokeCurrentDevice
-import moe.kawaiimusic.agentdesk.device.DeviceLinkService
+import moe.kawaiimusic.agentdesk.device.PushRegistration
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 
 private sealed interface Session {
@@ -81,9 +81,9 @@ fun AppRoot(container: AppContainer) {
             attempt++
         }
         is Session.SignedIn -> AppShell(container, s.user) {
-            // 常駐接続はこの端末のトークンで動くので、ログアウトしたら止める。
-            DeviceLinkService.stop(context)
             scope.launch {
+                // FCM の登録はこの端末のトークンに付いているので、失効させる前に外す。
+                PushRegistration.unregister(context)
                 // サーバー側でこの端末のトークンを失効させる。既に切れていてもログイン画面へは戻す。
                 try {
                     revokeCurrentDevice(container.api)

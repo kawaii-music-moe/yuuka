@@ -196,6 +196,16 @@ private fun MessageRow(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(agent?.name ?: "エージェント", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    if (message.notification) {
+                        Text(
+                            "お知らせ",
+                            fontSize = 11.sp,
+                            color = AgentColors.Primary,
+                            modifier = Modifier
+                                .border(1.dp, AgentColors.PrimaryBorder, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
                     Text(runCatching { time(message.createdAt) }.getOrDefault(""), fontSize = 11.sp, color = AgentColors.TextMedium)
                 }
             }

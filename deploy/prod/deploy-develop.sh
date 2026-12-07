@@ -30,13 +30,19 @@ die() { printf '❌ %s\n' "$*" >&2; exit 1; }
 
 # Android アプリ（clients/android）の APK を作り、$1（PWA の配信元の android/）へ置く。バックエンドが
 # /android/agent-desk.apk・/android/version.json で配信し、PWA の設定画面からダウンロードできる。
-# 任意: JDK 17 と Android SDK（ANDROID_HOME か clients/android/local.properties）が無い、またはビルドに
-# 失敗したときは警告だけ出して APK なしで続ける（本番のデプロイは止めない）。
+# 任意: FCM の設定（config.yaml の FCM_*・docs/guide/android_fcm.md）がそろっていない、JDK 17 と Android SDK
+# （ANDROID_HOME か clients/android/local.properties）が無い、またはビルドに失敗したときは警告だけ出して APK なしで
+# 続ける（本番のデプロイは止めない）。
 #   - 署名鍵は初回に deploy/prod/android-release.jks を作り、以後同じ鍵で署名する（端末で上書き更新できる）。
 #     鍵とパスワード（android-keystore.env）は git 管理外。無くすと既存のインストールを更新できなくなる。
 #   - ログイン画面のサーバー欄の初期値は config.yaml の BASE_URL、versionCode は develop のコミット数。
 build_android() {
   local out="$1" keystore="$PROD/android-release.jks" keyenv="$PROD/android-keystore.env" base dist
+  # アプリは FCM で起こされて通知を受け取るので、FCM を使えない設定では作らない（作っても使えない）。
+  if ! "$ROOT/scripts/check-fcm-config.sh" "$PROD/config.yaml"; then
+    echo "  ⚠ FCM の設定が無いため Android アプリ（APK）は作りません（docs/guide/android_fcm.md・PWA の設定画面は「配信されていません」になります）"
+    return 0
+  fi
   if ! command -v java >/dev/null || ! command -v keytool >/dev/null \
     || { [ -z "${ANDROID_HOME:-}" ] && [ ! -f "$ROOT/clients/android/local.properties" ]; }; then
     echo "  ⚠ JDK か Android SDK が無いため Android アプリ（APK）は作りません（PWA の設定画面は「配信されていません」になります）"

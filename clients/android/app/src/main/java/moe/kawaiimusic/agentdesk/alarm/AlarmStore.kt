@@ -16,7 +16,7 @@ import java.time.ZonedDateTime
  * アラームの保存と AlarmManager への登録（端末内だけ。サーバーには保存しない）。
  *
  * 変更はすべてここを通し、保存と同時に登録し直す。画面は [alarms] を購読する。
- * アプリ画面・常駐接続（エージェントからの登録）・鳴動サービスから同時に呼ばれるので、操作は同期する。
+ * アプリ画面・FCM で起こされたときの処理（エージェントからの登録）・鳴動サービスから同時に呼ばれるので、操作は同期する。
  */
 class AlarmStore private constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences("alarms", Context.MODE_PRIVATE)

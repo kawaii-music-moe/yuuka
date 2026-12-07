@@ -5,14 +5,11 @@
     <!-- 音声チャットの音声入力と、声のサンプルの録音。使うときに許可を求める。 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
-    <!-- 端末連携（docs は crates/yuuka-device）: サーバーとの常駐接続・通知・位置情報・アラーム。 -->
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 端末連携（docs は crates/yuuka-device）: FCM で起こされて受け取る通知・位置情報・アラーム。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 位置情報の共有（設定でオンにしたときだけ求める。アプリを閉じていても返せるよう「常に許可」）。 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -70,14 +67,13 @@
             android:taskAffinity=""
             android:turnScreenOn="true" />
 
-        <!-- サーバーとの常駐接続（FCM の代わり）。 -->
+        <!-- FCM の受信（サーバーがイベントを積むと起こされる）。 -->
         <service
-            android:name=".device.DeviceLinkService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps a connection to the user's self-hosted Yuuka server so the assistant can deliver notifications and, when the user allows it, request the device location or set alarms." />
+            android:name=".device.PushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
         </service>
 
         <!-- アラームの音・バイブ。 -->

@@ -20,8 +20,8 @@ import moe.kawaiimusic.agentdesk.R
  * チャンネルは種類ごとに分け、利用者が端末の設定で個別に音やオン・オフを変えられるようにする。
  */
 object AppNotifications {
-    /** 常駐接続中の表示（Android の決まりで前景サービスには通知が要る。目立たないよう最小の重要度）。 */
-    const val CHANNEL_LINK = "link"
+    /** 以前の常駐接続中の表示（FCM に移ったので使わない。更新した端末から消す）。 */
+    private const val CHANNEL_LINK_OLD = "link"
 
     /** エージェントからのチャットの返信。 */
     const val CHANNEL_REPLY = "reply"
@@ -32,19 +32,15 @@ object AppNotifications {
     /** アラームの鳴動（音はサービスが鳴らすので、チャンネル自体は無音）。 */
     const val CHANNEL_ALARM = "alarm"
 
-    const val ID_LINK = 1
     const val ID_ALARM = 2
     private const val ID_DYNAMIC_BASE = 1000
     private const val ID_REPLY_BASE = 100_000
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.deleteNotificationChannel(CHANNEL_LINK_OLD)
         manager.createNotificationChannels(
             listOf(
-                NotificationChannel(CHANNEL_LINK, "接続中の表示", NotificationManager.IMPORTANCE_MIN).apply {
-                    description = "通知や位置情報のためにサーバーへ接続していることを示します"
-                    setShowBadge(false)
-                },
                 NotificationChannel(CHANNEL_REPLY, "チャットの返信", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "アプリを開いていないときに届いたエージェントの返信"
                 },

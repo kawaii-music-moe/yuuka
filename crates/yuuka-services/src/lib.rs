@@ -32,6 +32,7 @@ pub mod schedule;
 pub mod turn;
 
 mod birthday;
+mod chat_notice;
 mod clipboard;
 mod delivery;
 mod inbox;

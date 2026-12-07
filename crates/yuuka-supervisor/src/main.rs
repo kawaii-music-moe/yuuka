@@ -170,6 +170,8 @@ async fn run() -> Result<(), String> {
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .unwrap_or_default();
+    // 4.55) Android アプリを FCM（Google Play 開発者サービス）で起こす。設定が無ければ端末へは届かない。
+    init_fcm(&cfg, &db, &http_client).await;
     // Google OAuth/Calendar クライアント（A3・reqwest）。暗号鍵 + GOOGLE_CLIENT_ID/SECRET があれば
     // GoogleHttpClient、無ければ Null へ縮退する。ChatEngine の systemInstruction（連携カレンダー一覧・
     // P2-E-2）と settings/integrated ルートで同一 Arc を共有するため、ツールレジストリ（予定の Google 同期）・ChatEngine 構築前にここで 1 度だけ生成する。
@@ -853,6 +855,31 @@ fn check_secret_strength(secret_len: Option<usize>, new_len: Option<usize>) -> R
         }
     }
     Ok(())
+}
+
+/// `FCM_*` がそろっていれば FCM を使えるようにする。失敗しても起動は止めない（端末へ届かないだけ）。
+async fn init_fcm(cfg: &Config, db: &Db, http: &reqwest::Client) {
+    let (Some(file), Some(app_id), Some(api_key), Some(sender_id)) = (
+        cfg.fcm_service_account_file.clone(),
+        cfg.fcm_android_app_id.clone(),
+        cfg.fcm_api_key.clone(),
+        cfg.fcm_sender_id.clone(),
+    ) else {
+        tracing::info!("FCM_* が未設定のため、Android アプリへ通知を届けません");
+        return;
+    };
+    let settings = yuuka_device::push::FcmSettings {
+        service_account_file: file,
+        android_app_id: app_id,
+        api_key,
+        sender_id,
+    };
+    match yuuka_device::push::init(db.clone(), http.clone(), settings).await {
+        Ok(()) => tracing::info!("FCM で Android アプリへ通知を届けます"),
+        Err(e) => {
+            tracing::warn!(error = %e, "FCM を使えません（Android アプリへ通知を届けません）")
+        }
+    }
 }
 
 /// `YUUKA_ENCRYPTION_SECRET_NEW` が設定されていれば鍵ローテーションを実行する（Node パリティ）。
