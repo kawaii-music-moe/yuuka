@@ -44,11 +44,13 @@ struct FakeAuth;
 #[async_trait]
 impl AuthBackend for FakeAuth {
     async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok([ALICE, BOB, EVE, ADMIN].contains(&token).then(|| SessionUser {
-            user_id: token.to_owned(),
-            username: token.to_owned(),
-            role: Role::User,
-        }))
+        Ok([ALICE, BOB, EVE, ADMIN]
+            .contains(&token)
+            .then(|| SessionUser {
+                user_id: token.to_owned(),
+                username: token.to_owned(),
+                role: Role::User,
+            }))
     }
 
     async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
@@ -152,13 +154,23 @@ fn create_body(name: &str, tokens: usize) -> Value {
 }
 
 fn manage(path: &str) -> String {
-    format!("{path}{}botId={BOT}", if path.contains('?') { "&" } else { "?" })
+    format!(
+        "{path}{}botId={BOT}",
+        if path.contains('?') { "&" } else { "?" }
+    )
 }
 
 async fn create(app: &Router, name: &str, active: bool) -> String {
     let mut body = create_body(name, 2);
     body["active"] = json!(active);
-    let (status, bytes) = call(app, "POST", &manage("/api/bots/voices"), Some(ALICE), Some(body)).await;
+    let (status, bytes) = call(
+        app,
+        "POST",
+        &manage("/api/bots/voices"),
+        Some(ALICE),
+        Some(body),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
     json_of(&bytes)["id"].as_str().unwrap().to_owned()
 }
@@ -254,7 +266,11 @@ async fn only_owner_or_admin_can_manage() {
     for user in [BOB, EVE] {
         for (method, uri, body) in [
             ("GET", manage("/api/bots/voices"), None),
-            ("POST", manage("/api/bots/voices"), Some(create_body("x", 2))),
+            (
+                "POST",
+                manage("/api/bots/voices"),
+                Some(create_body("x", 2)),
+            ),
             ("GET", manage(&format!("/api/bots/voices/{id}/state")), None),
             (
                 "PATCH",
@@ -274,7 +290,14 @@ async fn only_owner_or_admin_can_manage() {
 
     let (status, _) = call(&app, "GET", "/api/bots/voices", Some(ALICE), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = call(&app, "GET", "/api/bots/voices?botId=nope", Some(ALICE), None).await;
+    let (status, _) = call(
+        &app,
+        "GET",
+        "/api/bots/voices?botId=nope",
+        Some(ALICE),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
@@ -358,7 +381,14 @@ async fn rejects_invalid_input() {
     let mut bad_source = create_body("x", 2);
     bad_source["source"] = json!("upload");
     for body in [wrong_size, empty_name, bad_source] {
-        let (status, _) = call(&app, "POST", &manage("/api/bots/voices"), Some(ALICE), Some(body)).await;
+        let (status, _) = call(
+            &app,
+            "POST",
+            &manage("/api/bots/voices"),
+            Some(ALICE),
+            Some(body),
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 }
