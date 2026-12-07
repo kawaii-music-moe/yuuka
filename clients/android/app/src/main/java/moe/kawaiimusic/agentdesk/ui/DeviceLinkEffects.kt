@@ -11,12 +11,12 @@ import moe.kawaiimusic.agentdesk.AppContainer
 import moe.kawaiimusic.agentdesk.MainActivity
 import moe.kawaiimusic.agentdesk.data.AgentStore
 import moe.kawaiimusic.agentdesk.device.AppNotifications
-import moe.kawaiimusic.agentdesk.device.DeviceLinkService
+import moe.kawaiimusic.agentdesk.device.PushRegistration
 import moe.kawaiimusic.agentdesk.device.DeviceSettings
 
 /**
  * ログイン後の端末連携:
- * - 常駐接続（通知・位置情報・エージェントからのアラーム）を始める。
+ * - FCM に登録し、届いているイベント（通知・位置情報・エージェントからのアラーム）を読む。
  * - 通知の許可（Android 13 以降）を、最初の 1 回だけ尋ねる（断られたら設定画面から変えてもらう）。
  * - 通知から開かれたら、その画面（とエージェント）へ移る。
  *
@@ -27,7 +27,7 @@ fun DeviceLinkEffects(container: AppContainer, agents: AgentStore, go: (Screen) 
     val context = LocalContext.current
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
-        DeviceLinkService.start(context)
+        PushRegistration.refresh(context)
         val settings = DeviceSettings(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !AppNotifications.canPost(context) && !settings.askedNotificationPermission) {
             settings.askedNotificationPermission = true

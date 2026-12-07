@@ -1,7 +1,7 @@
-//! 端末（Android アプリ）との常駐接続のハブ。
+//! 端末（Android アプリ）連携のハブ。
 //!
-//! 端末はロングポーリング（[`DeviceHub::poll`]）でサーバーにつなぎっぱなしにし、サーバーは必要なときに
-//! イベント（通知・返信・コマンド）を流す。FCM に頼らずに「サーバーから端末を起こす」ための仕組み。
+//! 端末は FCM で起こされたら（[`crate::push`]）、ポーリング（[`DeviceHub::poll`]）でイベントを取りに来る。
+//! イベント（通知・返信・コマンド）はここに積み、積んだら端末を起こす（[`DeviceHub::set_waker`]）。
 //!
 //! - イベントは利用者ごとのリングバッファ（最大 [`MAX_EVENTS`] 件・[`EVENT_TTL`]）に積む。端末は
 //!   最後に受け取った `seq` をカーソルとして持ち、少しの間オフラインでも取りこぼさない。
@@ -117,7 +117,7 @@ impl std::fmt::Display for CommandError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Offline => f.write_str(
-                "Android アプリが接続されていません（アプリの設定で「バックグラウンドで接続」をオンにしてください）。",
+                "Android アプリが接続されていません（アプリの設定で「サーバーからの通知を受け取る」をオンにしてください）。",
             ),
             Self::NotAllowed => f.write_str("端末でこの機能が許可されていません。"),
             Self::Timeout => f.write_str("端末から時間内に応答がありませんでした。"),
@@ -143,6 +143,8 @@ struct Slot {
     active_polls: usize,
     last_poll: Option<Instant>,
     capabilities: HashSet<String>,
+    /// FCM で起こせる端末（端末トークン ID → 許可している機能）。ポーリングしていなくても届けられる。
+    push_devices: HashMap<i64, HashSet<String>>,
 }
 
 impl Slot {
@@ -155,6 +157,7 @@ impl Slot {
             active_polls: 0,
             last_poll: None,
             capabilities: HashSet::new(),
+            push_devices: HashMap::new(),
         }
     }
 
@@ -201,12 +204,25 @@ impl Slot {
     }
 
     fn is_online(&self) -> bool {
-        self.active_polls > 0
+        !self.push_devices.is_empty()
+            || self.active_polls > 0
             || self
                 .last_poll
                 .is_some_and(|at| at.elapsed() <= ONLINE_GRACE)
     }
+
+    /// 端末がその機能を許可しているか（ポーリング中の端末か、FCM で起こせる端末のどれか）。
+    fn allows(&self, capability: &str) -> bool {
+        self.capabilities.contains(capability)
+            || self
+                .push_devices
+                .values()
+                .any(|caps| caps.contains(capability))
+    }
 }
+
+/// イベントを積んだあとに端末を起こす処理（FCM の送信。利用者 ID と、宛先の端末トークン ID）。
+pub type Waker = Box<dyn Fn(&str, Option<i64>) + Send + Sync>;
 
 struct Pending {
     user_id: String,
@@ -219,10 +235,11 @@ struct State {
     pending: HashMap<String, Pending>,
 }
 
-/// 端末との常駐接続のハブ（[`DeviceHub::global`] で 1 プロセスに 1 つ）。
+/// 端末連携のハブ（[`DeviceHub::global`] で 1 プロセスに 1 つ）。
 pub struct DeviceHub {
     boot_id: String,
     state: Mutex<State>,
+    waker: OnceLock<Waker>,
 }
 
 impl Default for DeviceHub {
@@ -254,6 +271,7 @@ impl DeviceHub {
         Self {
             boot_id: random_hex(8),
             state: Mutex::new(State::default()),
+            waker: OnceLock::new(),
         }
     }
 
@@ -273,13 +291,54 @@ impl DeviceHub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 利用者の端末へイベントを積む。返り値はその連番。
-    pub fn publish(&self, user_id: &str, event: DeviceEvent) -> u64 {
+    /// イベントを積んだあとに端末を起こす処理（FCM）を設定する。最初の 1 回だけ有効。
+    pub fn set_waker(&self, waker: Waker) {
+        if self.waker.set(waker).is_err() {
+            tracing::warn!("端末を起こす処理は設定済みです");
+        }
+    }
+
+    /// 端末を起こす（FCM が設定されていなければ何もしない）。ロックを持たずに呼ぶこと。
+    fn wake(&self, user_id: &str, device: Option<i64>) {
+        if let Some(waker) = self.waker.get() {
+            waker(user_id, device);
+        }
+    }
+
+    /// FCM で起こせる端末として登録する（`capabilities` はその端末が許可している機能）。
+    pub fn register_push_device(&self, user_id: &str, device: i64, capabilities: HashSet<String>) {
         let mut st = self.lock();
         st.slots
             .entry(user_id.to_owned())
             .or_insert_with(Slot::new)
-            .push(event)
+            .push_devices
+            .insert(device, capabilities);
+    }
+
+    /// FCM で起こせる端末から外す（ログアウト・通知をオフにした・トークンが無効になった）。
+    pub fn unregister_push_device(&self, user_id: &str, device: i64) {
+        if let Some(slot) = self.lock().slots.get_mut(user_id) {
+            slot.push_devices.remove(&device);
+        }
+    }
+
+    /// FCM で起こせる端末を `keep` に含まれるものだけにする（失効した端末を外す）。
+    pub fn retain_push_devices(&self, user_id: &str, keep: &HashSet<i64>) {
+        if let Some(slot) = self.lock().slots.get_mut(user_id) {
+            slot.push_devices.retain(|id, _| keep.contains(id));
+        }
+    }
+
+    /// 利用者の端末へイベントを積み、端末を起こす。返り値はその連番。
+    pub fn publish(&self, user_id: &str, event: DeviceEvent) -> u64 {
+        let seq = self
+            .lock()
+            .slots
+            .entry(user_id.to_owned())
+            .or_insert_with(Slot::new)
+            .push(event);
+        self.wake(user_id, None);
+        seq
     }
 
     /// お知らせを積む（Notifier 経由の通知）。
@@ -299,8 +358,8 @@ impl DeviceHub {
         if body.trim().is_empty() {
             return;
         }
-        let mut st = self.lock();
-        st.slots
+        self.lock()
+            .slots
             .entry(user_id.to_owned())
             .or_insert_with(Slot::new)
             .push_to(
@@ -311,6 +370,7 @@ impl DeviceHub {
                     bot_id: bot_id.to_owned(),
                 },
             );
+        self.wake(user_id, device);
     }
 
     /// チャットの返信が届いたことを積む。
@@ -432,7 +492,7 @@ impl DeviceHub {
             let Some(slot) = st.slots.get_mut(user_id).filter(|s| s.is_online()) else {
                 return Err(CommandError::Offline);
             };
-            if !slot.capabilities.contains(capability) {
+            if !slot.allows(capability) {
                 return Err(CommandError::NotAllowed);
             }
             slot.push(DeviceEvent::Command {
@@ -448,6 +508,7 @@ impl DeviceHub {
                 },
             );
         }
+        self.wake(user_id, None);
         let result = tokio::time::timeout(timeout, rx).await;
         self.lock().pending.remove(&id);
         match result {
@@ -764,5 +825,61 @@ mod tests {
         assert_eq!(one.events.len(), 2);
         assert_eq!(two.events.len(), 1);
         assert_eq!(two.events[0].seq, 2);
+    }
+
+    /// FCM で起こせる端末は、ポーリングしていなくてもコマンドを受け付け、積んだら起こされる。
+    #[tokio::test]
+    async fn push_devices_are_online_and_get_woken() {
+        let hub = Arc::new(DeviceHub::new());
+        type Woken = Vec<(String, Option<i64>)>;
+        let woken: Arc<Mutex<Woken>> = Arc::default();
+        {
+            let woken = Arc::clone(&woken);
+            hub.set_waker(Box::new(move |user, device| {
+                woken.lock().unwrap().push((user.to_owned(), device));
+            }));
+        }
+        hub.register_push_device("u", 7, caps(&["alarm"]));
+        assert!(hub.is_online("u"));
+
+        let err = hub
+            .request(
+                "u",
+                "location",
+                "getLocation",
+                json!({}),
+                Duration::from_millis(10),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, CommandError::NotAllowed);
+        let err = hub
+            .request(
+                "u",
+                "alarm",
+                "listAlarms",
+                json!({}),
+                Duration::from_millis(10),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, CommandError::Timeout, "起こしたが応答が無かった");
+
+        hub.notify_device("u", Some(7), "b", "t", "本文");
+        hub.chat_reply("u", "b", "返信");
+        assert_eq!(
+            *woken.lock().unwrap(),
+            vec![
+                ("u".to_owned(), None),
+                ("u".to_owned(), Some(7)),
+                ("u".to_owned(), None),
+            ]
+        );
+
+        hub.retain_push_devices("u", &HashSet::new());
+        assert!(!hub.is_online("u"));
+        hub.register_push_device("u", 7, caps(&["alarm"]));
+        hub.unregister_push_device("u", 7);
+        assert!(!hub.is_online("u"));
     }
 }

@@ -253,6 +253,16 @@ private fun MessageRow(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(agent?.name ?: "エージェント", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    if (message.notification) {
+                        Text(
+                            "お知らせ",
+                            fontSize = 11.sp,
+                            color = AgentColors.Primary,
+                            modifier = Modifier
+                                .border(1.dp, AgentColors.PrimaryBorder, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
                     Text(runCatching { time(message.createdAt) }.getOrDefault(""), fontSize = 11.sp, color = AgentColors.TextMedium)
                 }
             }
@@ -295,9 +305,12 @@ private val ButtonLift = 4.dp
 
 @Composable
 private fun Typing(label: String, slow: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        repeat(3) { Box(Modifier.size(5.dp).background(AgentColors.TextMedium, CircleShape)) }
-        Text(" $label", fontSize = 12.sp, color = AgentColors.TextMedium)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            repeat(3) { Box(Modifier.size(5.dp).background(AgentColors.TextMedium, CircleShape)) }
+            Text(" $label", fontSize = 12.sp, color = AgentColors.TextMedium)
+        }
+        // 「時間がかかっています」は入力中表示の下の行に出す（同じ行に詰めると細かく折り返される）。
         if (slow) Text("（時間がかかっています。しばらくお待ちください）", fontSize = 12.sp, color = AgentColors.TextMedium)
     }
 }

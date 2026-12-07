@@ -21,6 +21,9 @@ hex.workspace = true
 sha2.workspace = true
 rusqlite.workspace = true
 yuuka-db.workspace = true
+reqwest.workspace = true                  # FCM HTTP v1 API へ端末を起こすメッセージを送る
+ring.workspace = true                     # FCM のサービスアカウント鍵で JWT（RS256）に署名する
+base64.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

@@ -108,6 +108,15 @@ pub struct Config {
     pub google_client_id: Option<String>,
     /// Google OAuth2 クライアントシークレット（`GOOGLE_CLIENT_SECRET`・同上・Node `config.googleClientSecret`）。
     pub google_client_secret: Option<String>,
+    /// Android アプリへの FCM（Google Play 開発者サービス）送信に使う Firebase のサービスアカウント鍵
+    /// （JSON ファイルのパス・`FCM_SERVICE_ACCOUNT_FILE`）。`FCM_ANDROID_APP_ID` などとそろったときだけ使う。
+    pub fcm_service_account_file: Option<PathBuf>,
+    /// Firebase に登録した Android アプリの ID（`FCM_ANDROID_APP_ID`・`1:123:android:abc` の形）。
+    pub fcm_android_app_id: Option<String>,
+    /// Firebase の Web API キー（`FCM_API_KEY`・アプリが FCM のトークンを取るのに使う。秘密ではない）。
+    pub fcm_api_key: Option<String>,
+    /// Firebase プロジェクトの番号（`FCM_SENDER_ID`）。
+    pub fcm_sender_id: Option<String>,
 }
 
 impl Config {
@@ -153,6 +162,10 @@ impl Config {
             trusted_proxies,
             google_site_verification: non_empty(get("GOOGLE_SITE_VERIFICATION")),
             tts_server_url: non_empty(get("TTS_SERVER_URL")),
+            fcm_service_account_file: non_empty(get("FCM_SERVICE_ACCOUNT_FILE")).map(PathBuf::from),
+            fcm_android_app_id: non_empty(get("FCM_ANDROID_APP_ID")).map(|v| v.trim().to_owned()),
+            fcm_api_key: non_empty(get("FCM_API_KEY")).map(|v| v.trim().to_owned()),
+            fcm_sender_id: non_empty(get("FCM_SENDER_ID")).map(|v| v.trim().to_owned()),
             tts_signing_key: non_empty(get("TTS_SIGNING_KEY")).map(SecretString::from),
             mcp_sandbox_origin: non_empty(get("MCP_SANDBOX_ORIGIN"))
                 .map(|s| s.trim().trim_end_matches('/').to_owned()),

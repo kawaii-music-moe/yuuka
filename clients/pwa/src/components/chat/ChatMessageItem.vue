@@ -19,6 +19,7 @@ defineProps<{ message: ChatMessage }>();
     <div class="message-body">
       <div class="message-meta">
         <strong>{{ message.role === 'agent' ? (selectedAgent?.name ?? 'エージェント') : 'あなた' }}</strong>
+        <span v-if="message.notification" class="notice-badge">お知らせ</span>
         <time>{{ time(message.createdAt) }}</time>
       </div>
       <MarkdownContent :source="message.content" />
@@ -36,6 +37,7 @@ defineProps<{ message: ChatMessage }>();
 .message-meta { display: flex; gap: 8px; align-items: center; margin-bottom: 5px; }
 .message-meta strong { font-size: 12px; }
 .message-meta time { font-size: 11px; color: var(--text-medium); }
+.notice-badge { font-size: 11px; color: var(--primary); border: 1px solid var(--primary-border); border-radius: 6px; padding: 1px 6px; }
 .user .message-meta { display: none; }
 .user .message-body { flex: 0 1 auto; background: var(--primary-soft); border-radius: 20px; padding: 9px 16px; }
 .agent .message-body { background: var(--surface-2); border-radius: 16px; padding: 10px 16px 12px; }

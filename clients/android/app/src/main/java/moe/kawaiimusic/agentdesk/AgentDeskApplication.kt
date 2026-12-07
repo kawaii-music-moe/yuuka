@@ -7,6 +7,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import moe.kawaiimusic.agentdesk.device.AppNotifications
 import moe.kawaiimusic.agentdesk.device.AppVisibility
+import moe.kawaiimusic.agentdesk.device.PushRegistration
 
 class AgentDeskApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
@@ -16,6 +17,8 @@ class AgentDeskApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         container = AppContainer(this)
         AppNotifications.ensureChannels(this)
+        // FCM で起こされたとき（画面が無いとき）にも受け取れるよう、覚えている設定値で Firebase を初期化する。
+        PushRegistration.initFromCache(this)
         // 返信の通知は、アプリの画面が前面にいないときだけ出す。
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) = AppVisibility.onStart()

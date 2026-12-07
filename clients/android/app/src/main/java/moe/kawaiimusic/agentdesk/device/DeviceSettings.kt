@@ -9,7 +9,7 @@ import androidx.core.content.ContextCompat
 /**
  * 端末連携の設定（端末内だけに保存）。
  *
- * - [linkEnabled]: バックグラウンドでサーバーへつなぎっぱなしにするか（通知・位置情報・エージェントからのアラームに必要）。
+ * - [linkEnabled]: サーバーからの通知を FCM で受け取るか（通知・位置情報・エージェントからのアラームに必要）。
  * - [notifyReplies] / [notifyNotices]: 返信・お知らせを通知するか。
  * - [locationSharing]: エージェントが現在地を取得してよいか（端末の位置情報の許可とは別に、アプリでも明示的にオンにする）。
  */
@@ -38,7 +38,7 @@ class DeviceSettings(context: Context) {
         get() = prefs.getBoolean(KEY_ASKED_NOTIFY, false)
         set(value) = prefs.edit().putBoolean(KEY_ASKED_NOTIFY, value).apply()
 
-    /** ロングポーリングのカーソル（サーバーのプロセス ID と連番）。 */
+    /** 端末向けイベントのカーソル（サーバーのプロセス ID と連番）。 */
     var cursor: Pair<String, Long>?
         get() = prefs.getString(KEY_BOOT, null)?.let { it to prefs.getLong(KEY_CURSOR, 0L) }
         set(value) {
