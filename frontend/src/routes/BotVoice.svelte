@@ -13,6 +13,7 @@ import {
 	type SpeakerCondition,
 	type SpeakVoice,
 	stateToBase64,
+	TTS_SAMPLE_RATE,
 	voiceApi,
 } from "$lib/api/services/voiceApi";
 import type { BotVoice } from "$lib/api/types";
@@ -32,17 +33,28 @@ import {
 } from "$lib/voiceSample";
 import { type BotAttrView, isOwnerOrAdmin } from "./config/configTypes";
 import { fetchBotAttr } from "./config/currentBot";
+import HelpTip from "./delivery/HelpTip.svelte";
 
 const DEFAULT_CAPTION = "落ち着いた、近い距離感の若い女性話者";
 const DEFAULT_PREVIEW = "こんにちは。今日もよろしくお願いします。";
 const NAME_MAX = 40;
 const CAPTION_MAX = 200;
+const CANDIDATE_COUNT = 2;
+const RECORDING_LABEL = "録音した声";
+
+/** 特徴から生成した、試聴用の声の候補。 */
+interface Candidate {
+	seed: number;
+	audio: Float32Array;
+	seconds: number;
+}
 
 let bot = $state<BotAttrView | null>(null);
 let loaded = $state(false);
 let voices = $state<BotVoice[]>([]);
 let ttsReady = $state(false);
 let busy = $state(""); // 実行中の操作（ボタンの無効化と表示に使う）
+let playing = $state(false); // 音声を鳴らしている間（生成を終えた後）
 
 const botId = $derived($activeBot?.id ?? "");
 const canEdit = $derived(
@@ -60,11 +72,15 @@ let name = $state("");
 let caption = $state(DEFAULT_CAPTION);
 let voiceSeed = $state(0);
 let previewText = $state(DEFAULT_PREVIEW);
-let useAfterSave = $state(true);
 let sample = $state<VoiceSample | null>(null);
+/** サンプルの表示名（ファイル名、または録音）。 */
+let sampleLabel = $state("");
 let recording = $state<Recording | null>(null);
 /** サンプルから作った、まだ保存していない話者条件。 */
 let cloned = $state<{ speaker: SpeakerCondition; key: string } | null>(null);
+/** 特徴から生成した候補と、次に生成するときの最初の声の番号。 */
+let candidates = $state.raw<Candidate[]>([]);
+let nextSeed = 0;
 
 $effect(() => {
 	const id = botId;
@@ -110,14 +126,66 @@ async function run(label: string, task: () => Promise<void>, fallback: string) {
 	}
 }
 
+/** 音声を鳴らしている間だけ playing を立てる（ボタンの「生成中…」と「再生中…」を分ける）。 */
+async function playNow(audio: Float32Array) {
+	playing = true;
+	try {
+		await playAudio(audio);
+	} finally {
+		playing = false;
+	}
+}
+
+/** 試聴ボタンの表示。生成中と再生中を分ける。 */
+const previewLabel = (label: string, idle: string) =>
+	busy === label ? (playing ? "再生中…" : "生成中…") : idle;
+
 function preview(voice: SpeakVoice) {
 	const text = previewText.trim() || DEFAULT_PREVIEW;
 	return run(
 		"preview",
-		async () => playAudio(await voiceApi.speak(text, voice)),
+		async () => playNow(await voiceApi.speak(text, voice)),
 		"試聴できませんでした。",
 	);
 }
+
+function generateCandidates() {
+	const text = previewText.trim() || DEFAULT_PREVIEW;
+	const feature = caption.trim();
+	return run(
+		"generate",
+		async () => {
+			const list: Candidate[] = [];
+			// 音声生成サーバーの負荷を抑えるため、候補は一つずつ作る。
+			for (let i = 0; i < CANDIDATE_COUNT; i++) {
+				const seed = nextSeed + i;
+				const audio = await voiceApi.speak(text, {
+					kind: "design",
+					caption: feature,
+					voiceSeed: seed,
+				});
+				list.push({ seed, audio, seconds: audio.length / TTS_SAMPLE_RATE });
+			}
+			nextSeed += CANDIDATE_COUNT;
+			candidates = list;
+			voiceSeed = list[0].seed;
+		},
+		"声を生成できませんでした。",
+	);
+}
+
+function playCandidate(c: Candidate) {
+	return run(
+		`play-${c.seed}`,
+		async () => playNow(c.audio),
+		"再生できませんでした。",
+	);
+}
+
+const formatSeconds = (sec: number) => {
+	const s = Math.max(0, Math.round(sec));
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
 
 function previewSaved(voice: BotVoice) {
 	return run(
@@ -125,7 +193,7 @@ function previewSaved(voice: BotVoice) {
 		async () => {
 			const speaker = await voiceApi.speaker(botId, voice);
 			const text = previewText.trim() || DEFAULT_PREVIEW;
-			await playAudio(
+			await playNow(
 				await voiceApi.speak(text, {
 					kind: "clone",
 					caption: voice.caption,
@@ -188,7 +256,7 @@ async function toggleRecording() {
 		recording = null;
 		await run(
 			"record",
-			async () => takeSample(await current.stop()),
+			async () => takeSample(await current.stop(), RECORDING_LABEL),
 			"録音できませんでした。",
 		);
 		return;
@@ -198,9 +266,10 @@ async function toggleRecording() {
 			const current = recording;
 			recording = null;
 			if (current)
-				void current
-					.stop()
-					.then(takeSample, (err) => toastError(err, "録音できませんでした。"));
+				void current.stop().then(
+					(s) => takeSample(s, RECORDING_LABEL),
+					(err) => toastError(err, "録音できませんでした。"),
+				);
 		});
 	} catch (err) {
 		toastError(err, "録音できませんでした。");
@@ -214,15 +283,15 @@ async function pickFile(event: Event) {
 	if (!file) return;
 	await run(
 		"file",
-		async () => takeSample(await decodeSample(file)),
+		async () => takeSample(await decodeSample(file), file.name),
 		"音声ファイルを読み込めませんでした。",
 	);
 }
 
-function takeSample(s: VoiceSample) {
+function takeSample(s: VoiceSample, label: string) {
 	cloned = null;
 	if (s.seconds < MIN_SAMPLE_SECONDS) {
-		sample = null;
+		clearSample();
 		pushToast(
 			`声のサンプルは ${MIN_SAMPLE_SECONDS} 秒以上にしてください。`,
 			"error",
@@ -230,6 +299,14 @@ function takeSample(s: VoiceSample) {
 		return;
 	}
 	sample = s;
+	sampleLabel = label;
+}
+
+/** 選んだ・録音したサンプルと、そこから作った声を捨てて、選び直せる状態に戻す。 */
+function clearSample() {
+	sample = null;
+	sampleLabel = "";
+	cloned = null;
 }
 
 function cloneSample() {
@@ -274,15 +351,15 @@ function save() {
 				speakerModel: SPEAKER_MODEL,
 				mask: speaker.mask,
 				stateBase64: stateToBase64(speaker.state),
-				active: useAfterSave,
+				// 保存した声はすぐ読み上げに使う（使わないときは一覧の「使うのをやめる」で戻せる）。
+				active: true,
 			});
 			voices = [
 				...voices.map((v) => (created.active ? { ...v, active: false } : v)),
 				created,
 			];
 			name = "";
-			sample = null;
-			cloned = null;
+			clearSample();
 			pushToast(`声「${created.name}」を保存しました。`, "success");
 		},
 		"声を保存できませんでした。",
@@ -299,11 +376,6 @@ const sourceLabel = (v: BotVoice) =>
 	{:else if !bot || !canEdit}
 		<p class="settings-page-note">この設定は Bot のオーナーだけが変更できます。</p>
 	{:else}
-		<p class="settings-page-note">
-			アプリ（PWA・Android）の音声チャットで、この Bot の返答を読み上げる声です。選んだ声は、この Bot と話す人全員に使われます。
-			声を選んでいないときは既定の声（{DEFAULT_CAPTION}）で読み上げます。
-		</p>
-
 		<section class="config-card card">
 			<div class="column-header">
 				<h3><span class="material-symbols-outlined header-icon-symbol">record_voice_over</span>この Bot の声</h3>
@@ -334,7 +406,7 @@ const sourceLabel = (v: BotVoice) =>
 									class="btn btn-secondary btn-sm"
 									disabled={!!busy || !ttsReady}
 									onclick={() => previewSaved(voice)}
-								>{busy === `preview-${voice.id}` ? "生成中…" : "試聴"}</button>
+								>{previewLabel(`preview-${voice.id}`, "試聴")}</button>
 								<button
 									type="button"
 									class="btn btn-secondary btn-sm"
@@ -371,52 +443,117 @@ const sourceLabel = (v: BotVoice) =>
 					<button type="button" role="tab" aria-selected={mode === "sample"} class:active={mode === "sample"} onclick={() => (mode = "sample")}>声のサンプルから作る</button>
 				</div>
 
-				<label class="field">
-					<span>{mode === "design" ? "声の特徴" : "話し方の指定（任意）"}</span>
-					<textarea rows="2" maxlength={CAPTION_MAX} bind:value={caption}></textarea>
-				</label>
-
 				{#if mode === "design"}
-					<div class="row">
-						<span class="muted small">声の番号: {voiceSeed}</span>
-						<button type="button" class="btn btn-secondary btn-sm" disabled={!!busy} onclick={() => voiceSeed++}>別の声にする</button>
+					<div class="design-grid">
+						<div class="design-col">
+							<label class="field">
+								<span class="col-title">声の特徴</span>
+								<textarea rows="2" maxlength={CAPTION_MAX} placeholder="声の特徴（例: {DEFAULT_CAPTION}）" bind:value={caption}></textarea>
+							</label>
+							<button
+								type="button"
+								class="btn btn-primary generate-button"
+								disabled={!!busy || !caption.trim()}
+								onclick={generateCandidates}
+							>
+								<span class="material-symbols-outlined">auto_awesome</span>
+								{busy === "generate" ? "生成中…" : "声を生成する"}
+							</button>
+						</div>
+						<div class="design-col candidates-col">
+							<span class="col-title">生成された候補（試聴）</span>
+							<label class="field compact">
+								<span class="muted small">試聴用テキスト</span>
+								<input type="text" maxlength="200" bind:value={previewText} />
+							</label>
+							{#if candidates.length > 0}
+								<ul class="candidate-list">
+									{#each candidates as c, i (c.seed)}
+										<li>
+											<span class="candidate-label">候補 {i + 1}</span>
+											<button
+												type="button"
+												class="btn btn-secondary btn-sm"
+												disabled={!!busy}
+												onclick={() => playCandidate(c)}
+											><span class="material-symbols-outlined">play_arrow</span>{busy === `play-${c.seed}` ? "再生中…" : "再生"}</button>
+											<span class="muted small">{formatSeconds(c.seconds)}</span>
+											<button
+												type="button"
+												class="btn btn-sm choose-button {voiceSeed === c.seed ? 'btn-primary' : 'btn-secondary'}"
+												disabled={!!busy}
+												onclick={() => (voiceSeed = c.seed)}
+											>{voiceSeed === c.seed ? "選択中" : "選ぶ"}</button>
+										</li>
+									{/each}
+								</ul>
+							{/if}
+						</div>
+					</div>
+
+					<div class="row selected-row">
+						<span class="col-title">選んだ声</span>
 						<button
 							type="button"
 							class="btn btn-secondary btn-sm"
 							disabled={!!busy || !caption.trim()}
 							onclick={() => preview({ kind: "design", caption: caption.trim(), voiceSeed })}
-						>{busy === "preview" ? "生成中…" : "試聴"}</button>
+						><span class="material-symbols-outlined">play_arrow</span>{previewLabel("preview", "試聴（サンプル）")}</button>
+						<button type="button" class="btn btn-secondary btn-sm" disabled={!!busy} onclick={() => voiceSeed++}>
+							<span class="material-symbols-outlined">refresh</span>別の声にする
+						</button>
+						<span class="muted small variation">バリエーション: #{voiceSeed + 1}</span>
 					</div>
 				{:else}
-					<p class="muted small">
-						{MIN_SAMPLE_SECONDS}〜{MAX_RECORDING_SECONDS} 秒ほど、はっきり話した声を録音するか、音声ファイルを選んでください。サンプルの音声そのものは保存しません。
-					</p>
+					<label class="field">
+						<span>話し方の指定（任意）</span>
+						<textarea rows="2" maxlength={CAPTION_MAX} bind:value={caption}></textarea>
+					</label>
 					<div class="row">
-						<button type="button" class="btn btn-secondary btn-sm" disabled={!!busy} onclick={toggleRecording}>
-							{recording ? "録音を止める" : "録音する"}
-						</button>
-						<label class="btn btn-secondary btn-sm file-button">
-							音声ファイルを選ぶ
-							<input type="file" accept="audio/*" onchange={pickFile} disabled={!!busy || !!recording} />
-						</label>
-						{#if sample}<span class="muted small">サンプル {sample.seconds.toFixed(1)} 秒</span>{/if}
-					</div>
-					<div class="row">
-						<button type="button" class="btn btn-secondary btn-sm" disabled={!!busy || !sample || !!recording} onclick={cloneSample}>
-							{busy === "clone" ? "作成中…" : cloned ? "作り直す" : "声を作る"}
-						</button>
-						<button
-							type="button"
-							class="btn btn-secondary btn-sm"
-							disabled={!!busy || !cloned}
-							onclick={() => cloned && preview({ kind: "clone", caption: caption.trim(), key: cloned.key, speaker: cloned.speaker })}
-						>{busy === "preview" ? "生成中…" : "試聴"}</button>
+						{#if sample}
+							<span class="sample-chip" title={sampleLabel}>
+								<span class="material-symbols-outlined">{sampleLabel === RECORDING_LABEL ? "mic" : "audio_file"}</span>
+								<span class="sample-name">{sampleLabel}</span>
+								<span class="muted small">{sample.seconds.toFixed(1)} 秒</span>
+								<button
+									type="button"
+									class="sample-remove"
+									aria-label="サンプルを消す"
+									title="サンプルを消す"
+									disabled={!!busy}
+									onclick={clearSample}
+								><span class="material-symbols-outlined">close</span></button>
+							</span>
+							<button type="button" class="btn btn-secondary btn-sm" disabled={!!busy} onclick={cloneSample}>
+								{busy === "clone" ? "作成中…" : cloned ? "作り直す" : "声を作る"}
+							</button>
+							{#if cloned}
+								<button
+									type="button"
+									class="btn btn-secondary btn-sm"
+									disabled={!!busy}
+									onclick={() => cloned && preview({ kind: "clone", caption: caption.trim(), key: cloned.key, speaker: cloned.speaker })}
+								><span class="material-symbols-outlined">play_arrow</span>{previewLabel("preview", "試聴")}</button>
+							{/if}
+						{:else}
+							<button type="button" class="btn btn-secondary btn-sm" disabled={!!busy} onclick={toggleRecording}>
+								<span class="material-symbols-outlined">{recording ? "stop" : "mic"}</span>{recording ? "録音を止める" : "録音する"}
+							</button>
+							<label class="btn btn-secondary btn-sm file-button">
+								<span class="material-symbols-outlined">upload_file</span>{busy === "file" ? "読み込み中…" : "音声ファイルを選ぶ"}
+								<input type="file" accept="audio/*" onchange={pickFile} disabled={!!busy || !!recording} />
+							</label>
+						{/if}
+						<HelpTip
+							id="voice-sample-help"
+							label="声のサンプルについて"
+							text={`${MIN_SAMPLE_SECONDS}〜${MAX_RECORDING_SECONDS} 秒ほど、はっきり話した声を録音するか、音声ファイルを選んでください。サンプルの音声そのものは保存しません。`}
+						/>
 					</div>
 				{/if}
 
 				<div class="row save-row">
 					<input type="text" placeholder="声の名前（例: ゆうか）" maxlength={NAME_MAX} bind:value={name} aria-label="声の名前" />
-					<label class="check"><input type="checkbox" bind:checked={useAfterSave} />保存したらこの声を使う</label>
 					<button
 						type="button"
 						class="btn btn-primary btn-sm"
@@ -513,6 +650,51 @@ const sourceLabel = (v: BotVoice) =>
 		border-bottom-color: var(--color-primary);
 		color: var(--color-primary);
 	}
+	.sample-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		max-width: 100%;
+		min-width: 0;
+		padding: 4px 4px 4px 10px;
+		border: 1px solid var(--color-border, rgba(127, 127, 127, 0.3));
+		border-radius: 4px;
+		font-size: 0.85rem;
+	}
+	.sample-chip > .material-symbols-outlined {
+		font-size: 18px;
+		color: var(--color-primary);
+	}
+	.sample-name {
+		min-width: 0;
+		max-width: 260px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.sample-remove {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 24px;
+		height: 24px;
+		padding: 0;
+		border: 0;
+		border-radius: 4px;
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+	}
+	.sample-remove:hover:not(:disabled) {
+		background: rgba(127, 127, 127, 0.2);
+	}
+	.sample-remove:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	.sample-remove .material-symbols-outlined {
+		font-size: 18px;
+	}
 	.file-button {
 		position: relative;
 		overflow: hidden;
@@ -523,9 +705,89 @@ const sourceLabel = (v: BotVoice) =>
 		opacity: 0;
 		cursor: pointer;
 	}
-	.check {
+	.design-grid {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		margin-top: 12px;
+		padding-bottom: 14px;
+		border-bottom: 1px solid var(--color-border, rgba(127, 127, 127, 0.3));
+	}
+	.design-col {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		min-width: 0;
+		padding-right: 16px;
+	}
+	.candidates-col {
+		padding: 0 0 0 16px;
+		border-left: 1px solid var(--color-border, rgba(127, 127, 127, 0.3));
+	}
+	@media (max-width: 720px) {
+		.design-grid {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 14px;
+		}
+		.design-col {
+			padding-right: 0;
+		}
+		.candidates-col {
+			padding: 14px 0 0;
+			border-left: 0;
+			border-top: 1px solid var(--color-border, rgba(127, 127, 127, 0.3));
+		}
+	}
+	.col-title {
+		font-weight: 600;
+	}
+	.design-col .field {
+		margin-top: 0;
+	}
+	.field.compact {
+		gap: 2px;
+	}
+	.generate-button {
 		display: inline-flex;
-		gap: 4px;
 		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		width: 100%;
+	}
+	.candidate-list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: 8px;
+	}
+	.candidate-list li {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+	}
+	.candidate-label {
+		min-width: 3.5em;
+	}
+	.choose-button {
+		margin-left: auto;
+	}
+	/* アイコン付きボタン: 字形の行高ではなく箱の中央で文字とそろえる */
+	.btn:has(.material-symbols-outlined) {
+		gap: 4px;
+	}
+	.btn .material-symbols-outlined {
+		display: block;
+		flex: none;
+		width: 1em;
+		height: 1em;
+		font-size: 1.25em;
+		line-height: 1;
+		overflow: hidden;
+	}
+	.selected-row {
+		margin-top: 14px;
+	}
+	.variation {
+		margin-left: auto;
 	}
 </style>
