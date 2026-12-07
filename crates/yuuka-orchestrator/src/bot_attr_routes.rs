@@ -1507,8 +1507,6 @@ async fn change_attributes(
     }
     let message = if !ok {
         "属性の変更に失敗しました。".to_owned()
-    } else if preset == BotPresetId::McpAssistant {
-        "Botの属性を変更しました（次のメッセージ処理から反映されます）。 汎用モードの応答にはBot専用のGemini APIキー・応答許可ギルドの設定が必要です。".to_owned()
     } else {
         "Botの属性を変更しました（次のメッセージ処理から反映されます）。".to_owned()
     };

@@ -147,21 +147,7 @@ async fn create_bot(
     if let Err(_e) = bot_repo::create_bot(&db, &bot_id, &uid, &name).await {
         return server_error();
     }
-    if preset != BotPresetId::Secretary {
-        if let Err(_e) = preset::apply_bot_preset(&db, &bot_id, preset).await {
-            return server_error();
-        }
-        yuuka_auth::audit::add_audit_log(
-            &db,
-            &uid,
-            "bot.capabilities_change",
-            Some(&bot_id),
-            Some(&format!("create:{}", preset.as_str())),
-        )
-        .await;
-    }
-
-    // preset 適用後の最新行でビューを組む。
+    // 作成後の最新行でビューを組む（既定 capabilities＝秘書）。
     let created = match bot_repo::get_bot_detail(&db, &bot_id).await {
         Ok(Some(b)) => b,
         Ok(None) => return server_error(),
@@ -171,11 +157,7 @@ async fn create_bot(
         Ok(v) => v,
         Err(_) => return server_error(),
     };
-    let message = if preset == BotPresetId::McpAssistant {
-        "Botを作成しました。汎用モードの利用にはBot専用のGemini APIキーの設定が必要です（Bot設定の「機能と AI」から設定してください）。"
-    } else {
-        "Botを作成しました。"
-    };
+    let message = "Botを作成しました。";
     (
         StatusCode::OK,
         Json(json!({
