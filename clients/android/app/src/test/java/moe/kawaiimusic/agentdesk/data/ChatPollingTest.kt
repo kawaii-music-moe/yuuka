@@ -26,6 +26,8 @@ class ChatPollingTest {
         assertFalse(isReplyAfter(msg("9", ChatRole.Agent), "10"))
         assertFalse(isReplyAfter(msg("11", ChatRole.User), "10"))
         assertFalse(isReplyAfter(msg("local-1", ChatRole.Agent), "10"))
+        // お知らせは返信ではない。
+        assertFalse(isReplyAfter(msg("11", ChatRole.Agent).copy(notification = true), "10"))
     }
 
     @Test

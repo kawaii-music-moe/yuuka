@@ -123,8 +123,9 @@ async function load() {
 	messages.value = history;
 	// スレッドは読み込みが終わってから表示されるので、スクロールはその後にする。開いたときは一気に最新へ。
 	await scrollToLatest("auto");
-	// 直近が自分の発言のままなら、応答待ち（サーバーはバックグラウンドで生成中）の可能性がある。リロードしても待ちを再開する。
-	const last = history.at(-1);
+	// 直近が自分の発言のままなら、応答待ち（サーバーはバックグラウンドで生成中）の可能性がある。リロードしても待ちを再開する
+	// （後から届いたお知らせは返信ではないので飛ばして見る）。
+	const last = [...history].reverse().find((m) => !m.notification);
 	if (last?.role === "user")
 		awaitReply((options) =>
 			agentGateway.waitForChatReply(last.id, options),
