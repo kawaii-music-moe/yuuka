@@ -248,9 +248,12 @@ private val ButtonLift = 4.dp
 
 @Composable
 private fun Typing(label: String, slow: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        repeat(3) { Box(Modifier.size(5.dp).background(AgentColors.TextMedium, CircleShape)) }
-        Text(" $label", fontSize = 12.sp, color = AgentColors.TextMedium)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            repeat(3) { Box(Modifier.size(5.dp).background(AgentColors.TextMedium, CircleShape)) }
+            Text(" $label", fontSize = 12.sp, color = AgentColors.TextMedium)
+        }
+        // 「時間がかかっています」は入力中表示の下の行に出す（同じ行に詰めると細かく折り返される）。
         if (slow) Text("（時間がかかっています。しばらくお待ちください）", fontSize = 12.sp, color = AgentColors.TextMedium)
     }
 }
