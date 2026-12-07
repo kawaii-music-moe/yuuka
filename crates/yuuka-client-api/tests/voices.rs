@@ -4,7 +4,12 @@
 //! 未知の Bot は 404、botId 無しは 400）・選択は Bot ごとに 1 つ・PWA は Bot を使える人（作成者・共有相手）が
 //! 選択中の声を読める（他人は 404）・話者条件の大きさが mask と合わなければ 400・保存数の上限で 409・
 //! Bot を消すと声も消える。
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use std::sync::Arc;
 use yuuka_test_support::TestDb;
