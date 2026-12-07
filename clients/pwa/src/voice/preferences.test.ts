@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import {
-	DEFAULT_CAPTION,
-	DESIGNED_VOICE,
-	loadVoicePreferences,
-	saveVoicePreference,
-} from "./preferences";
+import { loadVoicePreferences, saveVoicePreference } from "./preferences";
 
 /** Node には localStorage が無いので、テストの間だけ Map で代わりを置く。 */
 function installStorage(): Map<string, string> {
@@ -33,27 +28,18 @@ describe("voice preferences", () => {
 
 	it("uses the defaults when nothing is stored", () => {
 		assert.deepEqual(loadVoicePreferences(), {
-			caption: DEFAULT_CAPTION,
-			voiceSeed: 0,
 			handsFree: false,
-			selectedVoice: DESIGNED_VOICE,
 			speed: 1,
 			useServer: false,
 		});
 	});
 
 	it("reads back what was saved", () => {
-		saveVoicePreference("caption", "明るい声");
-		saveVoicePreference("voiceSeed", 3);
 		saveVoicePreference("handsFree", true);
-		saveVoicePreference("selectedVoice", "42");
 		saveVoicePreference("speed", 1.1);
 		saveVoicePreference("useServer", true);
 		assert.deepEqual(loadVoicePreferences(), {
-			caption: "明るい声",
-			voiceSeed: 3,
 			handsFree: true,
-			selectedVoice: "42",
 			speed: 1.1,
 			useServer: true,
 		});
@@ -67,10 +53,8 @@ describe("voice preferences", () => {
 	});
 
 	it("falls back to the defaults for broken numbers", () => {
-		store.set("agent-desk:voice-seed", "abc");
 		store.set("agent-desk:voice-speed", "0");
 		const preferences = loadVoicePreferences();
-		assert.equal(preferences.voiceSeed, 0);
 		assert.equal(preferences.speed, 1);
 	});
 

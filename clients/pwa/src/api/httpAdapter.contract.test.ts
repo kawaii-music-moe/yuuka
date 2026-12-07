@@ -57,29 +57,24 @@ it("returns a receipt draft without registering a transaction", async () => {
 	);
 });
 
-it("keeps voices per user (no botId), returns raw state bytes and accepts 204 on delete", async () => {
+it("reads the selected agent's voice (botId) and returns raw state bytes", async () => {
 	selectAgent("shared-bot");
-	const fetch = mock.fn(
-		async (input: string | URL | Request, init?: RequestInit) => {
-			if (String(input).endsWith("/state"))
-				return new Response(new Float32Array([1, 2]).buffer);
-			if (init?.method === "DELETE") return new Response(null, { status: 204 });
-			return Response.json([]);
-		},
-	);
+	const fetch = mock.fn(async (input: string | URL | Request) => {
+		if (String(input).includes("/state"))
+			return new Response(new Float32Array([1, 2]).buffer);
+		return Response.json(null);
+	});
 	globalThis.fetch = fetch;
-	assert.deepEqual(await httpAgentGateway.listVoices(), []);
+	assert.equal(await httpAgentGateway.getAgentVoice(), null);
 	assert.deepEqual(
-		[...new Float32Array(await httpAgentGateway.getVoiceState("7"))],
+		[...new Float32Array(await httpAgentGateway.getAgentVoiceState())],
 		[1, 2],
 	);
-	await httpAgentGateway.deleteVoice("7");
 	assert.deepEqual(
 		fetch.mock.calls.map((call) => String(call.arguments[0])),
 		[
-			"/api/client/voices",
-			"/api/client/voices/7/state",
-			"/api/client/voices/7",
+			"/api/client/voice?botId=shared-bot",
+			"/api/client/voice/state?botId=shared-bot",
 		],
 	);
 });

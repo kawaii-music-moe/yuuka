@@ -75,6 +75,15 @@ export const SETTINGS_HUB_ITEMS: SettingsHubItem[] = [
 		category: "bot",
 	},
 	{
+		tab: "voice",
+		label: "声",
+		desc: "アプリの音声チャットで返答を読み上げる声の作成と選択",
+		category: "bot",
+		scope: "bot",
+		// システムの案内役 Bot とは PWA・Android で話さないので、声を持たせない。
+		visible: (ctx) => !ctx.systemDefaultBot,
+	},
+	{
 		tab: "features",
 		label: "有効な機能",
 		desc: "このBotで使う機能",

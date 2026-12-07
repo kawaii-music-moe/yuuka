@@ -47,6 +47,23 @@ class ApiClientTest {
     }
 
     @Test
+    fun readsTheSelectedAgentsVoice() = runTest {
+        server.enqueue(MockResponse().setBody("null"))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"id":"7","name":"ゆうか","caption":"","source":"design","seconds":0,"speakerModel":"irodori-v4.1-small-mf","tokens":1,"mask":[true],"active":true,"createdAt":"2026-12-07 10:00:00","updatedAt":"2026-12-07 10:00:00"}""",
+            ),
+        )
+        val gateway = HttpAgentGateway(client()) { "bot_a" }
+        assertNull(gateway.getAgentVoice())
+        val voice = gateway.getAgentVoice()
+        assertEquals("ゆうか", voice?.name)
+        assertEquals(true, voice?.active)
+        assertEquals("/api/client/voice?botId=bot_a", server.takeRequest().path)
+        assertEquals("/api/client/voice?botId=bot_a", server.takeRequest().path)
+    }
+
+    @Test
     fun currentUserIsNullOn401() = runTest {
         server.enqueue(MockResponse().setResponseCode(401))
         assertNull(HttpAgentGateway(client()).getCurrentUser())

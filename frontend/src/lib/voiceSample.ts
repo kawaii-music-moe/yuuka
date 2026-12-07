@@ -1,17 +1,30 @@
-/** 声のサンプルの取り込み（音声ファイルの読み込み・マイクでの録音）。どちらも 48 kHz モノラルにする。 */
-import { downmix, REFERENCE_SAMPLE_RATE } from "./tts/referenceAudio";
+// 声のサンプルの取り込み（音声ファイルの読み込み・マイクでの録音）と、作った音声の再生。
+// clients/pwa/src/voice/voiceSample.ts と同じ手順で、どちらも 48 kHz モノラルにする（サーバーの音声生成の形）。
+import { TTS_SAMPLE_RATE } from "$lib/api/services/voiceApi";
 
 /** 録音の上限（秒）。上流の推奨は合計 30 秒前後。 */
 export const MAX_RECORDING_SECONDS = 30;
 /** これより短いサンプルは声の特徴を取りにくい。 */
 export const MIN_SAMPLE_SECONDS = 3;
 
-export type VoiceSample = { audio: Float32Array; seconds: number };
+export interface VoiceSample {
+	audio: Float32Array;
+	seconds: number;
+}
+
+/** 複数チャンネルを平均してモノラルにする。 */
+export function downmix(channels: Float32Array[]): Float32Array {
+	if (channels.length === 1) return channels[0];
+	const out = new Float32Array(channels[0]?.length ?? 0);
+	for (const ch of channels)
+		for (let i = 0; i < out.length; i++) out[i] += ch[i] / channels.length;
+	return out;
+}
 
 /** 音声ファイル（wav / mp3 / m4a / ogg / webm など）を 48 kHz モノラルにする。 */
 export async function decodeSample(blob: Blob): Promise<VoiceSample> {
 	// OfflineAudioContext の decodeAudioData は、そのコンテキストのサンプルレートへ変換して返す。
-	const ctx = new OfflineAudioContext(1, 1, REFERENCE_SAMPLE_RATE);
+	const ctx = new OfflineAudioContext(1, 1, TTS_SAMPLE_RATE);
 	let buffer: AudioBuffer;
 	try {
 		buffer = await ctx.decodeAudioData(await blob.arrayBuffer());
@@ -24,15 +37,15 @@ export async function decodeSample(blob: Blob): Promise<VoiceSample> {
 		buffer.getChannelData(i),
 	);
 	const audio = downmix(channels).slice();
-	return { audio, seconds: audio.length / REFERENCE_SAMPLE_RATE };
+	return { audio, seconds: audio.length / TTS_SAMPLE_RATE };
 }
 
-export type Recording = {
+export interface Recording {
 	/** 録音を止めて、48 kHz モノラルにした音声を返す。 */
 	stop(): Promise<VoiceSample>;
 	/** 録音を捨てる。 */
 	cancel(): void;
-};
+}
 
 /** マイクで録音を始める。`MAX_RECORDING_SECONDS` で自動的に止まり、`onAutoStop` が呼ばれる。 */
 export async function startRecording(
@@ -45,7 +58,7 @@ export async function startRecording(
 		throw new Error("このブラウザは録音に対応していません。");
 	let stream: MediaStream;
 	try {
-		// 音量はあとで揃えるので自動ゲインは切る。雑音抑制は声の特徴を取りやすくするために残す。
+		// 自動ゲインは切る。雑音抑制は声の特徴を取りやすくするために残す。
 		stream = await navigator.mediaDevices.getUserMedia({
 			audio: {
 				channelCount: 1,
@@ -66,9 +79,7 @@ export async function startRecording(
 	};
 	const stopped = new Promise<Blob>((resolve) => {
 		recorder.onstop = () => {
-			stream.getTracks().forEach((track) => {
-				track.stop();
-			});
+			for (const track of stream.getTracks()) track.stop();
 			resolve(new Blob(chunks, { type: recorder.mimeType }));
 		};
 	});
@@ -90,4 +101,37 @@ export async function startRecording(
 			if (recorder.state === "recording") recorder.stop();
 		},
 	};
+}
+
+let playback: { ctx: AudioContext; source?: AudioBufferSourceNode } | undefined;
+
+/** 48 kHz モノラルの音声を鳴らす（前に鳴らしていた音は止める）。鳴り終えたら解決する。 */
+export async function playAudio(audio: Float32Array): Promise<void> {
+	stopAudio();
+	playback ??= { ctx: new AudioContext() };
+	const { ctx } = playback;
+	if (ctx.state === "suspended") await ctx.resume();
+	const buffer = ctx.createBuffer(
+		1,
+		Math.max(1, audio.length),
+		TTS_SAMPLE_RATE,
+	);
+	buffer.getChannelData(0).set(audio);
+	const source = ctx.createBufferSource();
+	source.buffer = buffer;
+	source.connect(ctx.destination);
+	playback.source = source;
+	await new Promise<void>((resolve) => {
+		source.onended = () => resolve();
+		source.start();
+	});
+}
+
+export function stopAudio(): void {
+	try {
+		playback?.source?.stop();
+	} catch {
+		/* まだ鳴らしていない・鳴り終えた */
+	}
+	if (playback) playback.source = undefined;
 }

@@ -7,7 +7,7 @@ import { speechSentences } from "./replyText";
 import { ServerSpeaker, serverTtsAvailable } from "./serverTts";
 import { BrowserSpeaker, ChunkPlayer, type ReplySpeaker } from "./speaker";
 import type { VoiceSpec } from "./tts/protocol";
-import { listVoices, loadSpeaker, usable } from "./voiceStore";
+import { loadAgentVoice } from "./voiceStore";
 
 export class ChatReplySpeaker {
 	private readonly player = new ChunkPlayer();
@@ -37,11 +37,11 @@ export class ChatReplySpeaker {
 			? new BrowserSpeaker(() => 1 / preferences.speed)
 			: undefined;
 		if (!(await serverTtsAvailable().catch(() => false))) return browser;
-		const voice = await this.voiceSpec(preferences).catch(() => undefined);
+		const voice = await this.voiceSpec().catch(() => undefined);
 		const spec: VoiceSpec = voice ?? {
 			kind: "design",
-			caption: preferences.caption.trim() || DEFAULT_CAPTION,
-			voiceSeed: preferences.voiceSeed,
+			caption: DEFAULT_CAPTION,
+			voiceSeed: 0,
 		};
 		return new ServerSpeaker(this.player, () => ({
 			voice: spec,
@@ -49,21 +49,16 @@ export class ChatReplySpeaker {
 		}));
 	}
 
-	/** 音声チャット画面で選んでいる保存した声（読めなければ undefined で、特徴から作る声にする）。 */
-	private async voiceSpec(
-		preferences: ReturnType<typeof loadVoicePreferences>,
-	): Promise<VoiceSpec | undefined> {
-		const saved = (await listVoices()).find(
-			(voice) => voice.id === preferences.selectedVoice,
-		);
-		if (!saved || !usable(saved)) return undefined;
-		const condition = await loadSpeaker(saved);
+	/** 選択中エージェント（Bot）の声（音声チャット画面と同じ。読めなければ undefined で、既定の声にする）。 */
+	private async voiceSpec(): Promise<VoiceSpec | undefined> {
+		const current = await loadAgentVoice();
+		if (!current) return undefined;
 		return {
 			kind: "clone",
-			caption: saved.caption,
-			state: condition.state,
-			mask: condition.mask,
-			key: `${saved.id}-${saved.createdAt}`,
+			caption: current.voice.caption,
+			state: current.speaker.state,
+			mask: current.speaker.mask,
+			key: `bot-voice-${current.voice.id}-${current.voice.createdAt}`,
 		};
 	}
 }

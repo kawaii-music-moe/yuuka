@@ -310,7 +310,7 @@ impl MessageBody {
     }
 }
 
-/// `GET /api/client/voices` の 1 件（音声チャットの声。話者条件の本体は含めない）。
+/// Bot の読み上げの声の 1 件（`/api/bots/voices`・`/api/client/voice`。話者条件の本体は含めない）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceView {
@@ -326,11 +326,13 @@ pub struct VoiceView {
     pub speaker_model: String,
     pub tokens: i64,
     pub mask: Vec<bool>,
+    /// その Bot の読み上げに使う声か（Bot ごとに高々 1 つ）。
+    pub active: bool,
     pub created_at: String,
     pub updated_at: String,
 }
 
-/// `POST /api/client/voices` の body。`stateBase64` は f32（リトルエンディアン）の tokens × 768。
+/// `POST /api/bots/voices` の body。`stateBase64` は f32（リトルエンディアン）の tokens × 768。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceCreateInput {
@@ -343,13 +345,19 @@ pub struct VoiceCreateInput {
     pub speaker_model: String,
     pub mask: Vec<bool>,
     pub state_base64: String,
+    /// 保存と同時に読み上げに使う声にする。
+    #[serde(default)]
+    pub active: bool,
 }
 
-/// `PATCH /api/client/voices/{id}` の body（指定した項目だけ変える）。
+/// `PATCH /api/bots/voices/{id}` の body（指定した項目だけ変える）。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct VoicePatch {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub caption: Option<String>,
+    /// `true` で読み上げに使う声にする（他の声の選択は外れる）・`false` で選択を外す。
+    #[serde(default)]
+    pub active: Option<bool>,
 }

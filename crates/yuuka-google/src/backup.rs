@@ -105,6 +105,7 @@ const BOT_SCOPED_TABLES: &[&str] = &[
     "bot_member_requests",
     "bot_roles",
     "bot_user_modules",
+    "bot_voices",
     "message_logs",
     "todos",
     "schedules",

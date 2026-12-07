@@ -8,7 +8,6 @@ import type {
 	FinanceSummary,
 	HealthStatus,
 	NewCalendarEvent,
-	NewVoice,
 	ReceiptDraft,
 	SharedNote,
 	TimelineDay,
@@ -90,15 +89,8 @@ export interface AgentGateway {
 	deleteTimelineRecord(id: number): Promise<void>;
 	/** 記録の写真・動画の URL（Cookie で認証されるので `<img>` 等の src にそのまま使える）。 */
 	timelineMediaUrl(filename: string): string;
-	/** 音声チャットの声（ユーザー本人のもの・エージェントに依らない）。 */
-	listVoices(): Promise<Voice[]>;
-	/** 声の話者条件の本体（f32 リトルエンディアン）。 */
-	getVoiceState(id: string): Promise<ArrayBuffer>;
-	/** 声を保存する。保存数の上限（409）・`users` 行が無い（404）などは `ApiError`。 */
-	createVoice(voice: NewVoice): Promise<Voice>;
-	updateVoice(
-		id: string,
-		patch: Partial<Pick<Voice, "name" | "caption">>,
-	): Promise<Voice>;
-	deleteVoice(id: string): Promise<void>;
+	/** 選択中エージェントの読み上げの声（管理画面の Bot の「声」で選んだもの）。選ばれていなければ `null`。 */
+	getAgentVoice(): Promise<Voice | null>;
+	/** その声の話者条件の本体（f32 リトルエンディアン）。 */
+	getAgentVoiceState(): Promise<ArrayBuffer>;
 }

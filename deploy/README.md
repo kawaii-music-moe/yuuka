@@ -77,8 +77,8 @@ PWA の「音声」画面は、返答の読み上げを端末の GPU で Irodori
 PWA はブラウザ標準の読み上げに切り替える）。作り方と配置は [tools/irodori-onnx/README.md](../tools/irodori-onnx/README.md)
 の `package.py` を参照（`--dest <実行ディレクトリ>/data/tts-models`）。リポジトリには含めないので、
 インスタンスごとに配置する。既存バージョンのファイルは書き換えない（`immutable` で配信している）。
-利用者が作った声（話者条件。サンプルの音声そのものではない）は DB の `client_voices`（V36）に本人のものとして
-保存され、`/api/client/voices` で本人だけが読み書きする。
+読み上げの声（話者条件。サンプルの音声そのものではない）は Bot ごとに DB の `bot_voices`（V47）に保存し、管理画面の Bot の「声」ページで
+作る（`/api/bots/voices`）。PWA・Android はその Bot の選択中の声で読み上げる（`/api/client/voice`）。
 
 GPU（WebGPU）の無い端末のために、サーバーでも音声を生成できる（`clients/pwa/server/tts`・onnxruntime-node の CPU で
 同じ推論コードを動かす）。音声生成サーバー `yuuka-tts.service`（[deploy/systemd/yuuka-tts.service.example](systemd/yuuka-tts.service.example)）を
