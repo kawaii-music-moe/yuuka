@@ -124,8 +124,8 @@ impl DefaultTargetNotifier {
 #[async_trait]
 impl Notifier for DefaultTargetNotifier {
     async fn send(&self, notification: Notification) -> bool {
-        // 届けられた通知は Android アプリ（常駐接続中の端末）にも出す。配信に失敗した通知は呼び出し側が
-        // 次 tick で再試行するので、そのたびに端末へ重ねて出さないよう、成功したときだけ積む。
+        // 届けられた通知は Android アプリ（FCM で起こす）とチャット画面にも出す。配信に失敗した通知は
+        // 呼び出し側が次 tick で再試行するので、そのたびに重ねて出さないよう、成功したときだけ積む。
         let mirror = notification.clone();
         let (delivered, device) = self.deliver(notification).await;
         if delivered {
@@ -135,6 +135,14 @@ impl Notifier for DefaultTargetNotifier {
                 .iter()
                 .find_map(|e| e.title.as_deref().map(str::trim).filter(|t| !t.is_empty()))
                 .unwrap_or("お知らせ");
+            // その Bot のチャット画面にも残す（端末へ知らせる前に書き、通知を受けて開いたチャットに出す）。
+            crate::chat_notice::store(
+                &self.db,
+                mirror.user_id.as_str(),
+                mirror.bot_id.as_str(),
+                &body,
+            )
+            .await;
             // 通知先が端末なら、その端末だけに出す（それ以外はつながっている端末すべて）。
             yuuka_device::DeviceHub::global().notify_device(
                 mirror.user_id.as_str(),
@@ -334,6 +342,52 @@ mod tests {
                 body: "届いた".to_owned(),
                 bot_id: "b".to_owned(),
             }]
+        );
+    }
+
+    /// 届いた通知はその Bot のチャット履歴にも残る（お知らせの印付き・LLM コンテキスト外）。失敗した通知は残さない。
+    #[tokio::test]
+    async fn delivered_notifications_are_kept_in_the_chat() {
+        let (db, _dir) = seeded_db("");
+        let user = "chat-notice-user";
+        insert_user(&db, user, "dm", None).await;
+
+        let failing =
+            DefaultTargetNotifier::new(db.clone(), Arc::new(RecordingNotifier::new(false)));
+        let n = Notification::text(UserId::new(user), BotId::new("b"), "失敗");
+        assert!(!failing.send(n).await);
+
+        let ok = DefaultTargetNotifier::new(db.clone(), Arc::new(RecordingNotifier::new(true)));
+        let n = Notification::text(UserId::new(user), BotId::new("b"), "  会議の 10 分前です  ");
+        assert!(ok.send(n).await);
+
+        let rows: Vec<(String, String, String, i64, i64)> = db
+            .read
+            .read(move |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT bot_id, role, content, is_notice, is_notification \
+                         FROM message_logs WHERE user_id = ?1 AND source = 'pwa'",
+                    )
+                    .map_err(map_sqlite)?;
+                let rows = stmt
+                    .query_map([user], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })
+                    .map_err(map_sqlite)?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![(
+                "b".to_owned(),
+                "assistant".to_owned(),
+                "会議の 10 分前です".to_owned(),
+                1,
+                1
+            )]
         );
     }
 

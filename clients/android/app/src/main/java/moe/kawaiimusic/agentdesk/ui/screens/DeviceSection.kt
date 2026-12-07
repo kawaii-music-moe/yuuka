@@ -1,12 +1,10 @@
 package moe.kawaiimusic.agentdesk.ui.screens
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +17,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,19 +30,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import moe.kawaiimusic.agentdesk.device.AppNotifications
-import moe.kawaiimusic.agentdesk.device.DeviceLinkService
+import moe.kawaiimusic.agentdesk.device.PushRegistration
 import moe.kawaiimusic.agentdesk.device.DeviceSettings
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 
 /**
- * 設定画面の「この端末」: 常駐接続・通知・位置情報の共有・電池の最適化。
+ * 設定画面の「この端末」: サーバーからの通知（FCM）・通知の種類・位置情報の共有。
  *
- * 値は端末内（[DeviceSettings]）に保存し、サーバーへは常駐接続の `caps` で「位置情報を渡せるか」だけを伝える。
+ * 値は端末内（[DeviceSettings]）に保存し、サーバーへは FCM の登録の `caps` で「位置情報を渡せるか」だけを伝える。
  */
 @Composable
 fun DeviceSection() {
     val context = LocalContext.current
     val settings = remember { DeviceSettings(context) }
+    val pushStatus by PushRegistration.status.collectAsState()
     // 端末の設定画面から戻ったとき・許可ダイアログのあとに読み直す。
     var version by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(Unit) {
@@ -52,7 +52,7 @@ fun DeviceSection() {
     }
     fun changed() {
         version++
-        DeviceLinkService.refresh(context)
+        PushRegistration.refresh(context)
     }
 
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -75,13 +75,20 @@ fun DeviceSection() {
     // version が変わるたびに作り直し、下の値（許可・設定）を端末から読み直す。
     key(version) { Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Toggle(
-            "バックグラウンドで接続",
-            "アプリを閉じていても通知を受け取り、エージェントが位置情報の取得やアラームの登録をできるようにします。通知バーに「接続中」が常に表示されます。",
+            "サーバーからの通知を受け取る",
+            "アプリを閉じていても、Google Play 開発者サービス（FCM）経由で通知を受け取り、エージェントが位置情報の取得やアラームの登録をできるようにします。",
             settings.linkEnabled,
         ) { on ->
             settings.linkEnabled = on
-            if (on) DeviceLinkService.start(context) else DeviceLinkService.stop(context)
-            version++
+            changed()
+        }
+        if (settings.linkEnabled) {
+            when (pushStatus) {
+                PushRegistration.Status.ServerDisabled -> Notice("このサーバーは FCM での通知に対応していません（サーバーの FCM_* の設定が必要です）。")
+                PushRegistration.Status.Unavailable -> Notice("この端末では Google Play 開発者サービスが使えないため、通知を受け取れません。")
+                PushRegistration.Status.Failed -> Warning("通知の登録に失敗しました。", "再試行") { PushRegistration.refresh(context) }
+                else -> Unit
+            }
         }
 
         if (!AppNotifications.canPost(context)) {
@@ -120,11 +127,6 @@ fun DeviceSection() {
             }
         }
 
-        if (settings.linkEnabled && !ignoringBatteryOptimizations(context)) {
-            Warning("電池の最適化で接続が止められることがあります。通知が遅れる場合は制限を外してください。", "制限を外す") {
-                requestIgnoreBatteryOptimizations(context)
-            }
-        }
     } }
 }
 
@@ -137,6 +139,11 @@ private fun Toggle(title: String, description: String, checked: Boolean, enabled
         }
         Switch(checked = checked && enabled, onCheckedChange = onChange, enabled = enabled)
     }
+}
+
+@Composable
+private fun Notice(text: String) {
+    Text(text, fontSize = 12.sp, color = AgentColors.TextMedium)
 }
 
 @Composable
@@ -155,16 +162,3 @@ private fun openAppSettings(context: Context) {
     }
 }
 
-private fun ignoringBatteryOptimizations(context: Context): Boolean =
-    context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) != false
-
-@SuppressLint("BatteryLife") // 常駐接続はこのアプリの通知の要なので、利用者の明示の操作で求める。
-private fun requestIgnoreBatteryOptimizations(context: Context) {
-    runCatching {
-        context.startActivity(
-            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-    }.onFailure {
-        runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    }
-}

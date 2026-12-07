@@ -1077,7 +1077,7 @@ async fn chat_history(
         let is_assistant = row.role == "assistant";
         let role: &'static str = if is_assistant { "agent" } else { "user" };
         let created_at = db_to_utc_iso(&row.created_at).unwrap_or_else(|| row.created_at.clone());
-        let references = if is_assistant {
+        let references = if is_assistant && !row.notification {
             infer_reference(&row.content).map(|r| vec![r])
         } else {
             None
@@ -1110,6 +1110,7 @@ async fn chat_history(
             references,
             embeds,
             files,
+            notification: row.notification,
         });
     }
     Ok(Json(out))
