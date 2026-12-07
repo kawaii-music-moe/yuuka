@@ -1,5 +1,6 @@
 <script lang="ts">
-// チェック状態でパーソナル秘書 / 汎用モードを選択する。
+// チェック状態でパーソナル秘書 / 汎用モードを表示する。
+// 汎用モードは新しく選べないため、秘書のチェックは外せない（既存の汎用モード Bot は秘書へ切り替えられる）。
 
 import { get } from "svelte/store";
 import { botAttributeApi } from "$lib/api/services";
@@ -59,11 +60,14 @@ async function save(enabled: boolean) {
 	<div class="attr-row">
 		<Checkbox
 			bind:checked={secretaryEnabled}
-			disabled={saving}
+			disabled={saving || currentPreset === "secretary"}
 			label="Enable secretary mode"
 			onchange={save}
 		/>
 		{#if saving}<span role="status">変更中…</span>{/if}
+		{#if currentPreset === "secretary"}
+			<span class="field-sub">汎用モードは新しく選べません。</span>
+		{/if}
 	</div>
 </section>
 

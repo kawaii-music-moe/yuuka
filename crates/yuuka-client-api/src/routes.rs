@@ -226,10 +226,14 @@ impl InFlightTurns {
                 state: "writing",
                 tool: None,
             },
-            // 表示用に名前空間（`mcp:` 等）は落とす。
+            // 表示用に先頭の名前空間（`mcp:` 等）だけを落とす（MCP のサーバー名に `:` があっても残す）。
             Some(BotStatus::CallingTool(name)) => ChatActivityView {
                 state: "tool",
-                tool: Some(name.rsplit(':').next().unwrap_or(name).to_owned()),
+                tool: Some(
+                    name.split_once(':')
+                        .map_or(name.as_str(), |(_, rest)| rest)
+                        .to_owned(),
+                ),
             },
             // 受理直後・考え中・（ターン末尾の）待機通知は、枠が残っている限り「考え中」として見せる。
             None | Some(BotStatus::Thinking | BotStatus::Idle) => ChatActivityView {
@@ -1077,7 +1081,7 @@ async fn chat_history(
         let is_assistant = row.role == "assistant";
         let role: &'static str = if is_assistant { "agent" } else { "user" };
         let created_at = db_to_utc_iso(&row.created_at).unwrap_or_else(|| row.created_at.clone());
-        let references = if is_assistant {
+        let references = if is_assistant && !row.notification {
             infer_reference(&row.content).map(|r| vec![r])
         } else {
             None
@@ -1110,6 +1114,7 @@ async fn chat_history(
             references,
             embeds,
             files,
+            notification: row.notification,
         });
     }
     Ok(Json(out))
@@ -1946,10 +1951,10 @@ mod tests {
             in_flight.activity("u1", BOT_ID),
             view("tool", Some("searchWeb"))
         );
-        old_sink(BotStatus::CallingTool("mcp:mcp3_echo".to_owned()));
+        old_sink(BotStatus::CallingTool("mcp:notion:work_search".to_owned()));
         assert_eq!(
             in_flight.activity("u1", BOT_ID),
-            view("tool", Some("mcp3_echo")),
+            view("tool", Some("notion:work_search")),
             "名前空間は表示しない"
         );
         old_sink(BotStatus::Writing);

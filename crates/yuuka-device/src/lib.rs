@@ -1,9 +1,11 @@
 //! yuuka-device — 端末（Android アプリ）連携。
 //!
-//! FCM を使わず、アプリがサーバーへつなぎっぱなしにするロングポーリング（[`hub`]）で、サーバーから
-//! 端末へ通知・チャットの返信・コマンド（位置情報の取得・アラームの登録）を届ける。
+//! サーバーから端末へ通知・チャットの返信・コマンド（位置情報の取得・アラームの登録）を届ける。
+//! イベントはハブ（[`hub`]）に積み、FCM（Google Play 開発者サービス・[`push`]）で端末を起こして、
+//! 起きたアプリに `GET /api/client/device/events` で取りに来てもらう。通知の本文やコマンドは FCM を通さない。
 //!
 //! - [`hub::DeviceHub`] — 利用者ごとのイベントのバッファと、コマンドの往復（プロセス内メモリのみ）。
+//! - [`push`] — FCM で端末を起こす（`FCM_*` が設定されているときだけ）。
 //! - [`routes::routes`] — `/api/client/device/*`（Bearer のみ）。
 //! - [`tools::tools`] — エージェント用ツール（`getDeviceLocation` / `setDeviceAlarm` など）。
 //!
@@ -11,6 +13,7 @@
 //! [`hub::DeviceHub::global`] へ積むだけで、端末の有無を気にしない。
 
 pub mod hub;
+pub mod push;
 pub mod routes;
 pub mod token;
 pub mod tools;

@@ -8,8 +8,10 @@ import kotlinx.serialization.json.JsonObject
 /**
  * 端末連携の API 契約（crates/yuuka-device）。
  *
- * - `GET /api/client/device/events?boot=&after=&wait=&caps=` → [PollResponse]
+ * - `GET /api/client/device/events?boot=&after=&wait=&caps=` → [PollResponse]（FCM で起こされたら `wait=0` で読む）
  * - `POST /api/client/device/commands/{id}` ← [CommandResult]
+ * - `GET /api/client/device/push-config` → [PushConfig]
+ * - `PUT /api/client/device/push` ← [PushRegistrationBody] / `DELETE /api/client/device/push`
  */
 @Serializable
 data class PollResponse(val bootId: String, val cursor: Long, val events: List<DeviceEvent> = emptyList())
@@ -40,7 +42,7 @@ data class CommandResult(val ok: Boolean, val data: JsonElement = JsonNull, val 
 /** コマンドの失敗（[message] は利用者・エージェントへそのまま見せる文言）。 */
 class CommandException(message: String) : Exception(message)
 
-/** ロングポーリングのパス。 */
+/** イベントを読むパス（`waitSeconds` だけ新しいイベントを待つ。0 なら待たない）。 */
 fun pollPath(boot: String?, after: Long?, waitSeconds: Int, caps: List<String>): String = buildString {
     append("/api/client/device/events?wait=").append(waitSeconds)
     append("&caps=").append(java.net.URLEncoder.encode(caps.joinToString(","), "UTF-8"))
@@ -49,3 +51,17 @@ fun pollPath(boot: String?, after: Long?, waitSeconds: Int, caps: List<String>):
         append("&after=").append(after)
     }
 }
+
+/** `GET /api/client/device/push-config`。アプリが Firebase を初期化する値（どれも秘密ではない）。 */
+@Serializable
+data class PushConfig(
+    val enabled: Boolean,
+    val projectId: String? = null,
+    val applicationId: String? = null,
+    val apiKey: String? = null,
+    val senderId: String? = null,
+)
+
+/** `PUT /api/client/device/push`。この端末の FCM トークンと、許可している機能。 */
+@Serializable
+data class PushRegistrationBody(val token: String, val caps: List<String>)

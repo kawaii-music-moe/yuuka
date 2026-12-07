@@ -26,6 +26,8 @@ class ChatPollingTest {
         assertFalse(isReplyAfter(msg("9", ChatRole.Agent), "10"))
         assertFalse(isReplyAfter(msg("11", ChatRole.User), "10"))
         assertFalse(isReplyAfter(msg("local-1", ChatRole.Agent), "10"))
+        // お知らせは返信ではない。
+        assertFalse(isReplyAfter(msg("11", ChatRole.Agent).copy(notification = true), "10"))
     }
 
     @Test
@@ -107,7 +109,8 @@ class ChatPollingTest {
 
     @Test
     fun describesActivityWithAgentAndToolName() {
-        assertEquals("ユウカがsearchWebを呼び出し中...", describeChatActivity("ユウカ", ChatActivity("tool", "searchWeb")))
+        assertEquals("searchWebを呼び出し中...", describeChatActivity("ユウカ", ChatActivity("tool", "searchWeb")))
+        assertEquals("notion_searchを呼び出し中...", describeChatActivity("ユウカ", ChatActivity("tool", "notion_search")))
         assertEquals("ユウカが入力中...", describeChatActivity("ユウカ", ChatActivity("writing")))
         assertEquals("ユウカが入力中...", describeChatActivity("ユウカ", null))
         assertEquals("エージェントが入力中...", describeChatActivity(" ", ChatActivity("tool")))

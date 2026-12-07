@@ -88,9 +88,7 @@ const phaseText = computed(
 				? "マイクを押して話しかけてください"
 				: "下の欄に入力して送信してください",
 			listening: "聞いています…（もう一度押すと送ります）",
-			thinking: slow.value
-				? "考えています（時間がかかっています）…"
-				: "考えています…",
+			thinking: "考えています…",
 			speaking: "話しています（押すと止めて、次を聞きます）",
 		})[phase.value],
 );
@@ -288,6 +286,7 @@ onBeforeUnmount(() => {
         <AppIcon :name="micIcon" />
       </button>
       <p class="phase-text" role="status">{{ phaseText }}</p>
+      <p v-if="phase === 'thinking' && slow" class="slow-hint" role="status">（時間がかかっています。しばらくお待ちください）</p>
       <p class="voice-line muted"><AppIcon name="record_voice_over" />{{ currentVoiceLabel }}</p>
       <label class="toggle"><input v-model="handsFree" type="checkbox" @change="saveHandsFree" /><span>ハンズフリー</span></label>
       <p v-if="error" class="error">{{ error }}</p>
@@ -363,6 +362,7 @@ onBeforeUnmount(() => {
   .mic.listening { animation: none; }
 }
 .phase-text { margin: 6px 0 0; font-size: 16px; font-weight: 700; }
+.slow-hint { margin: 2px 0 0; font-size: 13px; color: var(--text-medium); }
 .voice-line { display: flex; align-items: center; gap: 6px; margin: 0; }
 .voice-line .app-icon { font-size: 17px; }
 .toggle { display: flex; gap: 8px; align-items: center; font-size: 13px; margin-top: 4px; cursor: pointer; }

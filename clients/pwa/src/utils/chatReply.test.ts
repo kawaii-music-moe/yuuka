@@ -57,7 +57,14 @@ describe("describeChatActivity", () => {
 	it("shows which tool the agent is calling", () => {
 		assert.equal(
 			describeChatActivity("ユウカ", { state: "tool", tool: "searchWeb" }),
-			"ユウカがsearchWebを呼び出し中...",
+			"searchWebを呼び出し中...",
+		);
+	});
+
+	it("shows MCP tools with the server name the server prefixed", () => {
+		assert.equal(
+			describeChatActivity("ユウカ", { state: "tool", tool: "notion_search" }),
+			"notion_searchを呼び出し中...",
 		);
 	});
 

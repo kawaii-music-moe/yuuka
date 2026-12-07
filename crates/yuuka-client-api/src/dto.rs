@@ -242,6 +242,10 @@ pub struct ChatMessageView {
     /// ファイル添付（issue #41 PR #75 レビュー・P2）。実バイトは `url` の認証済みエンドポイントへ。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ChatFileView>,
+    /// リマインド・予定などの「お知らせ」をチャットにも残したもの（`role` は `"agent"`）。チャットの返信では
+    /// ないので、応答待ちの完了とみなさない。お知らせでなければ省略（旧クライアント互換）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notification: bool,
 }
 
 /// [`ChatMessageView::embeds`] の 1 件（`yuuka_discord::RichEmbed` の wire 表現・camelCase）。

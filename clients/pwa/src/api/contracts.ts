@@ -105,6 +105,8 @@ export type ChatMessage = {
 	references?: ChatReference[];
 	embeds?: ChatEmbed[];
 	files?: ChatFile[];
+	/** リマインド・予定などの「お知らせ」をチャットにも残したもの（返信ではないので、応答待ちの完了とみなさない）。 */
+	notification?: boolean;
 };
 /**
  * `POST /api/client/chat/messages` の `202 Accepted` 応答。応答はバックグラウンドで生成される。
