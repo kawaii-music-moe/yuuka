@@ -37,7 +37,7 @@ class ChatReplySpeaker(context: Context, gateway: AgentGateway, api: ApiClient) 
 
     private suspend fun choose(): ReplySpeaker? {
         if (tts.available()) {
-            val spec = savedVoiceSpec() ?: VoiceSpec.Design(prefs.caption.trim().ifEmpty { DEFAULT_CAPTION }, prefs.voiceSeed)
+            val spec = agentVoiceSpec() ?: VoiceSpec.Design(DEFAULT_CAPTION, 0)
             return ServerSpeaker(tts, player, { spec }) { prefs.speed }
         }
         val device = system ?: SystemSpeaker(appContext).also { system = it }
@@ -46,10 +46,11 @@ class ChatReplySpeaker(context: Context, gateway: AgentGateway, api: ApiClient) 
         return device
     }
 
-    /** 音声チャット画面で選んでいる保存した声（読めなければ null で、特徴から作る声にする）。 */
-    private suspend fun savedVoiceSpec(): VoiceSpec? = try {
-        val saved = store.list().firstOrNull { it.id == prefs.selectedVoice }?.takeIf { usable(it) }
-        saved?.let { VoiceSpec.Clone(it.caption, "${it.id}-${it.createdAt}", store.loadSpeaker(it)) }
+    /** 選択中エージェント（Bot）の声（音声チャット画面と同じ。読めなければ null で、既定の声にする）。 */
+    private suspend fun agentVoiceSpec(): VoiceSpec? = try {
+        store.loadAgentVoice()?.let {
+            VoiceSpec.Clone(it.voice.caption, "bot-voice-${it.voice.id}-${it.voice.createdAt}", it.speaker)
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
