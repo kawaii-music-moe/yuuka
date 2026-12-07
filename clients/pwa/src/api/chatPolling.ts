@@ -54,7 +54,8 @@ const defaultSleep = (ms: number, signal?: AbortSignal) =>
 
 /** id は文字列化された整数（`message_logs.id`）。数値として比較する。 */
 export function isReplyAfter(message: ChatMessage, sinceId: string): boolean {
-	if (message.role !== "agent") return false;
+	// お知らせはチャットの返信ではない（応答待ちの途中に届いても待ち続ける）。
+	if (message.role !== "agent" || message.notification) return false;
 	const id = Number(message.id);
 	const since = Number(sinceId);
 	return Number.isFinite(id) && Number.isFinite(since) && id > since;

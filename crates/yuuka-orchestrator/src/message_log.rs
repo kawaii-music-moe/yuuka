@@ -74,7 +74,7 @@ pub async fn get_bot_usage_series(
                      ) \
                      SELECT days_list.day AS day, \
                        COALESCE(SUM(CASE WHEN ml.role = 'user' THEN 1 ELSE 0 END), 0) AS requests, \
-                       COALESCE(SUM(CASE WHEN ml.role = 'assistant' THEN 1 ELSE 0 END), 0) AS responses \
+                       COALESCE(SUM(CASE WHEN ml.role = 'assistant' AND ml.is_notification = 0 THEN 1 ELSE 0 END), 0) AS responses \
                      FROM days_list \
                      LEFT JOIN message_logs ml \
                        ON date(ml.created_at) = days_list.day AND ml.bot_id = ?2 \
@@ -355,6 +355,9 @@ pub struct PwaMessageRow {
     /// このアシスタント応答に付随するファイル添付（メタデータのみ・バイト列は
     /// [`get_pwa_attachment_for_user`] で個別に取得する）。
     pub attachments: Vec<PwaAttachmentRow>,
+    /// リマインド・予定などの「お知らせ」をチャットにも残した行（`is_notification=1`）。チャットの返信
+    /// ではないので、クライアントは応答待ちの完了とみなさない。
+    pub notification: bool,
 }
 
 /// [`PwaMessageRow::attachments`] の 1 件（バイト列は含まない・一覧表示用）。
@@ -415,8 +418,9 @@ pub async fn list_pwa_messages_filtered(
         .read(move |conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, role, content, created_at, rich_content FROM ( \
-                       SELECT id, role, content, created_at, rich_content FROM message_logs \
+                    "SELECT id, role, content, created_at, rich_content, is_notification FROM ( \
+                       SELECT id, role, content, created_at, rich_content, is_notification \
+                       FROM message_logs \
                        WHERE user_id = ?1 AND bot_id = ?2 AND source = 'pwa' \
                          AND created_at >= ?4 AND created_at < ?5 AND id > ?6 \
                        ORDER BY id DESC LIMIT ?3 \
@@ -432,6 +436,7 @@ pub async fn list_pwa_messages_filtered(
                         created_at: r.get::<_, String>(3)?,
                         rich_content: r.get::<_, Option<String>>(4)?,
                         attachments: Vec::new(),
+                        notification: r.get::<_, i64>(5)? != 0,
                     })
                 })
                 .map_err(map_sqlite)?
@@ -710,6 +715,8 @@ const ORPHAN_SWEEP_BATCH: i64 = 500;
 /// （[`add_pwa_notice`] と同じ `is_notice=1` のアシスタント行）を 1 件ずつ追加する。クライアントの
 /// ポーリングは `sinceId` より後のアシスタント行で終了するため、これで有限時間で終端し文言が表示される。
 /// 通知行は LLM コンテキストからは除外される（[`recent_pwa_context`] は `is_notice = 0` のみ）。
+/// チャットにも残したお知らせ（`is_notification=1`）は会話の最新行として数えない（応答待ちの途中に
+/// お知らせが届いても、取り残された会話として扱う）。
 ///
 /// **呼び出し条件**: プロセス起動直後、HTTP を受け付ける**前**に 1 度だけ呼ぶこと（新しいプロセスは
 /// in-flight ターンを 1 件も持たないので、該当会話は全て取り残しと断定できる）。稼働中に呼ぶと、
@@ -737,7 +744,8 @@ pub async fn fail_orphaned_pwa_turns(db: &Db, content: &str) -> Result<usize, Db
                             "SELECT t.user_id, t.bot_id \
                              FROM ( \
                                SELECT user_id, bot_id, MAX(id) AS last_id FROM message_logs \
-                               WHERE source = 'pwa' GROUP BY user_id, bot_id \
+                               WHERE source = 'pwa' AND is_notification = 0 \
+                               GROUP BY user_id, bot_id \
                              ) t \
                              JOIN message_logs m ON m.id = t.last_id \
                              WHERE m.role = 'user' \
@@ -849,7 +857,7 @@ pub async fn has_pwa_assistant_reply_after(
                 "SELECT EXISTS( \
                    SELECT 1 FROM message_logs \
                    WHERE user_id = ?1 AND bot_id = ?2 AND source = 'pwa' \
-                     AND role = 'assistant' AND id > ?3 \
+                     AND role = 'assistant' AND is_notification = 0 AND id > ?3 \
                  )",
                 params![user_id, bot_id, since_id],
                 |r| r.get::<_, bool>(0),
@@ -1687,6 +1695,48 @@ mod tests {
             .unwrap();
         assert_eq!(second.since_id, first.message_id);
         assert!(second.message_id > second.since_id);
+    }
+
+    /// チャットに残したお知らせ（`is_notification=1`）は応答として数えない: 応答待ちは終わらず、
+    /// 取り残しの掃除の対象にもなり、履歴ではお知らせの印が付く。
+    #[tokio::test]
+    async fn chat_notifications_do_not_count_as_replies() {
+        let (db, path) = seed_db();
+        let accepted = accept_pwa_user_message(&db, "u", "b1", "返事はまだ？")
+            .await
+            .unwrap();
+        rusqlite::Connection::open(&path)
+            .expect("open")
+            .execute(
+                "INSERT INTO message_logs \
+                   (user_id, bot_id, role, content, source, is_notice, is_notification) \
+                 VALUES ('u', 'b1', 'assistant', '会議の 10 分前です', 'pwa', 1, 1)",
+                [],
+            )
+            .expect("insert notification");
+
+        assert!(
+            !has_pwa_assistant_reply_after(&db, "u", "b1", accepted.since_id)
+                .await
+                .unwrap()
+        );
+        let history = list_pwa_messages(&db, "u", "b1", 50).await.unwrap();
+        assert_eq!(
+            history.iter().map(|m| m.notification).collect::<Vec<_>>(),
+            vec![false, true]
+        );
+
+        assert_eq!(fail_orphaned_pwa_turns(&db, SWEEP_NOTICE).await.unwrap(), 1);
+        assert!(
+            has_pwa_assistant_reply_after(&db, "u", "b1", accepted.since_id)
+                .await
+                .unwrap()
+        );
+        // お知らせも、取り残しの通知行も LLM コンテキストには入らない。
+        let ctx = recent_pwa_context(&db, "u", "b1", CONTEXT_LIMIT)
+            .await
+            .unwrap();
+        assert_eq!(ctx.len(), 1, "ctx={ctx:?}");
     }
 
     #[tokio::test]

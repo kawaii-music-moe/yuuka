@@ -7,7 +7,8 @@ import { ApiError } from "../api/http";
 export const SLOW_REPLY_HINT_MS = 20_000;
 
 /**
- * 応答待ちの表示文（「ユウカが入力中...」「ユウカがsearchWebを呼び出し中...」）。
+ * 応答待ちの表示文（「ユウカが入力中...」「searchWebを呼び出し中...」）。
+ * MCP のツールはサーバーが「{サーバー名}_{ツール名}」にして返す（例: 「notion_searchを呼び出し中...」）。
  * 進行状況がまだ取れていない・ツール実行中でないときは「入力中」。
  */
 export function describeChatActivity(
@@ -16,7 +17,7 @@ export function describeChatActivity(
 ): string {
 	const name = agentName?.trim() || "エージェント";
 	if (activity?.state === "tool" && activity.tool)
-		return `${name}が${activity.tool}を呼び出し中...`;
+		return `${activity.tool}を呼び出し中...`;
 	return `${name}が入力中...`;
 }
 

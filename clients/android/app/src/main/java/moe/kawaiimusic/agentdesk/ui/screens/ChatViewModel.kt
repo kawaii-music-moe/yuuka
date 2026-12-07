@@ -23,7 +23,11 @@ import moe.kawaiimusic.agentdesk.data.ChatMessage
 import moe.kawaiimusic.agentdesk.data.ChatPollTick
 import moe.kawaiimusic.agentdesk.data.ChatReplyTimeoutException
 import moe.kawaiimusic.agentdesk.data.ChatRole
+import moe.kawaiimusic.agentdesk.device.ChatSignals
+import moe.kawaiimusic.agentdesk.util.ChatReadStore
 import moe.kawaiimusic.agentdesk.util.LocalFile
+import moe.kawaiimusic.agentdesk.util.advanceReadId
+import moe.kawaiimusic.agentdesk.util.firstUnreadMessage
 import moe.kawaiimusic.agentdesk.util.chatAttachmentError
 import moe.kawaiimusic.agentdesk.util.prepareChatAttachment
 import moe.kawaiimusic.agentdesk.voice.SpeechInput
@@ -52,6 +56,7 @@ class ChatViewModel(
     private val gateway: AgentGateway,
     private val resolver: ContentResolver,
     private val speech: SpeechInput,
+    private val readStore: ChatReadStore,
 ) : ViewModel() {
     val messages = mutableStateListOf<ChatMessage>()
     var draft by mutableStateOf("")
@@ -86,6 +91,16 @@ class ChatViewModel(
     var scrollSignal by mutableIntStateOf(0)
         private set
 
+    /**
+     * 開いたとき（読み込み直後）に画面の上端へ合わせる、未読の先頭の発言 id。UI が合わせ終えたら
+     * [unreadShown] で消す。未読が無ければ null（今までどおり最新へ）。
+     */
+    var unreadAnchorId by mutableStateOf<String?>(null)
+        private set
+
+    /** どこまで読んだか（このエージェントで最後に表示しきった発言の id）。 */
+    private var readId: Long? = readStore.load()
+
     val canSend: Boolean get() = draft.isNotBlank() || pendingFiles.isNotEmpty()
 
     /** 音声入力が使えるか（使えなければマイクを出さない）。 */
@@ -114,6 +129,8 @@ class ChatViewModel(
                 refreshIfNewDay()
             }
         }
+        // お知らせが届いたら、チャット履歴に残ったお知らせを出す。
+        viewModelScope.launch { ChatSignals.noticeArrived.collect { syncToday() } }
     }
 
     /**
@@ -123,6 +140,43 @@ class ChatViewModel(
     fun refreshIfNewDay() {
         if (LocalDate.now() == day || sending || loading) return
         load()
+    }
+
+    /** 応答待ち・読み込み中に届いたお知らせ（終わってから取り直す）。 */
+    private var noticeWhileBusy = false
+
+    /**
+     * 今日の発言を取り直す（お知らせが届いたとき）。応答待ち・読み込み中は、表示中の発言を差し替えると待ちと
+     * 食い違うので、終わってから取り直す。
+     */
+    private fun syncToday() {
+        if (sending || loading) {
+            noticeWhileBusy = true
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val today = gateway.listChatMessages(day.toString())
+                if (sending || loading) {
+                    noticeWhileBusy = true
+                    return@launch
+                }
+                messages.clear()
+                messages.addAll(today)
+                scrollSignal++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 取り直せなくても、次に画面を開いたときに出る。
+            }
+        }
+    }
+
+    /** 待ち・読み込みの間に届いたお知らせがあれば、ここで取り直す。 */
+    private fun syncIfNoticedWhileBusy() {
+        if (!noticeWhileBusy || sending || loading) return
+        noticeWhileBusy = false
+        syncToday()
     }
 
     private fun load() {
@@ -135,10 +189,11 @@ class ChatViewModel(
                 val today = gateway.listChatMessages(day.toString())
                 messages.clear()
                 messages.addAll(today)
+                unreadAnchorId = firstUnreadMessage(today, readId)?.id
                 scrollSignal++
                 // 直近が自分の発言のままなら、応答待ち（サーバーはバックグラウンドで生成中）の可能性がある。
-                // アプリを開き直しても待ちを再開する。
-                val last = messages.lastOrNull()
+                // アプリを開き直しても待ちを再開する（後から届いたお知らせは返信ではないので飛ばして見る）。
+                val last = messages.lastOrNull { !it.notification }
                 if (last?.role == ChatRole.User) {
                     pending = viewModelScope.launch {
                         runCatching { awaitReply { tick, onActivity -> gateway.waitForChatReply(last.id, tick, onActivity) } }
@@ -151,8 +206,26 @@ class ChatViewModel(
                 error = "チャット履歴を取得できません。"
             } finally {
                 loading = false
+                syncIfNoticedWhileBusy()
             }
         }
+    }
+
+    /** 未読の先頭へ合わせ終えた。 */
+    fun unreadShown() {
+        unreadAnchorId = null
+    }
+
+    /**
+     * 下端まで画面に出た発言を読んだことにする（画面を見ている間に UI から呼ぶ）。
+     * 未読の先頭へ合わせる前（読み込み直後に一瞬最新が見える間）は数えない。
+     */
+    fun markRead(seenIds: List<String>) {
+        if (unreadAnchorId != null) return
+        val next = advanceReadId(readId, seenIds) ?: return
+        if (next == readId) return
+        readId = next
+        readStore.save(next)
     }
 
     /** 添付を加える（形式・件数・合計サイズを確かめる）。 */
@@ -192,6 +265,7 @@ class ChatViewModel(
             slow = false
             activity = null
             scrollSignal++
+            syncIfNoticedWhileBusy()
         }
         // 応答を待つ間に 0 時を過ぎていたら、ここで今日の分へ切り替える。
         refreshIfNewDay()

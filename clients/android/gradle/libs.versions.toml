@@ -13,6 +13,7 @@ markdown = "0.35.0"
 browser = "1.8.0"
 coreKtx = "1.16.0"
 junit = "4.13.2"
+firebaseMessaging = "24.1.1"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -36,6 +37,7 @@ coil-compose = { module = "io.coil-kt:coil-compose", version.ref = "coil" }
 markdown-m3 = { module = "com.mikepenz:multiplatform-markdown-renderer-m3", version.ref = "markdown" }
 markdown-code = { module = "com.mikepenz:multiplatform-markdown-renderer-code", version.ref = "markdown" }
 junit = { module = "junit:junit", version.ref = "junit" }
+firebase-messaging = { module = "com.google.firebase:firebase-messaging", version.ref = "firebaseMessaging" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
