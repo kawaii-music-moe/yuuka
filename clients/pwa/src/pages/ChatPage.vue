@@ -218,7 +218,7 @@ onBeforeUnmount(() => {
       <ChatMessageItem v-for="message in messages" :key="message.id" :message="message" />
       <div v-if="sending" class="typing" role="status"><span></span><span></span><span></span> {{ typingLabel }}<em v-if="slow">（時間がかかっています。しばらくお待ちください）</em></div>
     </div>
-    <ChatComposer ref="composer" :disabled="sending" :busy="sending" :stopping="stopping" @send="send" @stop="stop" />
+    <ChatComposer ref="composer" :disabled="sending" :latest-reply="messages.at(-1)" :busy="sending" :stopping="stopping" @send="send" @stop="stop" />
   </section>
 </template>
 <style scoped>
