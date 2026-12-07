@@ -101,6 +101,8 @@ let cancelWait: (() => void) | undefined;
 const dispatch = (event: HandsFreeEvent) => {
 	handsFree.value = nextHandsFree(handsFree.value, event);
 };
+// dispatch・await のあとの今の状態（handsFree.value を直接比べると TypeScript が前の比較で絞り込んだままになる）。
+const phaseNow = (): HandsFreePhase => handsFree.value;
 
 /** 送った発言への返事を待つ（`busy` が立って下りるまで）。返事が届かなかった（失敗・取り消し）ら undefined。 */
 function waitForReply(before: string | undefined) {
@@ -147,13 +149,13 @@ async function startHandsFree() {
 			});
 			listening.value = false;
 			listenAbort = undefined;
-			if (unmounted || handsFree.value !== "listening") {
+			if (unmounted || phaseNow() !== "listening") {
 				draft.value = "";
 				return;
 			}
 			// 無音のまま終わったら止める。
 			dispatch({ type: "heard", text });
-			if (handsFree.value !== "sending" || props.disabled) {
+			if (phaseNow() !== "sending" || props.disabled) {
 				draft.value = "";
 				dispatch({ type: "stop" });
 				return;
@@ -162,7 +164,7 @@ async function startHandsFree() {
 			draft.value = text;
 			submit();
 			const reply = await replied;
-			if (unmounted || handsFree.value !== "sending") return;
+			if (unmounted || phaseNow() !== "sending") return;
 			if (!reply) {
 				// 送信や応答待ちに失敗した・取り消した（案内はスレッドの上に出る）。
 				dispatch({ type: "error" });
@@ -170,7 +172,7 @@ async function startHandsFree() {
 			}
 			dispatch({ type: "replied", speak: true });
 			await replySpeaker.speak(reply.content);
-			if (unmounted || handsFree.value !== "speaking") return;
+			if (unmounted || phaseNow() !== "speaking") return;
 			dispatch({ type: "spoken" });
 		}
 	} catch (cause) {
