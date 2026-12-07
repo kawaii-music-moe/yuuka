@@ -2,9 +2,11 @@ package moe.kawaiimusic.agentdesk.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AddCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
@@ -48,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -56,6 +60,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +90,8 @@ import moe.kawaiimusic.agentdesk.util.MediaKind
 import moe.kawaiimusic.agentdesk.util.describeLocalFile
 import moe.kawaiimusic.agentdesk.util.mediaKind
 import moe.kawaiimusic.agentdesk.util.time
+import moe.kawaiimusic.agentdesk.voice.HandsFreeEvent
+import moe.kawaiimusic.agentdesk.voice.HandsFreePhase
 
 @Composable
 fun ChatScreen(
@@ -101,7 +109,8 @@ fun ChatScreen(
     // 画面に戻るたびに日付を確かめ、0 時を過ぎていれば今日の分（空のチャット欄）にする。
     LifecycleResumeEffect(viewModel) {
         viewModel.refreshIfNewDay()
-        onPauseOrDispose { }
+        // アプリを離れたらハンズフリーを止める。
+        onPauseOrDispose { viewModel.handsFree.stop(HandsFreeEvent.Leave) }
     }
     val openReference: (ChatReference) -> Unit = { ref -> Screen.fromHref(ref.href)?.let { navigate(it, true) } }
 
@@ -275,6 +284,9 @@ private fun Composer(viewModel: ChatViewModel) {
         if (viewModel.composerError.isNotEmpty()) {
             Text(viewModel.composerError, color = AgentColors.Error, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
         }
+        if (viewModel.handsFree.active) {
+            HandsFreeBar(viewModel.handsFree.phase) { viewModel.handsFree.stop() }
+        }
         Row(verticalAlignment = Alignment.Bottom) {
             IconButton(onClick = { picker.launch(CHAT_ATTACHMENT_MIME_TYPES) }, enabled = !viewModel.sending, modifier = Modifier.padding(bottom = ButtonLift)) {
                 Icon(Icons.Outlined.AddCircle, contentDescription = "ファイルを添付", tint = AgentColors.TextMedium)
@@ -322,6 +334,7 @@ private fun Composer(viewModel: ChatViewModel) {
                     listening = viewModel.listening,
                     enabled = viewModel.listening || !viewModel.sending,
                     onClick = { if (viewModel.listening) viewModel.onMic() else withMicrophone { viewModel.onMic() } },
+                    onLongClick = { withMicrophone { viewModel.startHandsFree() } },
                 )
             } else if (viewModel.canSend) {
                 IconButton(onClick = viewModel::send, enabled = !viewModel.sending, modifier = Modifier.padding(bottom = ButtonLift)) {
@@ -333,19 +346,72 @@ private fun Composer(viewModel: ChatViewModel) {
 }
 
 /** 音声入力のボタン。聞き取り中は塗りつぶして止めるアイコンにする（押すとそこまでの文字で送る）。 */
+// 長押しでハンズフリーモードにする（長押しを離したときは onClick を呼ばない）。
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MicButton(listening: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    IconButton(
-        onClick = onClick,
-        enabled = enabled,
+private fun MicButton(listening: Boolean, enabled: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
             .padding(bottom = ButtonLift)
-            .then(if (listening) Modifier.background(MaterialTheme.colorScheme.primary, CircleShape) else Modifier),
+            .size(48.dp)
+            .clip(CircleShape)
+            .then(if (listening) Modifier.background(MaterialTheme.colorScheme.primary, CircleShape) else Modifier)
+            .combinedClickable(
+                enabled = enabled,
+                role = Role.Button,
+                onLongClickLabel = "ハンズフリーで話す",
+                onLongClick = if (listening) null else {
+                    {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongClick()
+                    }
+                },
+                onClick = onClick,
+            ),
     ) {
         Icon(
             if (listening) Icons.Outlined.Stop else Icons.Outlined.Mic,
-            contentDescription = if (listening) "話し終えて送信" else "音声で入力",
-            tint = if (listening) Color.Black else AgentColors.TextMedium,
+            contentDescription = if (listening) "話し終えて送信" else "音声で入力（長押しでハンズフリー）",
+            tint = if (listening) Color.Black else AgentColors.TextMedium.copy(alpha = if (enabled) 1f else 0.38f),
+        )
+    }
+}
+
+/** ハンズフリーモード中の表示と、止めるボタン。 */
+@Composable
+private fun HandsFreeBar(phase: HandsFreePhase, onStop: () -> Unit) {
+    val label = when (phase) {
+        HandsFreePhase.Listening -> "聞いています"
+        HandsFreePhase.Sending -> "返事を待っています"
+        HandsFreePhase.Speaking -> "読み上げています"
+        else -> ""
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(999.dp))
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+    ) {
+        Icon(Icons.Outlined.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+        Text(
+            "ハンズフリー中・$label",
+            color = MaterialTheme.colorScheme.primary,
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f).padding(start = 8.dp),
+        )
+        Text(
+            "止める",
+            color = Color.Black,
+            fontSize = 12.sp,
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(AgentColors.TextHigh)
+                .clickable(role = Role.Button, onClick = onStop)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         )
     }
 }
