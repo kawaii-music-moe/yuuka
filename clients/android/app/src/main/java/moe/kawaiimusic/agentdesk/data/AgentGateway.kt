@@ -79,24 +79,19 @@ interface AgentGateway {
     /** 記録の写真・動画のパス（`ApiClient.resolve` で URL にする。同じオリジンなので認証ヘッダーが付く）。 */
     fun timelineMediaPath(filename: String): String = "/api/timeline/media/${q(filename)}"
 
-    /** 音声チャットの声（ユーザー本人のもの・エージェントに依らない）。 */
-    suspend fun listVoices(): List<Voice>
+    /** 選択中エージェントの読み上げの声（管理画面の Bot の「声」で選んだもの）。選ばれていなければ null。 */
+    suspend fun getAgentVoice(): Voice?
 
-    /** 声の話者条件の本体（f32 リトルエンディアン）。 */
-    suspend fun getVoiceState(id: String): ByteArray
-
-    /** 声を保存する。保存数の上限（409）などは [ApiException]。 */
-    suspend fun createVoice(voice: NewVoice): Voice
-    suspend fun updateVoice(id: String, patch: VoicePatch): Voice
-    suspend fun deleteVoice(id: String)
+    /** その声の話者条件の本体（f32 リトルエンディアン）。 */
+    suspend fun getAgentVoiceState(): ByteArray
 }
 
 private fun q(value: String) = URLEncoder.encode(value, "UTF-8")
 
 /**
  * HTTP の URL・req/res 形式はこのクラスだけが知る（clients/pwa/src/api/httpAdapter.ts と同じ対応）。
- * `/api/client/...` は選択中エージェントの `botId` を付ける（サーバーは未指定を 403 にする）。声だけは
- * ユーザー本人のものなので付けない。
+ * `/api/client/...` は選択中エージェントの `botId` を付ける（サーバーは未指定を 403 にする）。
+ * 読み上げの声も Bot ごと（`/api/client/voice`）。
  */
 class HttpAgentGateway(
     private val api: ApiClient,
@@ -192,11 +187,6 @@ class HttpAgentGateway(
     override suspend fun waitForChatReply(sinceId: String, onTick: ChatPollTick?, onActivity: ChatActivityListener?): ChatMessage =
         pollForChatReply({ listChatMessagesAfter(sinceId) }, sinceId, onTick, getActivity = ::getChatActivity, onActivity = onActivity)
 
-    override suspend fun listVoices(): List<Voice> = api.get("/api/client/voices")
-    override suspend fun getVoiceState(id: String): ByteArray = api.requestBytes("/api/client/voices/${q(id)}/state")
-    override suspend fun createVoice(voice: NewVoice): Voice = api.send("POST", "/api/client/voices", voice)
-    override suspend fun updateVoice(id: String, patch: VoicePatch): Voice = api.send("PATCH", "/api/client/voices/${q(id)}", patch)
-    override suspend fun deleteVoice(id: String) {
-        api.request("/api/client/voices/${q(id)}", { }, method = "DELETE")
-    }
+    override suspend fun getAgentVoice(): Voice? = api.get(c("/api/client/voice"))
+    override suspend fun getAgentVoiceState(): ByteArray = api.requestBytes(c("/api/client/voice/state"))
 }

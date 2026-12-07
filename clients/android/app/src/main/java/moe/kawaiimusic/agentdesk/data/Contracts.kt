@@ -80,8 +80,8 @@ data class ReceiptDraft(
 data class ChatAttachment(val name: String, val mimeType: String, val dataBase64: String)
 
 /**
- * 音声チャットの声（`GET /api/client/voices`・Irodori-TTS の話者条件）。ユーザー本人のもので、エージェントには
- * 依らない。話者条件の本体（f32 の tokens × 768）は `GET /api/client/voices/:id/state` で取得する。
+ * 読み上げの声（`GET /api/client/voice?botId=`・Irodori-TTS の話者条件）。Bot ごとに管理画面の「声」で作って選び、
+ * その Bot と話す人全員が同じ声を聞く。話者条件の本体（f32 の tokens × 768）は `GET /api/client/voice/state?botId=`。
  */
 @Serializable
 data class Voice(
@@ -94,24 +94,11 @@ data class Voice(
     val speakerModel: String = "",
     val tokens: Int = 0,
     val mask: List<Boolean> = emptyList(),
+    /** その Bot の読み上げに使う声か（アプリが受け取るのは常に選択中の声）。 */
+    val active: Boolean = false,
     val createdAt: String = "",
     val updatedAt: String = "",
 )
-
-/** `POST /api/client/voices`。`stateBase64` は話者条件（f32 リトルエンディアン）の base64。 */
-@Serializable
-data class NewVoice(
-    val name: String,
-    val caption: String,
-    val source: String,
-    val seconds: Double,
-    val speakerModel: String,
-    val mask: List<Boolean>,
-    val stateBase64: String,
-)
-
-@Serializable
-data class VoicePatch(val name: String? = null, val caption: String? = null)
 
 @Serializable
 enum class TransactionKind {
