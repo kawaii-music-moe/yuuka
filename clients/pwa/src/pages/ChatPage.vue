@@ -226,8 +226,9 @@ onBeforeUnmount(() => {
 .chat-intro { display: flex; justify-content: flex-end; align-items: end; border-bottom: 1px solid var(--line); padding-bottom: 15px; }
 .text-link { font-size: 13px; color: var(--primary); white-space: nowrap; }
 .thread { min-height: calc(100dvh - 194px); max-height: calc(100dvh - 194px); overflow-y: auto; padding: 18px 2px; }
-.typing { font-size: 12px; color: var(--text-medium); display: flex; gap: 4px; align-items: center; }
-.typing em { font-style: normal; margin-left: 4px; }
+.typing { font-size: 12px; color: var(--text-medium); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+/* 「時間がかかっています」は入力中表示の下の行に出す（同じ行に詰めると細かく折り返される）。 */
+.typing em { font-style: normal; flex-basis: 100%; }
 .typing span { width: 5px; height: 5px; background: var(--text-medium); border-radius: 50%; }
 @media (max-width: 640px) {
   .chat-page { margin: 0 -16px; }

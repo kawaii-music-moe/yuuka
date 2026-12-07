@@ -107,7 +107,8 @@ class ChatPollingTest {
 
     @Test
     fun describesActivityWithAgentAndToolName() {
-        assertEquals("ユウカがsearchWebを呼び出し中...", describeChatActivity("ユウカ", ChatActivity("tool", "searchWeb")))
+        assertEquals("searchWebを呼び出し中...", describeChatActivity("ユウカ", ChatActivity("tool", "searchWeb")))
+        assertEquals("notion_searchを呼び出し中...", describeChatActivity("ユウカ", ChatActivity("tool", "notion_search")))
         assertEquals("ユウカが入力中...", describeChatActivity("ユウカ", ChatActivity("writing")))
         assertEquals("ユウカが入力中...", describeChatActivity("ユウカ", null))
         assertEquals("エージェントが入力中...", describeChatActivity(" ", ChatActivity("tool")))
