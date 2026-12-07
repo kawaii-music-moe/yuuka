@@ -1474,6 +1474,10 @@ async fn change_attributes(
     else {
         return bad_request("不明なプリセットです。");
     };
+    // 汎用モードへは新しく切り替えられない（既存の汎用モード Bot から秘書へは変更できる）。
+    if preset == BotPresetId::McpAssistant {
+        return bad_request("汎用モードは選べません。");
+    }
     // パーソナル秘書は共有できない。共有中（承認待ち含む）のまま秘書へ切り替えさせない。
     if preset == BotPresetId::Secretary {
         let shares = match bot_repo::list_shares_for_bot(&db, &bot.id).await {
@@ -1718,8 +1722,8 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
 
-        // 汎用モードへ変更 → success + 追記メッセージ。
-        let (st, j) = send(
+        // 汎用モードへの変更 → 400（新しく選べない）。
+        let (st, _) = send(
             &app,
             "POST",
             "/api/bots/attributes",
@@ -1727,9 +1731,7 @@ mod tests {
             r#"{"botId":"b1","preset":"mcp_assistant"}"#,
         )
         .await;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(j["success"], true);
-        assert!(j["message"].as_str().unwrap().contains("汎用モード"));
+        assert_eq!(st, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

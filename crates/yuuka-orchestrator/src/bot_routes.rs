@@ -138,6 +138,10 @@ async fn create_bot(
     let Some(preset) = BotPresetId::from_id(preset_input) else {
         return bad_request("不明なプリセットです。");
     };
+    // 汎用モードは新しく選べない（既存の汎用モード Bot はそのまま動く）。
+    if preset == BotPresetId::McpAssistant {
+        return bad_request("汎用モードは選べません。");
+    }
 
     let bot_id = new_bot_id();
     if let Err(_e) = bot_repo::create_bot(&db, &bot_id, &uid, &name).await {
@@ -706,25 +710,36 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
 
-        // 汎用モードで作成。
+        // 汎用モードは新しく選べない。
+        let (st, _) = send(
+            &app,
+            "POST",
+            "/api/bots",
+            "owner",
+            r#"{"name":"X","preset":"mcp_assistant"}"#,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 秘書で作成（preset 明示）。
         let (st, j) = send(
             &app,
             "POST",
             "/api/bots",
             "owner",
-            r#"{"name":"MyBot","preset":"mcp_assistant"}"#,
+            r#"{"name":"MyBot","preset":"secretary"}"#,
         )
         .await;
         assert_eq!(st, StatusCode::OK);
         let bot = &j["bot"];
         assert_eq!(bot["name"], "MyBot");
-        assert_eq!(bot["preset"], "mcp_assistant");
-        assert_eq!(bot["preset_display_name"], "汎用モード");
+        assert_eq!(bot["preset"], "secretary");
+        assert_eq!(bot["preset_display_name"], "パーソナル秘書");
         assert_eq!(bot["suspended"], 0);
         assert_eq!(bot["running"], false);
         assert_eq!(bot["has_token"], false);
         assert!(bot.get("discord_token_encrypted").is_none()); // 機密は出さない。
-        assert!(j["message"].as_str().unwrap().contains("汎用モード"));
+        assert_eq!(j["message"], "Botを作成しました。");
         let bot_id = bot["id"].as_str().unwrap().to_owned();
         assert!(bot_id.starts_with("bot_"));
 

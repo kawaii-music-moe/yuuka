@@ -59,7 +59,7 @@ async function save(enabled: boolean) {
 	<div class="attr-row">
 		<Checkbox
 			bind:checked={secretaryEnabled}
-			disabled={saving}
+			disabled={saving || currentPreset === "secretary"}
 			label="Enable secretary mode"
 			onchange={save}
 		/>

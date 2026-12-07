@@ -70,7 +70,6 @@ function presetLabel(preset: string, fallback: string): string {
 }
 const presetOptions = $derived([
 	{ value: "secretary", label: presetLabel("secretary", "パーソナル秘書") },
-	{ value: "mcp_assistant", label: presetLabel("mcp_assistant", "汎用モード") },
 ]);
 
 // ── Bot カードの表示メタ（旧 renderBotList のステータス計算） ──
