@@ -20,3 +20,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "agent-desk-android"
 include(":app")
+// Pixel Watch などの Wear OS 用クライアント（スマホのアプリ経由でサーバーとやり取りする）。
+include(":wear")

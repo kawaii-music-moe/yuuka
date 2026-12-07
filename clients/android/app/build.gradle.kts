@@ -115,6 +115,10 @@ dependencies {
     implementation(libs.markdown.code)
     // サーバーから端末を起こす FCM（Google Play 開発者サービス）。設定値はサーバーから受け取るので google-services プラグインは使わない。
     implementation(libs.firebase.messaging)
+    // 時計（clients/android/wear）との連携。時計からの音声の指示を中継し、アラームの鳴動を時計へ知らせる。
+    implementation(libs.play.services.wearable)
+    implementation(libs.kotlinx.coroutines.play.services)
+    implementation(libs.androidx.work.runtime)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

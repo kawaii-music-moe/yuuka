@@ -14,6 +14,9 @@ browser = "1.8.0"
 coreKtx = "1.16.0"
 junit = "4.13.2"
 firebaseMessaging = "24.1.1"
+playServicesWearable = "19.0.0"
+wearCompose = "1.4.1"
+work = "2.10.1"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -38,6 +41,14 @@ markdown-m3 = { module = "com.mikepenz:multiplatform-markdown-renderer-m3", vers
 markdown-code = { module = "com.mikepenz:multiplatform-markdown-renderer-code", version.ref = "markdown" }
 junit = { module = "junit:junit", version.ref = "junit" }
 firebase-messaging = { module = "com.google.firebase:firebase-messaging", version.ref = "firebaseMessaging" }
+# 時計（Wear OS）との連携（Data Layer の MessageClient / CapabilityClient）。スマホと時計の両方で使う。
+play-services-wearable = { module = "com.google.android.gms:play-services-wearable", version.ref = "playServicesWearable" }
+kotlinx-coroutines-play-services = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-play-services", version.ref = "coroutines" }
+# 時計から頼まれたチャットの送信・応答待ち（数分かかりうる）をスマホ側で続ける。
+androidx-work-runtime = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
+wear-compose-material = { module = "androidx.wear.compose:compose-material", version.ref = "wearCompose" }
+wear-compose-foundation = { module = "androidx.wear.compose:compose-foundation", version.ref = "wearCompose" }
+wear-compose-navigation = { module = "androidx.wear.compose:compose-navigation", version.ref = "wearCompose" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

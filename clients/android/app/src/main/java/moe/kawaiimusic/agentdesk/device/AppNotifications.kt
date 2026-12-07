@@ -32,7 +32,11 @@ object AppNotifications {
     /** アラームの鳴動（音はサービスが鳴らすので、チャンネル自体は無音）。 */
     const val CHANNEL_ALARM = "alarm"
 
+    /** 時計からの指示を送っている間の表示（Android 11 以前だけ。重要度は最小）。 */
+    const val CHANNEL_WATCH = "watch"
+
     const val ID_ALARM = 2
+    const val ID_WATCH_RELAY = 3
     private const val ID_DYNAMIC_BASE = 1000
     private const val ID_REPLY_BASE = 100_000
 
@@ -52,6 +56,9 @@ object AppNotifications {
                     setSound(null, null)
                     enableVibration(false)
                     lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                },
+                NotificationChannel(CHANNEL_WATCH, "時計との連携", NotificationManager.IMPORTANCE_MIN).apply {
+                    description = "時計から話しかけた指示を送っている間の表示"
                 },
             ),
         )
