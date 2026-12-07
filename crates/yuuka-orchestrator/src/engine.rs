@@ -786,7 +786,10 @@ impl ChatEngine {
             None
         };
         // 応答待ち表示（PWA / Android）の MCP ツール名は、利用者が付けたサーバー名 + 上流ツール名にする。
-        let tool_labels = mcp.as_ref().map(McpProvider::activity_labels).unwrap_or_default();
+        let tool_labels = mcp
+            .as_ref()
+            .map(McpProvider::activity_labels)
+            .unwrap_or_default();
         let mcp_provider: Option<Arc<dyn yuuka_core::ToolProvider>> =
             mcp.map(|p| Arc::new(p) as Arc<dyn yuuka_core::ToolProvider>);
         let snapshot = self.registry.snapshot_with(&ctx, mcp_provider.as_ref());

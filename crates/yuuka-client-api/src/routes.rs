@@ -229,7 +229,11 @@ impl InFlightTurns {
             // 表示用に先頭の名前空間（`mcp:` 等）だけを落とす（MCP のサーバー名に `:` があっても残す）。
             Some(BotStatus::CallingTool(name)) => ChatActivityView {
                 state: "tool",
-                tool: Some(name.split_once(':').map_or(name.as_str(), |(_, rest)| rest).to_owned()),
+                tool: Some(
+                    name.split_once(':')
+                        .map_or(name.as_str(), |(_, rest)| rest)
+                        .to_owned(),
+                ),
             },
             // 受理直後・考え中・（ターン末尾の）待機通知は、枠が残っている限り「考え中」として見せる。
             None | Some(BotStatus::Thinking | BotStatus::Idle) => ChatActivityView {
