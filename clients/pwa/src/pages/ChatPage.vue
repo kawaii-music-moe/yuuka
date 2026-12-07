@@ -1,12 +1,19 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import {
+	computed,
+	nextTick,
+	onBeforeUnmount,
+	onMounted,
+	ref,
+	watch,
+} from "vue";
 import {
 	ApiError,
 	agentGateway,
 	type ChatActivity,
 	type ChatMessage,
 } from "@/api";
-import { selectedAgent } from "@/api/agents";
+import { selectedAgent, selectedAgentId } from "@/api/agents";
 import ChatComposer from "@/components/chat/ChatComposer.vue";
 import ChatMessageItem from "@/components/chat/ChatMessageItem.vue";
 import PageState from "@/components/PageState.vue";
@@ -17,6 +24,12 @@ import {
 	describeChatError,
 	SLOW_REPLY_HINT_MS,
 } from "@/utils/chatReply";
+import {
+	advanceReadId,
+	firstUnreadMessage,
+	loadReadId,
+	saveReadId,
+} from "@/utils/chatUnread";
 import { localDateKey } from "@/utils/format";
 
 const messages = ref<ChatMessage[]>([]);
@@ -41,6 +54,42 @@ async function scrollToLatest(behavior: ScrollBehavior = "smooth") {
 	await nextTick();
 	thread.value?.scrollTo({ top: thread.value.scrollHeight, behavior });
 }
+// どこまで読んだか（このエージェントで最後に表示しきった発言の id。この端末だけに覚える）。
+// エージェントを切り替えるとこの画面は作り直される（AppShell の :key）。
+const agentId = selectedAgentId.value;
+let readId = loadReadId(agentId);
+/** 開いたとき、未読（まだ読んでいないエージェントの発言）の先頭を画面の上端に合わせる。 */
+async function scrollToMessage(id: string) {
+	await nextTick();
+	const el = thread.value;
+	const target = el?.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
+	if (!el || !target) return;
+	const padding = Number.parseFloat(getComputedStyle(el).paddingTop) || 0;
+	const top =
+		el.scrollTop +
+		target.getBoundingClientRect().top -
+		el.getBoundingClientRect().top -
+		padding;
+	el.scrollTo({ top, behavior: "auto" });
+}
+/** 下端まで画面に出た発言を読んだことにする（画面を見ている間だけ）。 */
+function markRead() {
+	const el = thread.value;
+	if (!el || document.visibilityState !== "visible") return;
+	const bottom = el.getBoundingClientRect().bottom + 1;
+	const seen = [...el.querySelectorAll<HTMLElement>("[data-message-id]")]
+		.filter((item) => item.getBoundingClientRect().bottom <= bottom)
+		.map((item) => item.dataset.messageId ?? "");
+	const next = advanceReadId(readId, seen);
+	if (next === undefined || next === readId) return;
+	readId = next;
+	saveReadId(agentId, next);
+}
+// 見ている間に届いた発言（応答・お知らせ）も、画面に出たら読んだことにする。
+watch(
+	() => messages.value.length,
+	() => nextTick(markRead),
+);
 const describeError = (cause: unknown) =>
 	describeChatError(cause, {
 		timeout:
@@ -111,7 +160,9 @@ function refreshIfNewDay() {
 	load();
 }
 function onVisibility() {
-	if (document.visibilityState === "visible") refreshIfNewDay();
+	if (document.visibilityState !== "visible") return;
+	refreshIfNewDay();
+	markRead();
 }
 async function load() {
 	day = localDateKey(new Date());
@@ -121,8 +172,12 @@ async function load() {
 	);
 	if (!history) return;
 	messages.value = history;
-	// スレッドは読み込みが終わってから表示されるので、スクロールはその後にする。開いたときは一気に最新へ。
-	await scrollToLatest("auto");
+	// スレッドは読み込みが終わってから表示されるので、スクロールはその後にする。開いたときは一気に、
+	// 未読があればその先頭（画面の上端）へ、無ければ最新へ。
+	const unread = firstUnreadMessage(history, readId);
+	if (unread) await scrollToMessage(unread.id);
+	else await scrollToLatest("auto");
+	markRead();
 	// 直近が自分の発言のままなら、応答待ち（サーバーはバックグラウンドで生成中）の可能性がある。リロードしても待ちを再開する
 	// （後から届いたお知らせは返信ではないので飛ばして見る）。
 	const last = [...history].reverse().find((m) => !m.notification);
@@ -215,8 +270,8 @@ onBeforeUnmount(() => {
   <section class="chat-page">
     <div class="chat-intro"><RouterLink to="/notes?from=chat" class="text-link">共有ノート</RouterLink></div>
     <PageState :loading="loading" :error="error"/>
-    <div v-if="!loading" ref="thread" class="thread">
-      <ChatMessageItem v-for="message in messages" :key="message.id" :message="message" />
+    <div v-if="!loading" ref="thread" class="thread" @scroll.passive="markRead">
+      <ChatMessageItem v-for="message in messages" :key="message.id" :message="message" :data-message-id="message.id" />
       <div v-if="sending" class="typing" role="status"><span></span><span></span><span></span> {{ typingLabel }}<em v-if="slow">（時間がかかっています。しばらくお待ちください）</em></div>
     </div>
     <ChatComposer ref="composer" :disabled="sending" :busy="sending" :stopping="stopping" @send="send" @stop="stop" />

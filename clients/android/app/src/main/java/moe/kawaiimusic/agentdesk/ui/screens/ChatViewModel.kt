@@ -24,7 +24,10 @@ import moe.kawaiimusic.agentdesk.data.ChatPollTick
 import moe.kawaiimusic.agentdesk.data.ChatReplyTimeoutException
 import moe.kawaiimusic.agentdesk.data.ChatRole
 import moe.kawaiimusic.agentdesk.device.ChatSignals
+import moe.kawaiimusic.agentdesk.util.ChatReadStore
 import moe.kawaiimusic.agentdesk.util.LocalFile
+import moe.kawaiimusic.agentdesk.util.advanceReadId
+import moe.kawaiimusic.agentdesk.util.firstUnreadMessage
 import moe.kawaiimusic.agentdesk.util.chatAttachmentError
 import moe.kawaiimusic.agentdesk.util.prepareChatAttachment
 import moe.kawaiimusic.agentdesk.voice.SpeechInput
@@ -53,6 +56,7 @@ class ChatViewModel(
     private val gateway: AgentGateway,
     private val resolver: ContentResolver,
     private val speech: SpeechInput,
+    private val readStore: ChatReadStore,
 ) : ViewModel() {
     val messages = mutableStateListOf<ChatMessage>()
     var draft by mutableStateOf("")
@@ -86,6 +90,16 @@ class ChatViewModel(
     /** スクロールを最新へ合わせる合図（値が変わるたびに UI がスクロールする）。 */
     var scrollSignal by mutableIntStateOf(0)
         private set
+
+    /**
+     * 開いたとき（読み込み直後）に画面の上端へ合わせる、未読の先頭の発言 id。UI が合わせ終えたら
+     * [unreadShown] で消す。未読が無ければ null（今までどおり最新へ）。
+     */
+    var unreadAnchorId by mutableStateOf<String?>(null)
+        private set
+
+    /** どこまで読んだか（このエージェントで最後に表示しきった発言の id）。 */
+    private var readId: Long? = readStore.load()
 
     val canSend: Boolean get() = draft.isNotBlank() || pendingFiles.isNotEmpty()
 
@@ -175,6 +189,7 @@ class ChatViewModel(
                 val today = gateway.listChatMessages(day.toString())
                 messages.clear()
                 messages.addAll(today)
+                unreadAnchorId = firstUnreadMessage(today, readId)?.id
                 scrollSignal++
                 // 直近が自分の発言のままなら、応答待ち（サーバーはバックグラウンドで生成中）の可能性がある。
                 // アプリを開き直しても待ちを再開する（後から届いたお知らせは返信ではないので飛ばして見る）。
@@ -194,6 +209,23 @@ class ChatViewModel(
                 syncIfNoticedWhileBusy()
             }
         }
+    }
+
+    /** 未読の先頭へ合わせ終えた。 */
+    fun unreadShown() {
+        unreadAnchorId = null
+    }
+
+    /**
+     * 下端まで画面に出た発言を読んだことにする（画面を見ている間に UI から呼ぶ）。
+     * 未読の先頭へ合わせる前（読み込み直後に一瞬最新が見える間）は数えない。
+     */
+    fun markRead(seenIds: List<String>) {
+        if (unreadAnchorId != null) return
+        val next = advanceReadId(readId, seenIds) ?: return
+        if (next == readId) return
+        readId = next
+        readStore.save(next)
     }
 
     /** 添付を加える（形式・件数・合計サイズを確かめる）。 */
