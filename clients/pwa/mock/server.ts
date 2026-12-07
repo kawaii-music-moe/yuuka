@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import type { ChatMessage, NewVoice, Voice } from "../src/api/contracts";
+import type { ChatMessage } from "../src/api/contracts";
 import { DEFAULT_GEMINI_MODEL, GEMINI_MODELS } from "../src/api/models";
 
 let settings = {
@@ -411,58 +411,13 @@ function proxyTts(
 	});
 	req.pipe(upstream);
 }
-type MockVoice = Omit<Voice, "id"> & { id: string; state: Buffer };
-const voices: MockVoice[] = [];
-let voiceSeq = 0;
-const voiceView = ({ state: _state, ...view }: MockVoice) => view;
-async function handleVoices(
-	req: import("node:http").IncomingMessage,
+// 声は Bot ごとに管理画面で作って選ぶ。モックでは声を選んでいない（既定の声で読む）ものとして返す。
+function handleVoice(
 	res: import("node:http").ServerResponse,
 	pathname: string,
 ) {
-	const [, id, sub] =
-		pathname.match(/^\/api\/client\/voices(?:\/([^/]+))?(?:\/(state))?$/) ?? [];
-	const voice = id ? voices.find((v) => v.id === id) : undefined;
-	if (!id && req.method === "GET") return json(res, voices.map(voiceView));
-	if (!id && req.method === "POST") {
-		const { stateBase64, ...meta } = (await read(req)) as NewVoice;
-		const state = Buffer.from(stateBase64, "base64");
-		if (!meta.name?.trim() || state.length !== meta.mask.length * 768 * 4)
-			return json(res, { message: "声のデータが不正です" }, 400);
-		const now = new Date().toISOString();
-		const created: MockVoice = {
-			...meta,
-			name: meta.name.trim(),
-			id: String(++voiceSeq),
-			tokens: meta.mask.length,
-			createdAt: now,
-			updatedAt: now,
-			state,
-		};
-		voices.push(created);
-		return json(res, voiceView(created), 201);
-	}
-	if (!voice) return json(res, { message: "voice not found" }, 404);
-	if (sub === "state" && req.method === "GET") {
-		res.writeHead(200, { "content-type": "application/octet-stream" });
-		return res.end(voice.state);
-	}
-	if (req.method === "PATCH") {
-		const patch = (await read(req)) as Partial<Pick<Voice, "name" | "caption">>;
-		Object.assign(
-			voice,
-			patch.name !== undefined ? { name: patch.name.trim() } : {},
-			patch.caption !== undefined ? { caption: patch.caption.trim() } : {},
-			{ updatedAt: new Date().toISOString() },
-		);
-		return json(res, voiceView(voice));
-	}
-	if (req.method === "DELETE") {
-		voices.splice(voices.indexOf(voice), 1);
-		res.writeHead(204);
-		return res.end();
-	}
-	return json(res, { message: "Not found" }, 404);
+	if (pathname === "/api/client/voice") return json(res, null);
+	return json(res, { message: "voice not found" }, 404);
 }
 const json = (
 	res: import("node:http").ServerResponse,
@@ -563,12 +518,12 @@ createServer(async (req, res) => {
 	// `npm run tts-server` へそのまま流す。動いていなければ 503（PWA は標準の読み上げにする）。
 	if (url.pathname.startsWith("/api/client/tts/"))
 		return proxyTts(req, res, url.pathname.slice("/api/client/tts".length));
-	// 音声チャットの声（本番と同じく botId を取らない・本人のもの）。モックではメモリに置く。
+	// 読み上げの声（Bot ごと・管理画面で選ぶ）。
 	if (
-		url.pathname === "/api/client/voices" ||
-		url.pathname.startsWith("/api/client/voices/")
+		url.pathname === "/api/client/voice" ||
+		url.pathname === "/api/client/voice/state"
 	)
-		return handleVoices(req, res, url.pathname);
+		return handleVoice(res, url.pathname);
 	// 本番と同じく、`/api/client/*` はエージェント（botId）必須。未指定・システム Bot は 403（モックのデータは Bot で分けない）。
 	if (
 		url.pathname.startsWith("/api/client/") &&

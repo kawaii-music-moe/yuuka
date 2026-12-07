@@ -8,7 +8,6 @@ import type {
 	ChatMessage,
 	ChatSendAccepted,
 	NewCalendarEvent,
-	NewVoice,
 	SharedNote,
 	TimelineDay,
 	TimelineMediaInput,
@@ -20,7 +19,7 @@ import type {
 	Voice,
 } from "./contracts";
 import type { AgentGateway, ChatWaitOptions } from "./gateway";
-import { request, requestBytes, requestEmpty } from "./http";
+import { request, requestBytes } from "./http";
 
 // `/api/client/*` は選択中エージェント（Bot）のデータを読み書きする（`?botId=`・`agents.ts`）。
 const clientRequest = <T>(path: string, init?: RequestInit) =>
@@ -174,22 +173,8 @@ export const httpAgentGateway: AgentGateway = {
 		timelinePost("/api/timeline/record/delete", { id }),
 	timelineMediaUrl: (filename: string) =>
 		`/api/timeline/media/${encodeURIComponent(filename)}`,
-	// 声はユーザー本人のもの（`?botId=` を付けない）。
-	listVoices: () => request<Voice[]>("/api/client/voices"),
-	getVoiceState: (id: string) =>
-		requestBytes(`/api/client/voices/${encodeURIComponent(id)}/state`),
-	createVoice: (voice: NewVoice) =>
-		request<Voice>("/api/client/voices", {
-			method: "POST",
-			body: JSON.stringify(voice),
-		}),
-	updateVoice: (id: string, patch: Partial<Pick<Voice, "name" | "caption">>) =>
-		request<Voice>(`/api/client/voices/${encodeURIComponent(id)}`, {
-			method: "PATCH",
-			body: JSON.stringify(patch),
-		}),
-	deleteVoice: (id: string) =>
-		requestEmpty(`/api/client/voices/${encodeURIComponent(id)}`, {
-			method: "DELETE",
-		}),
+	// 声は Bot ごと（管理画面で作って選ぶ）。PWA は選択中エージェントの声を読むだけ。
+	getAgentVoice: () => clientRequest<Voice | null>("/api/client/voice"),
+	getAgentVoiceState: () =>
+		requestBytes(withSelectedAgent("/api/client/voice/state")),
 };

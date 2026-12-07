@@ -1,17 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { ApiError, agentGateway, type ChatMessage } from "@/api";
+import { agentGateway, type ChatMessage } from "@/api";
 import AppIcon from "@/components/AppIcon.vue";
 import MarkdownContent from "@/components/MarkdownContent.vue";
 import UiButton from "@/components/UiButton.vue";
-import UiDialog from "@/components/UiDialog.vue";
 import VoiceEngineNotice from "@/components/voice/VoiceEngineNotice.vue";
-import VoiceSampleForm from "@/components/voice/VoiceSampleForm.vue";
 import { describeChatError, SLOW_REPLY_HINT_MS } from "@/utils/chatReply";
 import { describeCurrentVoice, describeEngine } from "@/voice/engineStatus";
 import {
 	DEFAULT_CAPTION,
-	DESIGNED_VOICE,
 	loadVoicePreferences,
 	SPEEDS,
 	saveVoicePreference,
@@ -19,19 +16,9 @@ import {
 import { speechSentences } from "@/voice/replyText";
 import type { ReplySpeaker, SpeechStats } from "@/voice/speaker";
 import { listenOnce, speechInputAvailable } from "@/voice/speechInput";
-import type { SpeakerCondition } from "@/voice/tts/pipeline";
 import type { VoiceSpec } from "@/voice/tts/protocol";
 import { useVoiceEngine } from "@/voice/useVoiceEngine";
-import type { VoiceSample } from "@/voice/voiceSample";
-import {
-	deleteVoice,
-	listVoices,
-	loadSpeaker,
-	type SavedVoice,
-	saveVoice,
-	updateVoice,
-	usable,
-} from "@/voice/voiceStore";
+import { type AgentVoice, loadAgentVoice } from "@/voice/voiceStore";
 
 // チャットを音声だけで使う画面。話す → 送信 → 返答を読み上げる、を 1 往復とし、
 // ハンズフリーなら読み終えたら次の発話を聞き始める。チャットの履歴はチャット画面と共通。
@@ -41,14 +28,9 @@ const PREVIEW_TEXT = "こんにちは。この声で読み上げますね。";
 
 // この端末に保存する設定（変更を確定したときに保存する）。
 const preferences = loadVoicePreferences();
-const caption = ref(preferences.caption);
 const handsFree = ref(preferences.handsFree);
-const voiceSeed = ref(preferences.voiceSeed);
-const selectedVoice = ref(preferences.selectedVoice);
 const speed = ref(preferences.speed);
 const useServer = ref(preferences.useServer);
-/** 特徴から作る声のキャプション（空なら既定の声）。 */
-const designCaption = computed(() => caption.value.trim() || DEFAULT_CAPTION);
 
 // 会話
 const phase = ref<Phase>("idle");
@@ -60,45 +42,24 @@ const slow = ref(false);
 const stats = ref<SpeechStats>();
 const canListen = speechInputAvailable();
 
-// 声
-const savedVoices = ref<SavedVoice[]>([]);
-/** 保存した声の話者条件（読み込めたものだけ）。 */
-const speakerConditions = new Map<string, SpeakerCondition>();
-const selectedSavedVoice = computed(() =>
-	savedVoices.value.find((v) => v.id === selectedVoice.value),
-);
-const voicesError = ref("");
-const cloning = ref(false);
-const savingDesigned = ref(false);
+// 声（Bot ごと。管理画面の Bot設定 › 声 で作って選ぶ）
+const agentVoice = ref<AgentVoice>();
+const voiceError = ref("");
 const previewing = ref(false);
-const sampleForm = ref<InstanceType<typeof VoiceSampleForm>>();
-/** 声を作るモーダル（特徴から・サンプルから）。 */
-const createOpen = ref(false);
-const createMode = ref<"design" | "sample">("design");
-const createError = ref("");
 
-/**
- * 今選んでいる声。保存した声の話者条件がまだ読めていなければ、特徴から作る声にする。
- * 声を作るモーダルで特徴から作っている間は、選んでいる声によらず、その声を試す。
- */
+/** 今の声。エージェントに声が選ばれていなければ（読み込めなければ）、特徴から作る既定の声にする。 */
 function voiceSpec(): VoiceSpec {
-	const designing = createOpen.value && createMode.value === "design";
-	const saved = designing ? undefined : selectedSavedVoice.value;
-	const condition = saved && speakerConditions.get(saved.id);
+	const current = agentVoice.value;
 	// key はサーバーでの生成が話者条件を覚えておくため（同じ声なら毎回送らない）。
-	if (saved && condition)
+	if (current)
 		return {
 			kind: "clone",
-			caption: saved.caption,
-			state: condition.state,
-			mask: condition.mask,
-			key: `${saved.id}-${saved.createdAt}`,
+			caption: current.voice.caption,
+			state: current.speaker.state,
+			mask: current.speaker.mask,
+			key: `bot-voice-${current.voice.id}-${current.voice.createdAt}`,
 		};
-	return {
-		kind: "design",
-		caption: designCaption.value,
-		voiceSeed: voiceSeed.value,
-	};
+	return { kind: "design", caption: DEFAULT_CAPTION, voiceSeed: 0 };
 }
 
 const {
@@ -111,8 +72,6 @@ const {
 	check: checkEngine,
 	clearStoredModel,
 	unlockAudio,
-	clone: cloneVoice,
-	design: designVoice,
 } = useVoiceEngine({ voice: voiceSpec, speed, useServer });
 
 /** 最後に読み上げを始めた仕組み（止めるため）。 */
@@ -146,8 +105,7 @@ const micIcon = computed(() =>
 const currentVoiceLabel = computed(() =>
 	describeCurrentVoice(
 		engine.value,
-		selectedSavedVoice.value?.name ??
-			`特徴から作る声（声 ${voiceSeed.value + 1}）`,
+		agentVoice.value?.voice.name ?? "既定の声",
 		serverAvailable.value,
 	),
 );
@@ -256,10 +214,6 @@ async function sendTyped() {
 	}
 }
 
-function saveCaption() {
-	saveVoicePreference("caption", designCaption.value);
-	warmUp();
-}
 function saveSpeed() {
 	saveVoicePreference("speed", speed.value);
 }
@@ -276,171 +230,19 @@ async function clearModel() {
 	await clearStoredModel();
 }
 
-/** 保存した声の話者条件を読み込む（端末のキャッシュか、無ければサーバーから）。 */
-async function ensureSpeaker(voice: SavedVoice): Promise<boolean> {
-	if (speakerConditions.has(voice.id)) return true;
+/** 選択中エージェントの声を読み込む（端末のキャッシュか、無ければサーバーから）。 */
+async function loadVoice() {
+	voiceError.value = "";
 	try {
-		speakerConditions.set(voice.id, await loadSpeaker(voice));
-		return true;
+		agentVoice.value = await loadAgentVoice();
 	} catch (cause) {
-		voicesError.value =
+		agentVoice.value = undefined;
+		voiceError.value =
 			cause instanceof Error
-				? `声「${voice.name}」を読み込めませんでした: ${cause.message}`
-				: `声「${voice.name}」を読み込めませんでした。`;
-		return false;
+				? `エージェントの声を読み込めませんでした（既定の声で読みます）: ${cause.message}`
+				: "エージェントの声を読み込めませんでした（既定の声で読みます）。";
 	}
-}
-
-async function selectVoice() {
-	saveVoicePreference("selectedVoice", selectedVoice.value);
-	const saved = selectedSavedVoice.value;
-	if (saved && !(await ensureSpeaker(saved))) return;
 	warmUp();
-}
-
-async function loadSavedVoices() {
-	voicesError.value = "";
-	try {
-		savedVoices.value = await listVoices();
-	} catch {
-		voicesError.value = "保存した声の一覧を取得できませんでした。";
-		return;
-	}
-	const selected = selectedSavedVoice.value;
-	if (selected && usable(selected)) await ensureSpeaker(selected);
-	else if (selectedVoice.value !== DESIGNED_VOICE) {
-		selectedVoice.value = DESIGNED_VOICE;
-		saveVoicePreference("selectedVoice", DESIGNED_VOICE);
-	}
-}
-
-/** 保存した声の説明（一覧に出す）。 */
-function voiceSummary(voice: SavedVoice): string {
-	if (!usable(voice)) return "今の音声モデルでは使えません";
-	return voice.source === "sample"
-		? `${voice.seconds} 秒のサンプルから`
-		: "特徴から作った声";
-}
-
-/** 作った声を一覧に加えて選び、試しに読む。 */
-async function adopt(saved: SavedVoice, condition: SpeakerCondition) {
-	closeCreate();
-	speakerConditions.set(saved.id, condition);
-	savedVoices.value = [...savedVoices.value, saved];
-	selectedVoice.value = saved.id;
-	await selectVoice();
-	await preview();
-}
-
-/** 声の保存・変更に失敗したときの案内文。 */
-function failedMessage(cause: unknown, what: string): string {
-	if (cause instanceof ApiError && cause.serverMessage)
-		return `${what}: ${cause.serverMessage}`;
-	return cause instanceof Error ? `${what}: ${cause.message}` : `${what}。`;
-}
-
-/** 声のサンプルから声を作ってサーバーに保存し、その声に切り替えて試しに読む。 */
-async function addVoice({
-	name,
-	caption: style,
-	sample,
-}: {
-	name: string;
-	caption: string;
-	sample: VoiceSample;
-}) {
-	cloning.value = true;
-	createError.value = "";
-	try {
-		const condition = await cloneVoice(sample.audio);
-		const saved = await saveVoice(
-			{
-				name,
-				caption: style,
-				source: "sample",
-				seconds: Math.round(sample.seconds * 10) / 10,
-			},
-			condition,
-		);
-		sampleForm.value?.reset();
-		await adopt(saved, condition);
-	} catch (cause) {
-		createError.value = failedMessage(cause, "声を作れませんでした");
-	} finally {
-		cloning.value = false;
-	}
-}
-
-/** 特徴から作った今の声を保存する（どの端末でも同じ声で読める）。 */
-async function saveDesigned() {
-	savingDesigned.value = true;
-	createError.value = "";
-	try {
-		const style = designCaption.value;
-		const condition = await designVoice(style, voiceSeed.value);
-		const name = `${[...style].slice(0, 16).join("")}（声 ${voiceSeed.value + 1}）`;
-		await adopt(
-			await saveVoice(
-				{ name, caption: style, source: "design", seconds: 0 },
-				condition,
-			),
-			condition,
-		);
-	} catch (cause) {
-		createError.value = failedMessage(cause, "声を保存できませんでした");
-	} finally {
-		savingDesigned.value = false;
-	}
-}
-
-function replaceVoice(updated: SavedVoice) {
-	savedVoices.value = savedVoices.value.map((v) =>
-		v.id === updated.id ? updated : v,
-	);
-}
-
-async function renameVoice(voice: SavedVoice) {
-	const name = voice.name.trim();
-	if (!name) return loadSavedVoices();
-	try {
-		replaceVoice(await updateVoice(voice.id, { name }));
-	} catch (cause) {
-		voicesError.value = failedMessage(cause, "名前を変えられませんでした");
-	}
-}
-
-async function saveVoiceStyle(voice: SavedVoice) {
-	try {
-		replaceVoice(
-			await updateVoice(voice.id, { caption: voice.caption.trim() }),
-		);
-	} catch (cause) {
-		voicesError.value = failedMessage(
-			cause,
-			"話し方の指定を保存できませんでした",
-		);
-	}
-}
-
-async function removeVoice(voice: SavedVoice) {
-	if (
-		!window.confirm(
-			`「${voice.name}」を削除しますか？（ほかの端末からも消えます）`,
-		)
-	)
-		return;
-	try {
-		await deleteVoice(voice);
-	} catch (cause) {
-		voicesError.value = failedMessage(cause, "声を削除できませんでした");
-		return;
-	}
-	savedVoices.value = savedVoices.value.filter((v) => v.id !== voice.id);
-	speakerConditions.delete(voice.id);
-	if (selectedVoice.value === voice.id) {
-		selectedVoice.value = DESIGNED_VOICE;
-		await selectVoice();
-	}
 }
 
 /** 今の声で短い文を読む。 */
@@ -448,44 +250,19 @@ async function preview() {
 	if (phase.value !== "idle" || previewing.value) return;
 	await unlockAudio();
 	previewing.value = true;
-	// モーダルの中で試したときは、エラーもモーダルに出す。
-	const report = createOpen.value ? createError : error;
-	report.value = "";
+	error.value = "";
 	try {
 		speaker = currentSpeaker();
 		await speaker?.speak([PREVIEW_TEXT]);
 	} catch (cause) {
-		report.value = describeError(cause);
+		error.value = describeError(cause);
 	} finally {
 		previewing.value = false;
 	}
 }
-/** 同じキャプションで別の声にして、試しに読む。 */
-async function nextVoice() {
-	voiceSeed.value += 1;
-	saveVoicePreference("voiceSeed", voiceSeed.value);
-	await preview();
-}
-
-function openCreate() {
-	createMode.value = "design";
-	createError.value = "";
-	createOpen.value = true;
-}
-function switchCreateMode(mode: "design" | "sample") {
-	createMode.value = mode;
-	createError.value = "";
-}
-/** モーダルを閉じる（Esc・背景・閉じるボタン、声を保存したとき）。試している声は止め、選んでいる声に戻す。 */
-function closeCreate() {
-	if (!createOpen.value) return;
-	if (previewing.value) speaker?.stop();
-	createOpen.value = false;
-	warmUp();
-}
 
 onMounted(() => {
-	void loadSavedVoices();
+	void loadVoice();
 	checkEngine().catch((cause) => {
 		engine.value = { kind: "none", reason: describeError(cause) };
 	});
@@ -529,67 +306,21 @@ onBeforeUnmount(() => {
       <div v-if="reply" class="bubble agent"><span class="who">エージェント</span><MarkdownContent :source="reply.content" /></div>
     </div>
 
-    <!-- 声 -->
+    <!-- 声（エージェントごと。作る・選ぶのは管理画面） -->
     <section v-if="engine.kind !== 'browser' && engine.kind !== 'none'" class="panel surface">
-      <div class="panel-head">
-        <h2 class="section-title">声</h2>
-        <UiButton variant="secondary" icon="add" @click="openCreate">声を作る</UiButton>
-      </div>
-      <div class="voice" :class="{ active: selectedVoice === DESIGNED_VOICE }">
-        <label class="voice-head">
-          <input v-model="selectedVoice" type="radio" :value="DESIGNED_VOICE" @change="selectVoice" />
-          <span class="voice-name">特徴から作る声</span>
-          <span class="muted">{{ designCaption }}・声 {{ voiceSeed + 1 }}</span>
-        </label>
-        <div v-if="selectedVoice === DESIGNED_VOICE" class="row">
+      <h2 class="section-title">声</h2>
+      <div class="voice active">
+        <div class="voice-head">
+          <span class="voice-name">{{ agentVoice?.voice.name ?? '既定の声' }}</span>
+          <span class="muted">{{ agentVoice ? (agentVoice.voice.source === 'sample' ? `${agentVoice.voice.seconds} 秒のサンプルから` : '特徴から作った声') : DEFAULT_CAPTION }}</span>
+        </div>
+        <div class="row">
           <UiButton variant="secondary" icon="play_arrow" :disabled="!canPreview" @click="preview">試しに聞く</UiButton>
         </div>
       </div>
-
-      <p v-if="savedVoices.length > 0" class="group-title">保存した声<span class="muted">（あなただけが、ほかの端末からも使えます）</span></p>
-      <div v-for="v in savedVoices" :key="v.id" class="voice" :class="{ active: selectedVoice === v.id, unusable: !usable(v) }">
-        <label class="voice-head">
-          <input v-model="selectedVoice" type="radio" :value="v.id" :disabled="!usable(v)" @change="selectVoice" />
-          <span class="voice-name">{{ v.name }}</span>
-          <span class="muted">{{ voiceSummary(v) }}</span>
-        </label>
-        <template v-if="selectedVoice === v.id">
-          <label class="field"><span>名前</span><input v-model="v.name" type="text" maxlength="40" @change="renameVoice(v)" /></label>
-          <label class="field"><span>話し方の指定（任意・例: 明るく、少し早口で）</span><input v-model="v.caption" type="text" maxlength="200" @change="saveVoiceStyle(v)" /></label>
-          <div class="row">
-            <UiButton variant="secondary" icon="play_arrow" :disabled="!canPreview" @click="preview">試しに聞く</UiButton>
-            <UiButton variant="text" icon="delete" @click="removeVoice(v)">削除</UiButton>
-          </div>
-        </template>
-      </div>
-      <p v-if="voicesError" class="error">{{ voicesError }}</p>
+      <p class="muted note">声はエージェントごとに決まっています。声を作る・変えるのは管理画面の「Bot設定 › 声」です（Bot のオーナーだけ）。</p>
+      <p v-if="voiceError" class="error">{{ voiceError }}</p>
     </section>
-
-    <!-- 声を作る（閉じると中身を捨てる。録音中なら止まる） -->
-    <UiDialog :open="createOpen" :width="520" aria-labelledby="create-title" @close="closeCreate">
-      <div v-if="createOpen" class="create-body">
-        <h2 id="create-title">声を作る</h2>
-        <div class="tabs" role="tablist">
-          <button type="button" role="tab" :aria-selected="createMode === 'design'" :class="{ active: createMode === 'design' }" @click="switchCreateMode('design')">特徴から作る</button>
-          <button type="button" role="tab" :aria-selected="createMode === 'sample'" :class="{ active: createMode === 'sample' }" @click="switchCreateMode('sample')">声のサンプルから作る</button>
-        </div>
-        <div v-if="createMode === 'design'" class="design-form" role="tabpanel">
-          <label class="field"><span>どんな声にするか</span><input v-model="caption" type="text" maxlength="200" autofocus @change="saveCaption" /></label>
-          <div class="row">
-            <UiButton variant="secondary" icon="play_arrow" :disabled="!canPreview" @click="preview">試しに聞く</UiButton>
-            <UiButton variant="secondary" icon="refresh" :disabled="!canPreview" @click="nextVoice">別の声にする</UiButton>
-            <span class="muted seed">声 {{ voiceSeed + 1 }}</span>
-          </div>
-          <div class="row">
-            <UiButton icon="bookmark_add" :disabled="!canUseIrodori || savingDesigned" @click="saveDesigned">{{ savingDesigned ? '保存しています…' : 'この声を保存' }}</UiButton>
-          </div>
-        </div>
-        <VoiceSampleForm v-else ref="sampleForm" role="tabpanel" :disabled="!canUseIrodori" :busy="cloning" @create="addVoice" />
-        <p v-if="!canUseIrodori" class="muted">音声モデルの準備ができると、声を作れます。</p>
-        <p v-if="createError" class="error">{{ createError }}</p>
-        <div class="create-actions"><UiButton variant="secondary" @click="closeCreate">閉じる</UiButton></div>
-      </div>
-    </UiDialog>
 
     <!-- 読み上げの設定 -->
     <section class="panel surface">
@@ -646,14 +377,9 @@ onBeforeUnmount(() => {
 .bubble.agent { border: 1px solid var(--line); border-left: 2px solid var(--line); }
 .panel { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
 .panel .section-title { margin: 0 0 2px; font-size: 15px; }
-.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.panel-head .section-title { margin: 0; }
-.group-title { margin: 8px 0 0; font-size: 13px; font-weight: 600; }
-.group-title .muted { font-weight: 400; margin-left: 4px; }
 .voice { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; }
 .voice.active { border-color: var(--primary-border); background: var(--primary-soft); }
-.voice.unusable { opacity: .6; }
-.voice-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; cursor: pointer; }
+.voice-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .voice-name { font-weight: 600; font-size: 14px; }
 .voice-head .muted { font-size: 12px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -666,17 +392,7 @@ onBeforeUnmount(() => {
 .more[open]>summary { margin-bottom: 10px; }
 .details-body { display: flex; flex-direction: column; gap: 8px; }
 .details-body .muted { margin: 0; }
-.create-body { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
-.create-body h2 { margin: 0; font-size: 16px; }
-.create-body>.muted, .create-body>.error { margin: 0; font-size: 13px; }
-.tabs { display: flex; border-bottom: 1px solid var(--line); }
-.tabs button { flex: 1; padding: 8px 10px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: transparent; color: var(--text-medium); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
-.tabs button.active { color: var(--primary); border-bottom-color: var(--primary); }
-.tabs button:focus { outline: 0; }
-.tabs button:focus-visible { outline: 2px solid var(--primary-border); outline-offset: -2px; }
-.design-form { display: flex; flex-direction: column; gap: 10px; }
-.seed { font-size: 12px; }
-.create-actions { display: flex; justify-content: flex-end; }
+.note { margin: 0; font-size: 12px; }
 @media (max-width: 640px) {
   .stage { padding: 16px 0 4px; }
   .mic { width: 96px; height: 96px; }
