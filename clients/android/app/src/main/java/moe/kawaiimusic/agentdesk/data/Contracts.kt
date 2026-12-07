@@ -194,6 +194,8 @@ data class ChatMessage(
     val references: List<ChatReference>? = null,
     val embeds: List<ChatEmbed>? = null,
     val files: List<ChatFile>? = null,
+    /** リマインド・予定などの「お知らせ」をチャットにも残したもの（返信ではないので、応答待ちの完了とみなさない）。 */
+    val notification: Boolean = false,
 )
 
 @Serializable
@@ -210,11 +212,14 @@ data class ChatSendAccepted(val status: String, val sinceId: String)
 @Serializable
 data class ChatActivity(val state: String, val tool: String? = null)
 
-/** 応答待ちの表示文（「ユウカが入力中...」「ユウカがsearchWebを呼び出し中...」・PWA の describeChatActivity と同じ）。 */
+/**
+ * 応答待ちの表示文（「ユウカが入力中...」「searchWebを呼び出し中...」・PWA の describeChatActivity と同じ）。
+ * MCP のツールはサーバーが「{サーバー名}_{ツール名}」にして返す（例: 「notion_searchを呼び出し中...」）。
+ */
 fun describeChatActivity(agentName: String?, activity: ChatActivity?): String {
     val name = agentName?.trim()?.ifEmpty { null } ?: "エージェント"
     val tool = activity?.tool?.takeIf { activity.state == "tool" && it.isNotEmpty() }
-    return if (tool != null) "${name}が${tool}を呼び出し中..." else "${name}が入力中..."
+    return if (tool != null) "${tool}を呼び出し中..." else "${name}が入力中..."
 }
 
 /** `GET /api/me` の `user`。 */

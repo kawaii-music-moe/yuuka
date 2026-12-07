@@ -220,6 +220,24 @@ impl McpProvider {
         }
     }
 
+    /// 応答待ち表示用のツール名（Function 名 → `mcp:{サーバー名}_{ツール名}`）。
+    ///
+    /// Function 名（`mcp:mcp{id}_...`）はサーバー ID しか含まず利用者には読めないため、PWA / Android の
+    /// 「`notion_search` を呼び出し中...」表示では利用者が付けたサーバー名と上流ツール名に置き換える。
+    /// 名前空間（`mcp:`）は残し、表示側が組み込みツールと同じく先頭の名前空間だけを落とす。
+    #[must_use]
+    pub fn activity_labels(&self) -> HashMap<String, String> {
+        self.dispatch
+            .iter()
+            .map(|(name, entry)| {
+                (
+                    name.as_str().to_owned(),
+                    format!("{MCP_PREFIX}:{}_{}", entry.server_name, entry.tool_name),
+                )
+            })
+            .collect()
+    }
+
     /// 空 provider（サーバー未解決・取得失敗時）。
     fn empty(db: Db, client: Arc<dyn McpClient>, bot_id: &str) -> Self {
         Self {
@@ -808,6 +826,13 @@ mod provider_tests {
         // inputSchema はそのまま parametersJsonSchema へ。
         assert_eq!(decls[0].parameters_json_schema["type"], json!("object"));
         assert!(decls[0].parameters_json_schema["properties"]["x"].is_object());
+        // 応答待ち表示では Function 名をサーバー名 + 上流ツール名へ置き換える。
+        let labels = provider.activity_labels();
+        assert_eq!(labels.len(), 1);
+        assert_eq!(
+            labels.get(&expected).map(String::as_str),
+            Some("mcp:MyMcp_echo")
+        );
     }
 
     /// MCP Apps の画面専用ツール（`visibility: ["app"]`）は AI に見せない。画面付きでも

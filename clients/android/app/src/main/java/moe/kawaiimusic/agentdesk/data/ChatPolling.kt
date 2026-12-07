@@ -33,7 +33,8 @@ fun interface ChatActivityListener {
 
 /** id は文字列化された整数（`message_logs.id`）。数値として比較する。 */
 fun isReplyAfter(message: ChatMessage, sinceId: String): Boolean {
-    if (message.role != ChatRole.Agent) return false
+    // お知らせはチャットの返信ではない（応答待ちの途中に届いても待ち続ける）。
+    if (message.role != ChatRole.Agent || message.notification) return false
     val id = message.id.toDoubleOrNull() ?: return false
     val since = sinceId.toDoubleOrNull() ?: return false
     return id.isFinite() && since.isFinite() && id > since

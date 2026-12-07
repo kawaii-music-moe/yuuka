@@ -6,30 +6,28 @@
 //
 // - 一覧取得は botApi.list()（scope:'user'）。Bot は 1 行ずつのリストで並べる。
 // - Bot 選択は activeBot ストア（selectBot）へ委譲 → /bot/dashboard へ遷移。
-// - 作成は共通 Modal。プリセット表示名は botApi.presets() で上書き。
+// - 作成は共通 Modal。種類はパーソナル秘書のみ（汎用モードは新しく選べない）。
 // - 起動・停止（オーナー本人の Bot のみ。旧 統合管理 › Bot ヘルスから移した）/ Discord 同期 /
 //   プロフィール編集 / 削除（デフォルト Bot 以外）。
 // - あなたの設定 / 連携サービス / 管理者設定（admin のみ）への遷移は HomeSidebar（共通）。
 // ─────────────────────────────────────────────────────────────────────────
 import { onMount } from "svelte";
 import { botApi } from "$lib/api/services";
-import type { BotView, PresetOption } from "$lib/api/types";
+import type { BotView } from "$lib/api/types";
 import { canControlRuntime, controlRuntime } from "$lib/botRuntime";
-import { confirmDialog, Icon, Modal, Select } from "$lib/components/ui";
+import { confirmDialog, Icon, Modal } from "$lib/components/ui";
 import { navigateTo } from "$lib/router";
 import { selectBot } from "$lib/stores/activeBot";
 import { currentUser } from "$lib/stores/session";
-import { pushToast, toastError } from "$lib/stores/toast";
+import { toastError } from "$lib/stores/toast";
 import HomeSidebar from "./HomeSidebar.svelte";
 
 let bots = $state<BotView[]>([]);
-let presets = $state<PresetOption[]>([]);
 let loading = $state(false);
 
 // 作成モーダル
 let createOpen = $state(false);
 let newBotName = $state("");
-let newBotPreset = $state("secretary");
 
 // 一覧（/api/bots）はシステムデフォルト Bot を含まない（案内役で個人データを持たないため・issue #140）。
 function isDefaultBot(id: string): boolean {
@@ -49,29 +47,9 @@ async function loadBots(): Promise<void> {
 	}
 }
 
-async function loadPresets(): Promise<void> {
-	try {
-		const res = await botApi.presets();
-		presets = res.presets ?? [];
-	} catch {
-		/* 表示名は既定値で続行 */
-	}
-}
-
 onMount(() => {
 	void loadBots();
-	void loadPresets();
 });
-
-// ── プリセット表示名（作成 select 用ラベル。旧 refreshPresetOptions） ──
-function presetLabel(preset: string, fallback: string): string {
-	const p = presets.find((x) => x.preset === preset);
-	return p?.display_name ?? fallback;
-}
-const presetOptions = $derived([
-	{ value: "secretary", label: presetLabel("secretary", "パーソナル秘書") },
-	{ value: "mcp_assistant", label: presetLabel("mcp_assistant", "汎用モード") },
-]);
 
 // ── Bot カードの表示メタ（旧 renderBotList のステータス計算） ──
 function statusOf(bot: BotView): { dot: string; label: string } {
@@ -140,21 +118,17 @@ async function removeBot(bot: BotView): Promise<void> {
 // ── 作成（旧 createBotForm submit） ──
 function openCreate(): void {
 	newBotName = "";
-	newBotPreset = "secretary";
 	createOpen = true;
 }
 
 async function submitCreate(e: SubmitEvent): Promise<void> {
 	e.preventDefault();
 	try {
-		const res = await botApi.create({
+		await botApi.create({
 			name: newBotName.trim(),
-			preset: newBotPreset,
+			preset: "secretary",
 		});
 		createOpen = false;
-		if (newBotPreset === "mcp_assistant" && res.message) {
-			pushToast(res.message, "info", 8000);
-		}
 		await loadBots();
 	} catch (e) {
 		toastError(e);
@@ -325,14 +299,6 @@ let sidebarOpen = $state(false);
 				bind:value={newBotName}
 			/>
 			<span class="field-sub">※AIのキャラクター設定は作成後に「ペルソナ」タブで管理できます。</span>
-		</div>
-		<div class="form-group">
-			<label for="new-bot-preset">Botの種類（プリセット）</label>
-			<Select id="new-bot-preset" options={presetOptions} bind:value={newBotPreset} />
-			<span class="field-sub"
-				>※パーソナル秘書: 現行のフル機能（個人向け）。汎用モード: MCP接続・ペルソナ・メモリのみのサーバー常駐Bot（Bot専用のGemini
-				APIキーが必要）。</span
-			>
 		</div>
 		<button type="submit" class="btn btn-primary btn-block">作成する</button>
 	</form>

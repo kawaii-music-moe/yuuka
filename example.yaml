@@ -151,3 +151,17 @@ GOOGLE_SITE_VERIFICATION: ""
 # 本体からは隔離されますが、画面の中で localStorage 等は使えません。
 # 詳しくは docs/design/mcp_standard_protocol.md を参照してください。
 MCP_SANDBOX_ORIGIN: ""
+
+# ==============================================================================
+# Android アプリへの通知 (FCM / Google Play 開発者サービス)
+# ==============================================================================
+# 通知・チャットの返信・位置情報やアラームのコマンドを Android アプリへ届けるときに、FCM で端末を起こします
+# （アプリは常駐接続しません）。4 つと鍵ファイルがそろったときだけ有効で、そろっていなければ Android アプリ（APK）
+# 自体を作りません（本番デプロイ・pnpm build:android とも。FCM が無いと使えないため）。
+# Firebase コンソールでプロジェクトを作り、パッケージ名 moe.kawaiimusic.agentdesk の Android アプリを登録して、
+# google-services.json の値と、サービスアカウント鍵（プロジェクトの設定 → サービス アカウント → 新しい秘密鍵）
+# を置きます。手順は docs/guide/android_fcm.md。
+# FCM_SERVICE_ACCOUNT_FILE: "./data/fcm-service-account.json"
+# FCM_ANDROID_APP_ID: "1:123456789012:android:0123456789abcdef"   # mobilesdk_app_id
+# FCM_API_KEY: "AIza..."                                          # api_key.current_key
+# FCM_SENDER_ID: "123456789012"                                   # project_number

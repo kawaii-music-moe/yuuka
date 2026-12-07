@@ -113,6 +113,8 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.markdown.m3)
     implementation(libs.markdown.code)
+    // サーバーから端末を起こす FCM（Google Play 開発者サービス）。設定値はサーバーから受け取るので google-services プラグインは使わない。
+    implementation(libs.firebase.messaging)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
