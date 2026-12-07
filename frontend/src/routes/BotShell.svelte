@@ -39,6 +39,7 @@ const TAB_LOADERS: Record<BotTab, Loader> = {
 	personal: () => import("./BotPersonal.svelte"),
 	profile: () => import("./BotProfile.svelte"),
 	personas: () => import("./BotPersonas.svelte"),
+	voice: () => import("./BotVoice.svelte"),
 	features: () => import("./BotFeatures.svelte"),
 	llm: () => import("./BotLlm.svelte"),
 	access: () => import("./BotAccess.svelte"),

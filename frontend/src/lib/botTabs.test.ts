@@ -20,11 +20,11 @@ function shape(ctx: HubContext) {
 }
 
 describe("hubGroups", () => {
-	it("secretary bot shows 8 rows in 3 categories", () => {
+	it("secretary bot shows 9 rows in 3 categories", () => {
 		expect(shape(owned)).toEqual([
 			{
 				category: "bot",
-				tabs: ["profile", "personas", "features", "access"],
+				tabs: ["profile", "personas", "voice", "features", "access"],
 			},
 			{
 				category: "automation",
@@ -39,7 +39,7 @@ describe("hubGroups", () => {
 		expect(groups).toEqual([
 			{
 				category: "bot",
-				tabs: ["profile", "personas", "features", "llm", "access"],
+				tabs: ["profile", "personas", "voice", "features", "llm", "access"],
 			},
 			{ category: "discord", tabs: ["discord"] },
 		]);
@@ -76,6 +76,7 @@ describe("hubGroups", () => {
 		expect(SETTINGS_CHILD_TABS).toEqual([
 			"profile",
 			"personas",
+			"voice",
 			"features",
 			"llm",
 			"access",

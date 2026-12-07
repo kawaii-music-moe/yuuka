@@ -142,6 +142,8 @@ export const api = {
 		request<T>("GET", path, opts as RequestOpts),
 	post: <T>(path: string, body?: unknown, opts?: NoBodyOpts) =>
 		request<T>("POST", path, { ...(opts as RequestOpts), body }),
+	patch: <T>(path: string, body?: unknown, opts?: NoBodyOpts) =>
+		request<T>("PATCH", path, { ...(opts as RequestOpts), body }),
 	del: <T>(path: string, opts: NoBodyOpts) =>
 		request<T>("DELETE", path, opts as RequestOpts),
 	/** JSON POST の結果をファイルとして受け取る（暗号化パッケージ等）。 */

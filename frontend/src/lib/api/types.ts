@@ -558,3 +558,42 @@ export type PollResult =
 	| { status: "authorized"; token: string }
 	| { status: "pending"; slowDown: boolean }
 	| { status: "error"; code: string };
+
+/**
+ * Bot の読み上げの声（`/api/bots/voices`・Irodori-TTS の話者条件）。話者条件の本体（f32 の tokens × 768）は
+ * `GET /api/bots/voices/:id/state` で取得する。`active` がその Bot の読み上げに使う声（Bot ごとに高々 1 つ）。
+ */
+export interface BotVoice {
+	id: string;
+	name: string;
+	/** 話し方の指定（Irodori-TTS のキャプション）。空なら指定なし。 */
+	caption: string;
+	/** `sample`（声のサンプルから）か `design`（特徴の文章と声の番号から）。 */
+	source: "sample" | "design";
+	seconds: number;
+	speakerModel: string;
+	tokens: number;
+	mask: boolean[];
+	active: boolean;
+	createdAt: string;
+	updatedAt: string;
+}
+
+/** `POST /api/bots/voices`。`stateBase64` は話者条件（f32 リトルエンディアン）の base64。 */
+export interface NewBotVoice {
+	name: string;
+	caption: string;
+	source: "sample" | "design";
+	seconds: number;
+	speakerModel: string;
+	mask: boolean[];
+	stateBase64: string;
+	active?: boolean;
+}
+
+/** `PATCH /api/bots/voices/:id`（指定した項目だけ変える）。 */
+export interface BotVoicePatch {
+	name?: string;
+	caption?: string;
+	active?: boolean;
+}

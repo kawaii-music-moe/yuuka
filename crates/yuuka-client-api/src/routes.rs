@@ -405,7 +405,7 @@ impl FromRequestParts<AppState> for ClientScope {
 
 /// `botId` を [`resolve_scope`] で解決する。未指定・空・`system_default` はシステム Bot 宛てなので 403
 /// （PWA はシステム Bot を扱わない）。指定した Bot にアクセスできない（未知・他人の未共有 Bot）場合は 404。
-async fn client_scope(
+pub(crate) async fn client_scope(
     db: &Db,
     user: &AuthenticatedUser,
     raw_bot_id: Option<&str>,
