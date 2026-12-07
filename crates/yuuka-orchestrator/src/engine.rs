@@ -10,6 +10,7 @@
 //! 同じスコープで復元してメッセージ ID で合わせ、systemInstruction とシナプス想起へ渡す（R08）。
 //! 会話履歴は Redis を使わず SQLite を読む。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -779,14 +780,15 @@ impl ChatEngine {
         // MCP 動的ツール: `mcp` 能力があるときだけ Bot の許可スコープで探索し、そのターン限りの provider として
         // snapshot へ層状に足す（Node `resolveMcpModule`: `caps.has("mcp")` ガード → getMcpFunctionModuleForBot）。
         // 探索は DB + tools/list（ネットワーク）を伴うため FC ループ直前に一度だけ行う。取得失敗でも空 provider。
-        let mcp_provider: Option<Arc<dyn yuuka_core::ToolProvider>> = if ctx.capabilities.has("mcp")
-        {
-            Some(Arc::new(
-                McpProvider::discover(self.db.clone(), Arc::clone(&self.mcp_client), bid).await,
-            ))
+        let mcp = if ctx.capabilities.has("mcp") {
+            Some(McpProvider::discover(self.db.clone(), Arc::clone(&self.mcp_client), bid).await)
         } else {
             None
         };
+        // 応答待ち表示（PWA / Android）の MCP ツール名は、利用者が付けたサーバー名 + 上流ツール名にする。
+        let tool_labels = mcp.as_ref().map(McpProvider::activity_labels).unwrap_or_default();
+        let mcp_provider: Option<Arc<dyn yuuka_core::ToolProvider>> =
+            mcp.map(|p| Arc::new(p) as Arc<dyn yuuka_core::ToolProvider>);
         let snapshot = self.registry.snapshot_with(&ctx, mcp_provider.as_ref());
         // R06/R07: 能力で絞ったツールから事前計画を立てる。計画は参考情報と完了是正の許可リストに
         // だけ使い、FC ループの宣言・実行は能力で絞ったカタログ全体のまま（Node と同じ）。
@@ -803,7 +805,7 @@ impl ChatEngine {
         // 実行実績（tool_outcomes）は汎用モードと同じく常に記録する。
         let opts = LoopOptions {
             allowed_tool_names: plan.as_ref().and_then(TurnPlan::correction_tools),
-            on_status: Some(status_bridge(status)),
+            on_status: Some(status_bridge_with_labels(status, tool_labels)),
             on_text: heavy.as_ref().and_then(PlanningSignal::text_sink),
             action_recorder: self.recorder.clone(),
             outcome_sink: self.tool_outcomes.clone(),
@@ -1666,12 +1668,20 @@ fn build_contents(history: &[ContextEntry], msg: &IncomingChat) -> Vec<Content> 
 
 /// FC ループの status コールバックを [`StatusSink`] へ橋渡しする（Gemini `Status` → `BotStatus`）。
 fn status_bridge(sink: &StatusSink) -> StatusCb {
+    status_bridge_with_labels(sink, HashMap::new())
+}
+
+/// [`status_bridge`] に加え、ツール実行中の名前を `labels`（Function 名 → 表示名）で置き換える。
+/// MCP ツール（`mcp:mcp{id}_...`）をサーバー名付きの表示名にするのに使う。表に無い名前はそのまま。
+fn status_bridge_with_labels(sink: &StatusSink, labels: HashMap<String, String>) -> StatusCb {
     let sink = sink.clone();
     Arc::new(move |s: Status| {
         let bs = match s {
             Status::Thinking => BotStatus::Thinking,
             Status::Writing => BotStatus::Writing,
-            Status::CallingTool(name) => BotStatus::CallingTool(name),
+            Status::CallingTool(name) => {
+                BotStatus::CallingTool(labels.get(&name).cloned().unwrap_or(name))
+            }
         };
         sink(bs);
     })
