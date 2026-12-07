@@ -30,6 +30,9 @@ import moe.kawaiimusic.agentdesk.util.advanceReadId
 import moe.kawaiimusic.agentdesk.util.firstUnreadMessage
 import moe.kawaiimusic.agentdesk.util.chatAttachmentError
 import moe.kawaiimusic.agentdesk.util.prepareChatAttachment
+import moe.kawaiimusic.agentdesk.voice.ChatReplySpeaker
+import moe.kawaiimusic.agentdesk.voice.HandsFreeEvent
+import moe.kawaiimusic.agentdesk.voice.HandsFreePhase
 import moe.kawaiimusic.agentdesk.voice.SpeechInput
 import java.time.Duration
 import java.time.Instant
@@ -57,6 +60,7 @@ class ChatViewModel(
     private val resolver: ContentResolver,
     private val speech: SpeechInput,
     private val readStore: ChatReadStore,
+    private val replySpeaker: ChatReplySpeaker,
 ) : ViewModel() {
     val messages = mutableStateListOf<ChatMessage>()
     var draft by mutableStateOf("")
@@ -280,6 +284,11 @@ class ChatViewModel(
             speech.finish()
             return
         }
+        // ハンズフリーで読み上げている間に押したら、読み上げを止めて次を聞く。
+        if (handsFree.phase == HandsFreePhase.Speaking) {
+            handsFree.skipSpeaking()
+            return
+        }
         if (sending || !canListen) return
         composerError = ""
         listening = true
@@ -307,9 +316,52 @@ class ChatViewModel(
         composerError = message
     }
 
-    /** 画面を離れたら、聞き取りを止める（途中の文字は送らない）。 */
+    /** マイクの長押しで入るハンズフリーモード（ChatHandsFree.kt）。 */
+    val handsFree = ChatHandsFree(
+        scope = viewModelScope,
+        listen = ::listenForHandsFree,
+        sendAndWait = ::sendAndWait,
+        speaker = replySpeaker,
+        onError = { composerError = it },
+    )
+
+    /** ハンズフリーを始める（マイクの長押し・RECORD_AUDIO を許可済みのときに呼ぶ）。 */
+    fun startHandsFree() {
+        if (sending || listening || !canListen) return
+        composerError = ""
+        handsFree.start()
+    }
+
+    private suspend fun listenForHandsFree(): String {
+        listening = true
+        try {
+            return speech.listenOnce { draft = it }.also { draft = "" }
+        } catch (e: Exception) {
+            draft = ""
+            throw e
+        } finally {
+            listening = false
+        }
+    }
+
+    /** 送って返事を待つ（ハンズフリー）。返事が届かなかった（失敗・取り消し）ら null。 */
+    private suspend fun sendAndWait(text: String): String? {
+        if (sending) return null
+        val before = messages.lastOrNull()?.id
+        draft = text
+        send()
+        pending?.join()
+        return messages.lastOrNull()?.takeIf { it.role == ChatRole.Agent && it.id != before }?.content
+    }
+
+    /** 画面を離れたら、聞き取り・ハンズフリーを止める（途中の文字は送らない）。 */
     fun stopListening() {
+        handsFree.stop(HandsFreeEvent.Leave)
         listenJob?.cancel()
+    }
+
+    override fun onCleared() {
+        replySpeaker.shutdown()
     }
 
     fun send() {

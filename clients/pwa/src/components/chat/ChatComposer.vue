@@ -5,17 +5,28 @@ import {
 	chatAttachmentError,
 	mediaKind,
 } from "@/utils/chatAttachments";
+import { ChatReplySpeaker } from "@/voice/chatSpeaker";
+import {
+	type HandsFreeEvent,
+	type HandsFreePhase,
+	handsFreeActive,
+	LONG_PRESS_MS,
+	nextHandsFree,
+} from "@/voice/handsFree";
 import { listenOnce, speechInputAvailable } from "@/voice/speechInput";
 import AppIcon from "../AppIcon.vue";
 
 // Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
 // 送信が同期的に拒否されたときは、親が `restore` で本文と添付を戻す。
 // 本文も添付も無いときは送信の代わりにマイクを出す。話すと文字起こしして、そのままチャットとして送る。
+// マイクを長押しするとハンズフリーモード（聞き取り → 送信 → 返事を読み上げる → また聞き取り、を止めるまで繰り返す）。
+// 返事は `latestReply`（スレッドの最後の発言）から受け取る。
 // 応答待ち（`busy`）の間は右端を停止ボタンにする（間違えて送ったときに止める・押すと `stop`）。
 const props = defineProps<{
 	disabled: boolean;
 	busy?: boolean;
 	stopping?: boolean;
+	latestReply?: { id: string; role: "user" | "agent"; content: string };
 }>();
 const emit = defineEmits<{
 	send: [payload: { content: string; files: File[] }];
@@ -70,6 +81,166 @@ async function toggleListening() {
 		listenAbort = undefined;
 	}
 }
+
+// ハンズフリーモード（状態遷移は voice/handsFree.ts）。
+const handsFree = ref<HandsFreePhase>("idle");
+const handsFreeOn = computed(() => handsFreeActive(handsFree.value));
+const handsFreeLabel = computed(
+	() =>
+		({
+			listening: "聞いています",
+			sending: "返事を待っています",
+			speaking: "読み上げています",
+			idle: "",
+			stopped: "",
+		})[handsFree.value],
+);
+let replySpeaker: ChatReplySpeaker | undefined;
+/** 返事の待ちを打ち切る（止めたとき）。 */
+let cancelWait: (() => void) | undefined;
+const dispatch = (event: HandsFreeEvent) => {
+	handsFree.value = nextHandsFree(handsFree.value, event);
+};
+// dispatch・await のあとの今の状態（handsFree.value を直接比べると TypeScript が前の比較で絞り込んだままになる）。
+const phaseNow = (): HandsFreePhase => handsFree.value;
+
+/** 送った発言への返事を待つ（`busy` が立って下りるまで）。返事が届かなかった（失敗・取り消し）ら undefined。 */
+function waitForReply(before: string | undefined) {
+	return new Promise<{ content: string } | undefined>((resolve) => {
+		let started = props.busy;
+		const finish = (reply?: { content: string }) => {
+			stopWatch();
+			cancelWait = undefined;
+			resolve(reply);
+		};
+		const stopWatch = watch(
+			() => [props.busy, props.latestReply] as const,
+			([busy, reply]) => {
+				if (busy) started = true;
+				else if (started)
+					finish(
+						reply && reply.id !== before && reply.role === "agent"
+							? reply
+							: undefined,
+					);
+			},
+		);
+		cancelWait = () => finish(undefined);
+	});
+}
+
+/** ハンズフリーモードを始める（長押しを離したとき。音を鳴らせるよう、ユーザー操作の中で呼ぶ）。 */
+async function startHandsFree() {
+	if (props.disabled || handsFreeOn.value || listening.value || !canListen)
+		return;
+	error.value = "";
+	replySpeaker ??= new ChatReplySpeaker();
+	dispatch({ type: "start" });
+	await replySpeaker.unlock();
+	try {
+		while (handsFree.value === "listening") {
+			listening.value = true;
+			listenAbort = new AbortController();
+			const text = await listenOnce({
+				signal: listenAbort.signal,
+				onInterim: (interim) => {
+					draft.value = interim;
+				},
+			});
+			listening.value = false;
+			listenAbort = undefined;
+			if (unmounted || phaseNow() !== "listening") {
+				draft.value = "";
+				return;
+			}
+			// 無音のまま終わったら止める。
+			dispatch({ type: "heard", text });
+			if (phaseNow() !== "sending" || props.disabled) {
+				draft.value = "";
+				dispatch({ type: "stop" });
+				return;
+			}
+			const replied = waitForReply(props.latestReply?.id);
+			draft.value = text;
+			submit();
+			const reply = await replied;
+			if (unmounted || phaseNow() !== "sending") return;
+			if (!reply) {
+				// 送信や応答待ちに失敗した・取り消した（案内はスレッドの上に出る）。
+				dispatch({ type: "error" });
+				return;
+			}
+			dispatch({ type: "replied", speak: true });
+			await replySpeaker.speak(reply.content);
+			if (unmounted || phaseNow() !== "speaking") return;
+			dispatch({ type: "spoken" });
+		}
+	} catch (cause) {
+		if (unmounted) return;
+		draft.value = "";
+		error.value =
+			cause instanceof Error ? cause.message : "音声を聞き取れませんでした。";
+		dispatch({ type: "error" });
+	} finally {
+		listening.value = false;
+		listenAbort = undefined;
+	}
+}
+
+/** ハンズフリーモードを止める（止めるボタン・画面を離れたとき）。聞き取り途中の文字は送らない。 */
+function stopHandsFree(event: HandsFreeEvent = { type: "stop" }) {
+	if (!handsFreeOn.value) return;
+	dispatch(event);
+	listenAbort?.abort();
+	cancelWait?.();
+	replySpeaker?.stop();
+}
+
+// マイクの長押し。押して LONG_PRESS_MS 経ったら長押しとし、離したときにハンズフリーを始める
+// （タッチでは離したときでないと音を鳴らせないため）。離した後の click では短押しの動作をしない。
+const longPressed = ref(false);
+let pressTimer: ReturnType<typeof setTimeout> | undefined;
+let suppressClick = false;
+function pressStart(event: PointerEvent) {
+	suppressClick = false;
+	if (event.button !== 0 || listening.value || handsFreeOn.value) return;
+	if (props.disabled) return;
+	clearTimeout(pressTimer);
+	pressTimer = setTimeout(() => {
+		pressTimer = undefined;
+		longPressed.value = true;
+		navigator.vibrate?.(30);
+	}, LONG_PRESS_MS);
+}
+function pressEnd() {
+	clearTimeout(pressTimer);
+	pressTimer = undefined;
+	if (!longPressed.value) return;
+	longPressed.value = false;
+	suppressClick = true;
+	void startHandsFree();
+}
+function pressCancel() {
+	clearTimeout(pressTimer);
+	pressTimer = undefined;
+	longPressed.value = false;
+}
+function onMicClick() {
+	if (suppressClick) {
+		suppressClick = false;
+		return;
+	}
+	// ハンズフリーで読み上げている間に押したら、読み上げを止めて次を聞く。
+	if (handsFree.value === "speaking") {
+		replySpeaker?.stop();
+		return;
+	}
+	toggleListening();
+}
+function onVisibility() {
+	if (document.visibilityState === "hidden") stopHandsFree({ type: "leave" });
+}
+document.addEventListener("visibilitychange", onVisibility);
 
 // 入力欄は 1 行から始め、内容に合わせて最大 8 行程度まで伸ばす（それ以上は欄の中でスクロール）。
 const MAX_INPUT_HEIGHT = 200;
@@ -150,7 +321,10 @@ defineExpose({
 	},
 });
 onBeforeUnmount(() => {
+	stopHandsFree({ type: "leave" });
 	unmounted = true;
+	clearTimeout(pressTimer);
+	document.removeEventListener("visibilitychange", onVisibility);
 	listenAbort?.abort();
 	pending.value.forEach(release);
 });
@@ -166,12 +340,17 @@ onBeforeUnmount(() => {
       </li>
     </ul>
     <p v-if="error" class="composer-error" role="alert">{{ error }}</p>
+    <div v-if="handsFreeOn" class="hands-free" role="status">
+      <AppIcon name="graphic_eq" />
+      <span>ハンズフリー中・{{ handsFreeLabel }}</span>
+      <button type="button" class="hands-free-stop" @click="stopHandsFree()">止める</button>
+    </div>
     <div class="bar">
       <button type="button" class="icon-button attach" :disabled="disabled" aria-label="ファイルを添付" title="ファイルを添付" @click="picker?.click()"><AppIcon name="add_circle" /></button>
       <input ref="picker" class="file-input" type="file" multiple :accept="CHAT_ATTACHMENT_ACCEPT" @change="handlePick" />
       <textarea ref="input" v-model="draft" rows="1" :disabled="disabled" :readonly="listening" :placeholder="listening ? '聞いています…' : 'メッセージを入力'" aria-label="メッセージ" @keydown="handleKeydown" @paste="handlePaste" />
       <button v-if="busy && !listening" type="button" class="icon-button stop" :disabled="stopping" aria-label="送信を取り消す" title="送信を取り消す" @click="emit('stop')"><AppIcon name="stop" /></button>
-      <button v-else-if="listening || (canListen && !canSend)" type="button" class="icon-button mic" :class="{ listening }" :disabled="disabled && !listening" :aria-pressed="listening" :aria-label="listening ? '話し終えて送信' : '音声で入力'" :title="listening ? '話し終えて送信' : '音声で入力'" @click="toggleListening"><AppIcon :name="listening ? 'stop' : 'mic'" /></button>
+      <button v-else-if="listening || (canListen && !canSend)" type="button" class="icon-button mic" :class="{ listening: listening || longPressed }" :disabled="disabled && !listening" :aria-pressed="listening" :aria-label="listening ? '話し終えて送信' : '音声で入力（長押しでハンズフリー）'" :title="listening ? '話し終えて送信' : '音声で入力（長押しでハンズフリー）'" @click="onMicClick" @pointerdown="pressStart" @pointerup="pressEnd" @pointerleave="pressCancel" @pointercancel="pressCancel" @contextmenu.prevent><AppIcon :name="listening ? 'stop' : 'mic'" /></button>
       <button v-else-if="canSend" class="icon-button send" type="submit" :disabled="disabled" aria-label="送信" title="送信"><AppIcon name="send" /></button>
     </div>
   </form>
@@ -191,7 +370,11 @@ onBeforeUnmount(() => {
 .send { color: var(--primary); }
 .stop { color: #000; background: var(--text-high); }
 .stop:hover:not(:disabled) { background: #fff; }
-.mic { color: var(--text-medium); }
+.mic { color: var(--text-medium); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.hands-free { display: flex; align-items: center; gap: 8px; margin: 8px 8px 0; padding: 6px 6px 6px 12px; border-radius: 999px; background: rgba(255,255,255,.06); color: var(--primary); font-size: 13px; }
+.hands-free span { flex: 1; min-width: 0; }
+.hands-free .material-symbols-outlined { font-size: 18px; }
+.hands-free-stop { flex: none; padding: 4px 12px; border: 0; border-radius: 999px; background: var(--text-high); color: #000; font-size: 12px; }
 .mic:hover:not(:disabled) { color: var(--text-high); }
 .mic.listening, .mic.listening:hover { color: #000; background: var(--primary); animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse {
