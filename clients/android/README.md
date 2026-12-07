@@ -49,6 +49,33 @@ FCM（Google のプッシュ）を使わず、アプリがサーバーへのロ�
 - 電池の最適化で接続が止められる端末では、設定 → この端末 の「制限を外す」から除外してください。
 - アラームが鳴らないときは、アラーム画面に出る案内（通知・「アラームとリマインダー」・全画面通知の許可）を確認してください。
 
+## 時計（Wear OS・Pixel Watch 3 など）
+
+[`wear/`](wear) は Wear OS 用のクライアントです（Kotlin + Compose for Wear OS・Wear OS 3 以降）。時計はサーバーに直接つながず、
+トークンも持ちません。スマホのこのアプリと **Wearable Data Layer**（`MessageClient`）でやり取りし、ログイン・エージェントの選択・
+API の呼び出しはすべてスマホ側で行います（Data Layer は同じパッケージ名・同じ署名鍵のアプリ同士にしか届かない）。
+メッセージの形は `app/…/wear/WearProtocol.kt` と `wear/…/watch/WearProtocol.kt`（同じ内容に揃える）。
+
+| 機能 | 内容 |
+|---|---|
+| 話しかける（通知モード） | 開くとすぐ音声入力。言ったことをスマホが選択中のエージェントのチャットへ送り、時計には「送りました」とだけ出す。返事はスマホに通知し（Wear OS がその通知を時計にも転送して振動する）、スマホで読む |
+| 会話する（会話モード） | 返事を時計に表示し、時計の読み上げ（端末標準の TextToSpeech）で読む。読み終えると続けて聞き取る（「続けて聞き取る」でオフにできる・画面が消えていれば止まる）。画面を閉じたあとに届いた返事は時計の通知に出す |
+| アラーム | スマホのアラームが鳴ると時計も振動し、停止／スヌーズの画面を出す（通知のボタンからも操作できる）。時計で止めるとスマホのアラームも止まり、スマホで止めると時計の画面も閉じる |
+
+- 時計からの指示はスマホの `PhoneWearService` が受け、`WatchChatWorker`（WorkManager の急ぎの作業）が送信と応答待ちを続けます
+  （再実行されても同じ指示を二重に送らない）。送った発言と返事はスマホのチャット履歴にも残ります。
+- 時計は「スマホのアプリが入っていて、つながっている」ときだけ使えます。スマホでログインしていなければ、時計のホームに案内が出ます。
+- 時計の APK は PWA からは配布していません。開発者モードの時計へ `adb` で入れます（下記）。スマホと同じ署名鍵でないと
+  メッセージが届かないので、スマホが配布 APK（release 鍵）なら時計も同じ鍵で、debug 同士なら同じ PC の debug 鍵でビルドします。
+
+```sh
+# 時計: 設定 → システム → 情報 → ビルド番号を 7 回 → 開発者向けオプション → ワイヤレス デバッグ をオン
+adb pair <時計の IP>:<ペア設定ポート>     # 時計に出るコードを入力
+adb connect <時計の IP>:<ポート>
+scripts/run-build.sh clients/android/gradlew -p clients/android :wear:assembleDebug   # develop 上で（AGENTS.md）
+adb -s <時計の IP>:<ポート> install -r clients/android/wear/build/outputs/apk/debug/wear-debug.apk
+```
+
 ## 配布（PWA からダウンロード）
 
 本番デプロイ（`pnpm run deploy` = [`deploy/prod/deploy-develop.sh`](../../deploy/prod/deploy-develop.sh)）が APK もビルドして

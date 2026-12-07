@@ -14,6 +14,7 @@
 | 音声生成サーバー（GPU の無い端末向け） | `clients/pwa/server/tts/` | Node + onnxruntime-node（`yuuka-tts.service`） |
 | デスクトップクライアント | `clients/desktop/` | Rust / egui（開発中） |
 | Android クライアント（PWA と同じ機能のネイティブアプリ。APK は PWA の設定画面から DL） | `clients/android/` | Kotlin / Jetpack Compose |
+| Wear OS クライアント（Pixel Watch 等。音声の指示・会話・アラームの停止。スマホのアプリ経由で動く） | `clients/android/wear/` | Kotlin / Compose for Wear OS |
 
 - データは SQLite（`data/yuuka.db`）。Redis はセッションとキャッシュだけに使います。
 - ログインは OIDC です。標準の認証サーバーは sk-account です。

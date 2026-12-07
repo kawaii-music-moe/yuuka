@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 時計のアプリ（clients/android/wear）が、このスマホのアプリを見つけるための機能名（wear/WearProtocol.kt の CAPABILITY_PHONE）。 -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@array/android_wear_capabilities">
+    <string-array name="android_wear_capabilities" translatable="false">
+        <item>yuuka_phone</item>
+    </string-array>
+</resources>

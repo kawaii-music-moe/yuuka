@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import moe.kawaiimusic.agentdesk.R
 import moe.kawaiimusic.agentdesk.device.AppNotifications
+import moe.kawaiimusic.agentdesk.wear.WatchLink
 
 /**
  * 鳴っているアラーム（音・バイブ・全画面の通知）。停止かスヌーズ、または [AUTO_STOP_MS] で止まる。
@@ -67,6 +68,8 @@ class AlarmRingService : Service() {
         stopSound()
         _ringing.value = alarm
         startSound(alarm)
+        // 時計（clients/android/wear）も振動させ、時計から停止・スヌーズできるようにする。
+        WatchLink.alarmRinging(this, alarm)
         handler.removeCallbacks(autoStop)
         handler.postDelayed(autoStop, AUTO_STOP_MS)
         // 画面が消えていても、全画面の通知（AlarmActivity）が出る。出せない端末向けに直接も開く。
@@ -87,6 +90,7 @@ class AlarmRingService : Service() {
     private fun dismiss() {
         handler.removeCallbacks(autoStop)
         stopSound()
+        _ringing.value?.let { WatchLink.alarmStopped(this, it.id) }
         _ringing.value = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -163,6 +167,7 @@ class AlarmRingService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(autoStop)
         stopSound()
+        _ringing.value?.let { WatchLink.alarmStopped(this, it.id) }
         _ringing.value = null
         super.onDestroy()
     }
