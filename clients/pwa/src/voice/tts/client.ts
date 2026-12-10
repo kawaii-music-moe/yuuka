@@ -1,5 +1,5 @@
 /** 音声合成 Worker の窓口（メインスレッド側）。Worker は 1 つだけ作って使い回す。 */
-import type { SpeakerCondition, StageTimings } from "./pipeline";
+import type { StageTimings } from "./pipeline";
 import type { VoiceSpec, WorkerRequest, WorkerResponse } from "./protocol";
 
 export type ProbeResult = Extract<WorkerResponse, { type: "probe" }>;
@@ -20,13 +20,6 @@ export class IrodoriClient {
 	private readonly worker: Worker;
 	private nextId = 1;
 	private readonly pending = new Map<number, Pending>();
-	private readonly speakers = new Map<
-		number,
-		{
-			resolve: (speaker: SpeakerCondition) => void;
-			reject: (error: Error) => void;
-		}
-	>();
 	// 画面を開き直す・素早く行き来するなどで、同じ要求が重なることがある。どれも取りこぼさないよう配列で待つ。
 	/** probe は 1 要求につき 1 応答なので、届いた順に返す。 */
 	private readonly probeWaiters: ((result: ProbeResult) => void)[] = [];
@@ -73,12 +66,6 @@ export class IrodoriClient {
 				this.pending.get(message.id)?.resolve();
 				this.pending.delete(message.id);
 				break;
-			case "speaker":
-				this.speakers
-					.get(message.id)
-					?.resolve({ state: message.state, mask: message.mask });
-				this.speakers.delete(message.id);
-				break;
 			case "cleared":
 				this.clearWaiters.shift()?.();
 				break;
@@ -86,8 +73,6 @@ export class IrodoriClient {
 				if (message.id !== undefined) {
 					this.pending.get(message.id)?.reject(new Error(message.message));
 					this.pending.delete(message.id);
-					this.speakers.get(message.id)?.reject(new Error(message.message));
-					this.speakers.delete(message.id);
 				} else {
 					this.takeLoadWaiters().forEach((w) => {
 						w.reject(new Error(message.message));
@@ -144,33 +129,6 @@ export class IrodoriClient {
 			{ seed: 0, durationScale: 1 },
 			() => undefined,
 		);
-	}
-
-	/** 声のサンプル（48 kHz モノラル）から話者条件を作る。初回は専用のエンコーダ（約 55 MB）を取得する。 */
-	clone(audio: Float32Array): Promise<SpeakerCondition> {
-		return this.speakerRequest((id) =>
-			this.worker.postMessage(
-				{ type: "clone", id, audio } satisfies WorkerRequest,
-				[audio.buffer],
-			),
-		);
-	}
-
-	/** キャプションと声の番号から作る声の話者条件（保存用）。 */
-	design(caption: string, voiceSeed: number): Promise<SpeakerCondition> {
-		return this.speakerRequest((id) =>
-			this.send({ type: "design", id, caption, voiceSeed }),
-		);
-	}
-
-	private speakerRequest(
-		start: (id: number) => void,
-	): Promise<SpeakerCondition> {
-		const id = this.nextId++;
-		return new Promise((resolve, reject) => {
-			this.speakers.set(id, { resolve, reject });
-			start(id);
-		});
 	}
 
 	/** 合成中・待ち中の文をすべて取りやめる（それぞれ `done` で解決される）。 */

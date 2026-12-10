@@ -47,6 +47,14 @@ export function speakableText(markdown: string): string {
 		.trim();
 }
 
+/** 最後の読点（、，,）の位置。無ければ -1。 */
+const lastComma = (text: string) =>
+	Math.max(
+		text.lastIndexOf("、"),
+		text.lastIndexOf("，"),
+		text.lastIndexOf(","),
+	);
+
 /** 長い文を読点（なければ空白）の位置で、上限を超えない範囲でなるべく後ろで分ける。 */
 function splitLong(sentence: string, max: number): string[] {
 	const out: string[] = [];
@@ -54,11 +62,7 @@ function splitLong(sentence: string, max: number): string[] {
 	while ([...rest].length > max) {
 		const chars = [...rest];
 		const head = chars.slice(0, max).join("");
-		let cut = Math.max(
-			head.lastIndexOf("、"),
-			head.lastIndexOf("，"),
-			head.lastIndexOf(","),
-		);
+		let cut = lastComma(head);
 		if (cut < max / 3) cut = head.lastIndexOf(" ");
 		const at = cut >= max / 3 ? cut + 1 : head.length;
 		out.push(rest.slice(0, at).trim());
@@ -96,11 +100,7 @@ function splitFirst(sentence: string): string[] {
 	const chars = [...sentence];
 	if (chars.length <= FIRST_SENTENCE_CHARS) return [sentence];
 	const head = chars.slice(0, FIRST_SENTENCE_CHARS).join("");
-	const cut = Math.max(
-		head.lastIndexOf("、"),
-		head.lastIndexOf("，"),
-		head.lastIndexOf(","),
-	);
+	const cut = lastComma(head);
 	if (cut < MIN_SENTENCE_CHARS) return [sentence];
 	return [
 		sentence.slice(0, cut + 1).trim(),

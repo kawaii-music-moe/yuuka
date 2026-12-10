@@ -30,6 +30,14 @@ export type TtsSessions = {
 	decoder: Ort.InferenceSession;
 	speaker: Ort.InferenceSession;
 };
+/** 各セッションのモデルのファイル名（`<名前>.onnx`・ブラウザの Worker と音声生成サーバーで共通）。 */
+export const SESSION_FILES = {
+	cond: "cond_encoder",
+	duration: "duration",
+	dit: "dit_step",
+	decoder: "dacvae_decoder",
+	speaker: "speaker_encoder",
+} as const satisfies Record<keyof TtsSessions, string>;
 /** 声のサンプルを潜在表現にする DACVAE エンコーダ。サンプルから声を作るときだけ読み込む。 */
 export type EncoderSession = Ort.InferenceSession;
 /** 話者条件（話者エンコーダの出力。先頭は全体の平均トークン）。 */
@@ -56,6 +64,10 @@ const VOICE_SAMPLE_TEXT =
 	"こんにちは。今日もよろしくお願いします。わからないことがあれば、いつでも気軽に聞いてくださいね。";
 /** 最初の区切り（潜在フレーム数）。0.8 秒分で最初の音を早く出す。 */
 const FIRST_CHUNK = 20;
+
+/** キャプションと声の番号から作った声（{@link IrodoriTts.designVoice}）を使い回すときのキー。 */
+export const designedVoiceKey = (caption: string, voiceSeed: number) =>
+	`${voiceSeed}\u0000${caption.trim()}`;
 
 /** 区切りの範囲 [start, end)。最初は短く、以降は倍々（直前の区切りの再生中に次をデコードし終える）。 */
 export function decodePlan(
@@ -156,6 +168,22 @@ export class IrodoriTts {
 		return new this.ort.Tensor(type, data as Float32Array, dims);
 	}
 
+	/** 話者条件をモデルの入力（`speaker_state` と `speaker_mask`）にする。 */
+	private speakerTensors(speaker: SpeakerCondition) {
+		const length = speaker.mask.length;
+		return {
+			state: this.tensor("float32", speaker.state, [
+				1,
+				length,
+				this.config.speaker_dim,
+			]),
+			mask: this.tensor("bool", Uint8Array.from(speaker.mask, Number), [
+				1,
+				length,
+			]),
+		};
+	}
+
 	private async encode(ids: BigInt64Array, mask: Uint8Array) {
 		return this.sessions.cond.run({
 			input_ids: this.tensor("int64", ids, [1, ids.length]),
@@ -206,17 +234,7 @@ export class IrodoriTts {
 		const { text_state } = await this.encode(ids, mask);
 		const textMask = this.tensor("bool", mask, [1, mask.length]);
 		const cap = await this.caption(opts.caption.trim());
-		const spLen = opts.speaker.mask.length;
-		const spState = this.tensor("float32", opts.speaker.state, [
-			1,
-			spLen,
-			cfg.speaker_dim,
-		]);
-		const spMask = this.tensor(
-			"bool",
-			Uint8Array.from(opts.speaker.mask, Number),
-			[1, spLen],
-		);
+		const speaker = this.speakerTensors(opts.speaker);
 		const encode = now() - t0;
 		if (opts.isCancelled()) return undefined;
 
@@ -224,20 +242,12 @@ export class IrodoriTts {
 		// 長さは参照音声なし（キャプションだけ）の条件で予測する。v4.1-MF の長さ予測は参照音声を渡すと文の長さに
 		// ほぼ依らず 3.2〜3.6 秒前後を返し（上流の PyTorch でも同じ）、「はい。」が 3 秒になって余った時間に別の
 		// 言葉を話したり、長い文が早口になったりする。参照なしの予測は文の長さに沿う（はい。1.0 秒・了解です。1.4 秒）。
-		const noRefLen = this.noReference.mask.length;
+		const noReference = this.speakerTensors(this.noReference);
 		const { log_frames } = await this.sessions.duration.run({
 			text_state,
 			text_mask: textMask,
-			speaker_state: this.tensor("float32", this.noReference.state, [
-				1,
-				noRefLen,
-				cfg.speaker_dim,
-			]),
-			speaker_mask: this.tensor(
-				"bool",
-				Uint8Array.from(this.noReference.mask, Number),
-				[1, noRefLen],
-			),
+			speaker_state: noReference.state,
+			speaker_mask: noReference.mask,
 			caption_state: cap.state,
 			caption_mask: cap.mask,
 			duration_features: this.tensor(
@@ -273,8 +283,8 @@ export class IrodoriTts {
 				delta_t: this.tensor("float32", Float32Array.of(t - next), [1]),
 				text_state,
 				text_mask: textMask,
-				speaker_state: spState,
-				speaker_mask: spMask,
+				speaker_state: speaker.state,
+				speaker_mask: speaker.mask,
 				caption_state: cap.state,
 				caption_mask: cap.mask,
 			});
