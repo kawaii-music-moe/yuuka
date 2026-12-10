@@ -5,6 +5,7 @@ import { onMount } from "svelte";
 import { settingsApi } from "$lib/api/services";
 import { Button, confirmDialog, Icon } from "$lib/components/ui";
 import { pushToast, toastError } from "$lib/stores/toast";
+import { replaceQueryWithout } from "$lib/urlQuery";
 import LinkedAccountRow from "./LinkedAccountRow.svelte";
 
 let loaded = $state(false);
@@ -45,10 +46,7 @@ onMount(() => {
 	if (result && RESULTS[result]) {
 		const [message, kind] = RESULTS[result];
 		pushToast(message, kind);
-		params.delete("discord");
-		const query = params.toString();
-		const url = `${window.location.pathname}${query ? `?${query}` : ""}`;
-		window.history.replaceState(window.history.state, "", url);
+		replaceQueryWithout(params, ["discord"]);
 	}
 	load();
 });
