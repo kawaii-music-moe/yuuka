@@ -17,7 +17,7 @@ import UiButton from "@/components/UiButton.vue";
 import UiDialog from "@/components/UiDialog.vue";
 import { useAsyncState } from "@/composables/useAsyncState";
 import { localDateKey } from "@/utils/format";
-import { downscaleImage, readAsBase64 } from "@/utils/media";
+import { encodeForUpload } from "@/utils/media";
 import {
 	planTimeRange,
 	planTypeIcon,
@@ -129,13 +129,14 @@ async function saveRecord(form: TimelineRecordForm) {
 	try {
 		if (form.kind === "media") {
 			// 写真は送る前に縮小する（描画できない形式・動画はそのまま）。
-			const image = form.file.type.startsWith("image/")
-				? await downscaleImage(form.file, 2000)
-				: null;
+			const { base64, mimeType } = await encodeForUpload(
+				form.file,
+				form.file.type.startsWith("image/"),
+			);
 			await agentGateway.uploadTimelineMedia({
 				date: day.value,
-				base64: await readAsBase64(image ?? form.file),
-				mimeType: image ? "image/jpeg" : form.file.type,
+				base64,
+				mimeType,
 				title: form.title || undefined,
 				location: form.location || undefined,
 			});

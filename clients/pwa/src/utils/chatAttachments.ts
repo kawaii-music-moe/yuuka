@@ -1,6 +1,6 @@
 // チャットの添付ファイル（画像・音声・動画・PDF・テキスト）の検証と送信用の変換。
 import type { ChatAttachment } from "../api/contracts";
-import { downscaleImage, readAsBase64 } from "./media";
+import { encodeForUpload } from "./media";
 
 /** 1 回に添付できる数（サーバーの MAX_CHAT_ATTACHMENTS と同じ）。 */
 export const MAX_CHAT_ATTACHMENTS = 4;
@@ -9,8 +9,6 @@ export const MAX_CHAT_ATTACHMENT_BYTES = 7 * 1024 * 1024;
 /** ファイル選択で選べる形式。 */
 export const CHAT_ATTACHMENT_ACCEPT =
 	"image/*,audio/*,video/*,application/pdf,text/plain";
-
-const IMAGE_MAX_EDGE = 2000;
 
 /** 送信できる形式か（サーバーの CHAT_ATTACHMENT_MIME_* と同じ）。 */
 export const isSupportedChatAttachment = (mimeType: string) =>
@@ -53,18 +51,13 @@ export function chatAttachmentError(
 export async function prepareChatAttachment(
 	file: File,
 ): Promise<ChatAttachment> {
-	if (file.type.startsWith("image/") && file.type !== "image/gif") {
-		const resized = await downscaleImage(file, IMAGE_MAX_EDGE);
-		if (resized)
-			return {
-				name: `${file.name.replace(/\.[^.]+$/, "")}.jpg`,
-				mimeType: "image/jpeg",
-				dataBase64: await readAsBase64(resized),
-			};
-	}
+	const { base64, mimeType, resized } = await encodeForUpload(
+		file,
+		file.type.startsWith("image/") && file.type !== "image/gif",
+	);
 	return {
-		name: file.name,
-		mimeType: file.type,
-		dataBase64: await readAsBase64(file),
+		name: resized ? `${file.name.replace(/\.[^.]+$/, "")}.jpg` : file.name,
+		mimeType,
+		dataBase64: base64,
 	};
 }
