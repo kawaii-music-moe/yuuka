@@ -128,11 +128,11 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
     val current = Screen.fromRoute(entry?.destination?.route) ?: Screen.Chat
     val fromChat = entry?.arguments?.getString("from") == "chat"
     val context = LocalContext.current
-    val gateway = container.gateway
     // 送信中の自分の添付は端末のファイル（content://）のまま表示する。
     val resolveUrl: (String) -> String = { url ->
         if (url.startsWith("content:") || url.startsWith("file:")) url else container.api.resolve(url).toString()
     }
+    val openAdmin = { openInBrowser(context, resolveUrl("/manage/")) }
     val agents = container.agentStore
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -184,7 +184,7 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
                         agents.select(it)
                         closeDrawer()
                     },
-                    onAdmin = { openInBrowser(context, resolveUrl("/manage/")) },
+                    onAdmin = openAdmin,
                     onLogout = onLogout,
                 )
             }
@@ -239,7 +239,7 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
                     error = agentsError,
                     empty = agents.agents.isEmpty(),
                     onRetry = ::loadAgents,
-                    onAdmin = { openInBrowser(context, resolveUrl("/manage/")) },
+                    onAdmin = openAdmin,
                     modifier = Modifier.padding(padding),
                 )
             } else {

@@ -191,26 +191,26 @@ private fun AppUpdateSection() {
             val current = "バージョン ${updater.currentVersionName}（${updater.currentVersionCode}）"
             when (val s = state) {
                 UpdateState.Checking -> {
-                    Text(current, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Headline(current)
                     Hint("更新を確認しています…")
                 }
                 UpdateState.Unavailable -> {
-                    Text(current, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Headline(current)
                     Hint("サーバーに APK が置かれていません。")
                 }
                 is UpdateState.Failed -> {
-                    Text(current, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Headline(current)
                     ErrorText(s.message, Modifier.padding(top = 4.dp))
                 }
                 is UpdateState.Ready -> if (updater.isNewer(s.info)) {
-                    Text("新しいバージョンがあります", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Headline("新しいバージョンがあります")
                     Hint("$current → ${s.info.versionName}（${s.info.versionCode}・${formatBytes(s.info.size)}）")
                 } else {
-                    Text(current, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Headline(current)
                     Hint("最新です。")
                 }
                 is UpdateState.Downloading -> {
-                    Text("ダウンロード中…", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Headline("ダウンロード中…")
                     LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
             }
@@ -225,6 +225,11 @@ private fun AppUpdateSection() {
             else -> Unit
         }
     }
+}
+
+@Composable
+private fun Headline(text: String) {
+    Text(text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
 }
 
 @Composable
