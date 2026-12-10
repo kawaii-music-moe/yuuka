@@ -38,6 +38,7 @@ import { googleEnabled, googleGrantBody } from "$lib/googleAssign";
 import { INTEGRATED_SECTIONS } from "$lib/managementSections";
 import { isAdmin } from "$lib/stores/session";
 import { pushToast, toastError } from "$lib/stores/toast";
+import { replaceQueryWithout } from "$lib/urlQuery";
 import DiscordLinkCard from "./integrated/DiscordLinkCard.svelte";
 import IntCalendarsModal from "./integrated/IntCalendarsModal.svelte";
 import IntGrantChips from "./integrated/IntGrantChips.svelte";
@@ -123,14 +124,7 @@ $effect(() => {
 			(result === "success" ? "認可が完了しました。" : "認可に失敗しました。"),
 		result === "success" ? "success" : "error",
 	);
-	params.delete("mcp_oauth");
-	params.delete("message");
-	const q = params.toString();
-	history.replaceState(
-		history.state,
-		"",
-		`${window.location.pathname}${q ? `?${q}` : ""}`,
-	);
+	replaceQueryWithout(params, ["mcp_oauth", "message"]);
 });
 
 // Google の認可から戻ってきたとき（/integrated/accounts?oauth=...&msg=...）に結果を知らせ、クエリを消す。
@@ -150,14 +144,7 @@ $effect(() => {
 					"Google アカウントを連携できませんでした。"),
 		result === "success" ? "success" : "error",
 	);
-	params.delete("oauth");
-	params.delete("msg");
-	const q = params.toString();
-	history.replaceState(
-		history.state,
-		"",
-		`${window.location.pathname}${q ? `?${q}` : ""}`,
-	);
+	replaceQueryWithout(params, ["oauth", "msg"]);
 });
 
 // 初回・再表示時に取得。

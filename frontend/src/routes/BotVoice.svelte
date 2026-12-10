@@ -57,13 +57,7 @@ let busy = $state(""); // 実行中の操作（ボタンの無効化と表示に
 let playing = $state(false); // 音声を鳴らしている間（生成を終えた後）
 
 const botId = $derived($activeBot?.id ?? "");
-const canEdit = $derived(
-	isOwnerOrAdmin(
-		bot ?? undefined,
-		$currentUser?.discordId ?? "",
-		$currentUser?.role,
-	),
-);
+const canEdit = $derived(isOwnerOrAdmin(bot, $currentUser));
 const activeVoice = $derived(voices.find((v) => v.active));
 
 // 作成フォーム
@@ -90,10 +84,7 @@ $effect(() => {
 		const b = await fetchBotAttr(id);
 		if (id !== ($activeBot?.id ?? "")) return;
 		bot = b;
-		if (
-			b &&
-			isOwnerOrAdmin(b, $currentUser?.discordId ?? "", $currentUser?.role)
-		) {
+		if (b && isOwnerOrAdmin(b, $currentUser)) {
 			const [list, ready] = await Promise.all([
 				voiceApi.list(id).catch((err) => {
 					toastError(err, "声の一覧を読み込めませんでした。");

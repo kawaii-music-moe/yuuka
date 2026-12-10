@@ -7,20 +7,23 @@ import type { ContactView } from "$lib/api/types";
 import { Button, Modal } from "$lib/components/ui";
 import { openPicker } from "$lib/datePicker";
 
+/** 保存時に親へ渡す入力値。id があれば更新、無ければ新規。 */
+export interface ContactPayload {
+	id?: number;
+	name: string;
+	birthday: string;
+	relationship: string;
+	contactInfo: string;
+	notes: string;
+	tags: string[];
+}
+
 interface Props {
 	open?: boolean;
 	/** 編集対象。null なら新規追加。 */
 	editing?: ContactView | null;
 	/** 保存ハンドラ。親が API を叩き、成功時に open=false にする。 */
-	onsave: (payload: {
-		id?: number;
-		name: string;
-		birthday: string;
-		relationship: string;
-		contactInfo: string;
-		notes: string;
-		tags: string[];
-	}) => void;
+	onsave: (payload: ContactPayload) => void;
 }
 
 let { open = $bindable(false), editing = null, onsave }: Props = $props();
