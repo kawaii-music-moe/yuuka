@@ -149,32 +149,13 @@ impl GoogleHttpClient {
     /// # Errors
     /// 上流 HTTP 失敗 / `access_token` 不在時 [`GoogleError::Upstream`]。
     async fn refresh_access_token(&self, refresh_token: &str) -> Result<String, GoogleError> {
-        let form = [
-            ("client_id", self.client_id.as_str()),
-            ("client_secret", self.client_secret.as_str()),
-            ("refresh_token", refresh_token),
-            ("grant_type", "refresh_token"),
-        ];
-        let resp = self
-            .http
-            .post(TOKEN_ENDPOINT)
-            .form(&form)
-            .timeout(HTTP_TIMEOUT)
-            .send()
-            .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(GoogleError::Upstream(format!(
-                "token refresh status {}",
-                resp.status()
-            )));
-        }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        parse_access_token(&body)
-            .ok_or_else(|| GoogleError::Upstream("no access_token in refresh response".to_owned()))
+        exchange_refresh_token(
+            &self.http,
+            &self.client_id,
+            &self.client_secret,
+            refresh_token,
+        )
+        .await
     }
 
     /// アクセストークンで calendarList を取得し `CalendarSummary` へ写像する（`minAccessRole=writer`）。
@@ -238,6 +219,44 @@ fn encode_component(value: &str) -> String {
         }
     }
     out
+}
+
+/// リフレッシュトークンをアクセストークンへ交換する（POST `grant_type=refresh_token`）。
+/// [`GoogleHttpClient`] と Drive バックアップ（`crate::backup`）で共用する。
+///
+/// # Errors
+/// 上流 HTTP 失敗 / `access_token` 不在時 [`GoogleError::Upstream`]。
+pub(crate) async fn exchange_refresh_token(
+    http: &reqwest::Client,
+    client_id: &str,
+    client_secret: &str,
+    refresh_token: &str,
+) -> Result<String, GoogleError> {
+    let form = [
+        ("client_id", client_id),
+        ("client_secret", client_secret),
+        ("refresh_token", refresh_token),
+        ("grant_type", "refresh_token"),
+    ];
+    let resp = http
+        .post(TOKEN_ENDPOINT)
+        .form(&form)
+        .timeout(HTTP_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| GoogleError::Upstream(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(GoogleError::Upstream(format!(
+            "token refresh status {}",
+            resp.status()
+        )));
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| GoogleError::Upstream(e.to_string()))?;
+    parse_access_token(&body)
+        .ok_or_else(|| GoogleError::Upstream("no access_token in refresh response".to_owned()))
 }
 
 /// トークン応答 JSON から `access_token` を抜く（`None` = 不在/非文字列）。
