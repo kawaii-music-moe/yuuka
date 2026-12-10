@@ -114,7 +114,7 @@ class WatchChatViewModel(private val app: Application, val mode: ChatMode) : And
                 val status = incoming.status
                 if (status.requestId != pendingId) return
                 if (status.state != WatchChatStatus.ACCEPTED) {
-                    fail(status.requestId, status.message ?: "送れませんでした。")
+                    fail(status.requestId, status.failureMessage)
                     return
                 }
                 watchdog?.cancel()
@@ -164,7 +164,7 @@ class WatchChatViewModel(private val app: Application, val mode: ChatMode) : And
 
     override fun onCleared() {
         // 待っている返事は、届いたら通知で出す（WatchListenerService）。
-        pendingId?.let { WatchBus.awaiting -= it }
+        forgetPending()
         speaker.shutdown()
         super.onCleared()
     }

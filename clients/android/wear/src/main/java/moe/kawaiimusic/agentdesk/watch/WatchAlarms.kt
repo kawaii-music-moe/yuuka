@@ -13,6 +13,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** 画面と通知に出すアラームの名前（名前が無ければ「アラーム」）。 */
+internal val WatchAlarm.displayLabel: String
+    get() = label.ifBlank { "アラーム" }
+
 /**
  * スマホで鳴っているアラームを時計でも知らせる（振動・全画面・通知の「停止」「スヌーズ」）。
  *
@@ -104,7 +108,7 @@ object WatchAlarms {
     private fun notification(context: Context, alarm: WatchAlarm) =
         NotificationCompat.Builder(context, WatchNotifications.CHANNEL_ALARM)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(alarm.label.ifBlank { "アラーム" })
+            .setContentTitle(alarm.displayLabel)
             .setContentText(alarm.time)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -115,7 +119,7 @@ object WatchAlarms {
                     context,
                     0,
                     AlarmActivity.intent(context, alarm),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    WatchNotifications.PENDING_FLAGS,
                 ),
                 true,
             )

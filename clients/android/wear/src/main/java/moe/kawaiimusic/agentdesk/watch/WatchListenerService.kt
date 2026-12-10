@@ -17,7 +17,7 @@ class WatchListenerService : WearableListenerService() {
                 if (status.requestId in WatchBus.awaiting) {
                     WatchBus.emit(ChatIncoming.Status(status))
                 } else if (status.state == WatchChatStatus.ERROR) {
-                    WatchNotifications.chatError(this, status.message ?: "送れませんでした。")
+                    WatchNotifications.chatError(this, status.failureMessage)
                 }
             }
             WearPaths.CHAT_REPLY -> decode(WatchChatReply.serializer(), event.data)?.let { reply ->

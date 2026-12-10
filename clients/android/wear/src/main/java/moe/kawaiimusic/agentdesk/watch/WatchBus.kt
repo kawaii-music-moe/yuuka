@@ -14,6 +14,10 @@ sealed interface ChatIncoming {
     data class Reply(val reply: WatchChatReply) : ChatIncoming
 }
 
+/** 送れなかった知らせに出す文（スマホが理由を付けていなければ決まった文）。 */
+internal val WatchChatStatus.failureMessage: String
+    get() = message ?: "送れませんでした。"
+
 /**
  * [WatchListenerService]（メッセージの受け口）から画面への受け渡し（同じプロセスの中だけ）。
  */

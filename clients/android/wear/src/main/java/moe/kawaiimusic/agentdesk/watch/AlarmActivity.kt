@@ -64,7 +64,7 @@ class AlarmActivity : ComponentActivity() {
                 ) {
                     Text(current.time, fontSize = 40.sp, fontWeight = FontWeight.Light)
                     Text(
-                        current.label.ifBlank { "アラーム" },
+                        current.displayLabel,
                         style = MaterialTheme.typography.body2,
                         color = MaterialTheme.colors.onSurfaceVariant,
                         textAlign = TextAlign.Center,
