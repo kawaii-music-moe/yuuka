@@ -68,9 +68,7 @@ const isAssistant = $derived(
 const showToken = $derived(!(isSystemDefaultBot(botId) && !$isAdmin));
 // 招待リンク: owner|Admin かつ非デフォルト Bot（旧 BotConfig の showOwnerCards）。
 const showInvite = $derived(
-	!!bot &&
-		!isDefaultBot(botId) &&
-		isOwnerOrAdmin(bot, $currentUser?.discordId ?? "", $currentUser?.role),
+	!!bot && !isDefaultBot(botId) && isOwnerOrAdmin(bot, $currentUser),
 );
 
 // activeBot 変更で Bot 属性と assistant-config を再取得。

@@ -6,7 +6,7 @@
 // 共通の $lib/api/types に無い、この2タブ固有の形状をここに集約する（芋づる fetch のためのユーティリティ含む）。
 // ─────────────────────────────────────────────────────────────────────────────
 
-import type { Bot } from "$lib/stores/activeBot";
+import type { SessionUser } from "$lib/stores/session";
 
 /** system_default / bot_default_* は属性系カードを owner/Admin 限定表示にするための判定。 */
 export function isSystemDefaultBot(botId: string | undefined | null): boolean {
@@ -72,18 +72,6 @@ export interface BotListResp {
 	success: boolean;
 	message?: string;
 	bots?: BotAttrView[];
-}
-
-// ── /api/bots/presets ─────────────────────────────────────────────────────────
-export interface PresetItem {
-	id: string;
-	displayName: string;
-	capabilities: string[];
-}
-export interface PresetsResp {
-	success: boolean;
-	message?: string;
-	presets?: PresetItem[];
 }
 
 // ── /api/bots/modules ─────────────────────────────────────────────────────────
@@ -247,15 +235,9 @@ export function guildOptions(
 
 /** owner/Admin 判定用のヘルパ。activeBot には user_id が無いため /api/bots の結果と突き合わせる。 */
 export function isOwnerOrAdmin(
-	bot: BotAttrView | undefined,
-	activeUserId: string,
-	role: "user" | "admin" | undefined,
+	bot: BotAttrView | null | undefined,
+	user: SessionUser,
 ): boolean {
-	if (role === "admin") return true;
-	return !!bot && bot.user_id === activeUserId;
-}
-
-/** activeBot ストアの Bot（null 可）から id を安全に取り出す。 */
-export function botIdOf(b: Bot): string | undefined {
-	return b?.id;
+	if (user?.role === "admin") return true;
+	return !!bot && bot.user_id === (user?.discordId ?? "");
 }
