@@ -13,14 +13,8 @@ import {
 	type ModelManifest,
 	removeStaleVersions,
 } from "./modelStore";
-import {
-	type EncoderSession,
-	IrodoriTts,
-	type SpeakerCondition,
-	type TtsConfig,
-} from "./pipeline";
+import { IrodoriTts, type SpeakerCondition, type TtsConfig } from "./pipeline";
 import type { VoiceSpec, WorkerRequest, WorkerResponse } from "./protocol";
-import { prepareReference } from "./referenceAudio";
 import {
 	createTokenizers,
 	type IrodoriTokenizerExtra,
@@ -64,22 +58,17 @@ let loadedSessions: ort.InferenceSession[] = [];
 let loading: Promise<string> | undefined;
 /** cancel のたびに進める。古い世代の合成は打ち切る。 */
 let epoch = 0;
-type Job =
-	| {
-			kind: "speak";
-			id: number;
-			text: string;
-			voice: VoiceSpec;
-			seed: number;
-			durationScale: number;
-			epoch: number;
-	  }
-	| { kind: "clone"; id: number; audio: Float32Array }
-	| { kind: "design"; id: number; caption: string; voiceSeed: number };
+type Job = {
+	id: number;
+	text: string;
+	voice: VoiceSpec;
+	seed: number;
+	durationScale: number;
+	epoch: number;
+};
 const queue: Job[] = [];
 /** キャプションと声の番号から作った声。返答の全文を同じ声で読むために使い回す。 */
 const designed = new Map<string, SpeakerCondition>();
-let encoder: Promise<EncoderSession> | undefined;
 
 async function speakerFor(
 	engine: IrodoriTts,
@@ -95,31 +84,6 @@ async function speakerFor(
 	return speaker;
 }
 
-/** 声のサンプル用エンコーダ（約 55 MB）。初めて使うときに取得して保存する。 */
-function loadEncoder(): Promise<EncoderSession> {
-	encoder ??= (async () => {
-		if (!manifest) throw new Error("音声モデルが読み込まれていません");
-		const name = "dacvae_encoder";
-		const model = await loadModelFile(
-			manifest,
-			`${name}.onnx`,
-			() => undefined,
-		);
-		const data = await loadModelFile(
-			manifest,
-			`${name}.onnx.data`,
-			() => undefined,
-		);
-		return ort.InferenceSession.create(model, {
-			...SESSION_OPTIONS,
-			externalData: [{ path: `${name}.onnx.data`, data }],
-		});
-	})().catch((error) => {
-		encoder = undefined;
-		throw error;
-	});
-	return encoder;
-}
 let running = false;
 
 const post = (message: WorkerResponse, transfer: Transferable[] = []) =>
@@ -284,16 +248,12 @@ async function unload() {
 	const pending = loading;
 	loading = undefined;
 	await pending?.catch(() => undefined);
-	const sessions = [
-		...loadedSessions,
-		...(encoder ? [await encoder.catch(() => undefined)] : []),
-	];
+	const sessions = loadedSessions;
 	loadedSessions = [];
-	encoder = undefined;
 	tts = undefined;
 	designed.clear();
 	await Promise.all(
-		sessions.map((session) => session?.release().catch(() => undefined)),
+		sessions.map((session) => session.release().catch(() => undefined)),
 	);
 }
 
@@ -303,30 +263,6 @@ async function drain() {
 	try {
 		for (let job = queue.shift(); job; job = queue.shift()) {
 			const current = job;
-			if (current.kind === "clone" || current.kind === "design") {
-				try {
-					if (!tts) throw new Error("音声モデルが読み込まれていません");
-					const speaker =
-						current.kind === "clone"
-							? await tts.cloneVoice(
-									await loadEncoder(),
-									prepareReference(current.audio),
-								)
-							: await speakerFor(tts, {
-									kind: "design",
-									caption: current.caption,
-									voiceSeed: current.voiceSeed,
-								});
-					// design の結果はキャッシュと共有しているので、複製を渡す。
-					const state = speaker.state.slice();
-					post({ type: "speaker", id: current.id, state, mask: speaker.mask }, [
-						state.buffer,
-					]);
-				} catch (error) {
-					post({ type: "error", id: current.id, message: errorMessage(error) });
-				}
-				continue;
-			}
 			if (!tts || current.epoch !== epoch) {
 				post({ type: "done", id: current.id });
 				continue;
@@ -381,20 +317,7 @@ scope.onmessage = (event) => {
 			break;
 		}
 		case "speak":
-			queue.push({ ...message, kind: "speak", epoch });
-			void drain();
-			break;
-		case "clone":
-			queue.push({ kind: "clone", id: message.id, audio: message.audio });
-			void drain();
-			break;
-		case "design":
-			queue.push({
-				kind: "design",
-				id: message.id,
-				caption: message.caption,
-				voiceSeed: message.voiceSeed,
-			});
+			queue.push({ ...message, epoch });
 			void drain();
 			break;
 		case "cancel":

@@ -4,13 +4,10 @@
  * 届くので、届いた分から鳴らす。
  */
 import type { ChunkPlayer, ReplySpeaker, SpeechStats } from "./speaker";
-import type { SpeakerCondition } from "./tts/pipeline";
 import type { VoiceSpec } from "./tts/protocol";
 import { REFERENCE_SAMPLE_RATE } from "./tts/referenceAudio";
 
 const BASE = "/api/client/tts";
-/** サーバーに送る声のサンプルの上限（秒）。16 bit で約 5.8 MB（本体の本文上限 10 MB に収まる）。 */
-export const SERVER_SAMPLE_MAX_SECONDS = 60;
 /** これだけ溜まったら鳴らす（細かすぎる区切りで再生が途切れないように）。 */
 const MIN_PLAY_SAMPLES = REFERENCE_SAMPLE_RATE / 4;
 
@@ -45,25 +42,6 @@ function toBase64(bytes: Uint8Array): string {
 	return btoa(binary);
 }
 
-function fromBase64(text: string): Uint8Array {
-	return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
-}
-
-const speakerFromWire = (body: {
-	stateBase64: string;
-	mask: boolean[];
-}): SpeakerCondition => {
-	const bytes = fromBase64(body.stateBase64);
-	return {
-		state: new Float32Array(
-			bytes.buffer,
-			bytes.byteOffset,
-			bytes.byteLength / 4,
-		),
-		mask: body.mask,
-	};
-};
-
 /** サーバーでの音声生成が使えるか（設定されていて、音声生成サーバーが動いているか）。 */
 export async function serverTtsAvailable(): Promise<boolean> {
 	try {
@@ -71,34 +49,6 @@ export async function serverTtsAvailable(): Promise<boolean> {
 	} catch {
 		return false;
 	}
-}
-
-/** キャプションと声の番号から作る声の話者条件（保存用）。 */
-export async function serverDesign(
-	caption: string,
-	voiceSeed: number,
-): Promise<SpeakerCondition> {
-	const res = await post("design", { caption, voiceSeed });
-	if (!res.ok) throw await failure(res, "サーバーで声を作れませんでした");
-	return speakerFromWire(await res.json());
-}
-
-/** 声のサンプル（48 kHz モノラル）から話者条件を作る。長いサンプルは先頭 60 秒だけ使う。 */
-export async function serverClone(
-	mono48k: Float32Array,
-): Promise<SpeakerCondition> {
-	const samples = mono48k.subarray(
-		0,
-		SERVER_SAMPLE_MAX_SECONDS * REFERENCE_SAMPLE_RATE,
-	);
-	const pcm = new Int16Array(samples.length);
-	for (let i = 0; i < samples.length; i++)
-		pcm[i] = Math.round(Math.max(-1, Math.min(1, samples[i])) * 0x7fff);
-	const res = await post("clone", {
-		pcmBase64: toBase64(new Uint8Array(pcm.buffer)),
-	});
-	if (!res.ok) throw await failure(res, "サーバーで声を作れませんでした");
-	return speakerFromWire(await res.json());
 }
 
 type WireVoice =

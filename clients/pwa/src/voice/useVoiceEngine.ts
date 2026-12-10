@@ -1,11 +1,6 @@
 import { computed, onScopeDispose, type Ref, ref } from "vue";
 import { type EngineStatus, usesIrodori } from "./engineStatus";
-import {
-	ServerSpeaker,
-	serverClone,
-	serverDesign,
-	serverTtsAvailable,
-} from "./serverTts";
+import { ServerSpeaker, serverTtsAvailable } from "./serverTts";
 import {
 	BrowserSpeaker,
 	ChunkPlayer,
@@ -13,7 +8,6 @@ import {
 	type ReplySpeaker,
 } from "./speaker";
 import { irodoriClient } from "./tts/client";
-import type { SpeakerCondition } from "./tts/pipeline";
 import type { VoiceSpec } from "./tts/protocol";
 
 export type VoiceEngineOptions = {
@@ -128,24 +122,6 @@ export function useVoiceEngine(options: VoiceEngineOptions) {
 	/** ユーザー操作の中で音を鳴らせる状態にしておく（自動再生の制限）。 */
 	const unlockAudio = () => player.unlock().catch(() => undefined);
 
-	/** 声のサンプル（48 kHz モノラル）から話者条件を作る（この端末で作れればこの端末で、無ければサーバーで）。 */
-	function clone(audio: Float32Array): Promise<SpeakerCondition> {
-		// 送ると Worker に移るので、やり直せるよう複製を渡す。
-		return status.value.kind === "ready"
-			? client.clone(audio.slice())
-			: serverClone(audio);
-	}
-
-	/** 特徴（キャプション）と声の番号から話者条件を作る。 */
-	function design(
-		caption: string,
-		voiceSeed: number,
-	): Promise<SpeakerCondition> {
-		return status.value.kind === "ready"
-			? client.design(caption, voiceSeed)
-			: serverDesign(caption, voiceSeed);
-	}
-
 	return {
 		status,
 		serverAvailable,
@@ -156,7 +132,5 @@ export function useVoiceEngine(options: VoiceEngineOptions) {
 		check,
 		clearStoredModel,
 		unlockAudio,
-		clone,
-		design,
 	};
 }
