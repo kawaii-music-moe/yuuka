@@ -33,12 +33,16 @@ const listChatMessages = (date?: string) =>
 			: "/api/client/chat/messages",
 	);
 // 応答待ちのポーリング: sinceId より後の発言を日付に関係なく取る（0 時をまたいだ応答も拾う）。
-const listChatMessagesAfter = (sinceId: string) => () =>
-	clientRequest<ChatMessage[]>(
-		`/api/client/chat/messages?sinceId=${encodeURIComponent(sinceId)}`,
-	);
-const getChatActivity = () =>
-	clientRequest<ChatActivity>("/api/client/chat/activity");
+const pollReply = (sinceId: string, options?: ChatWaitOptions) =>
+	pollForChatReply({
+		listMessages: () =>
+			clientRequest<ChatMessage[]>(
+				`/api/client/chat/messages?sinceId=${encodeURIComponent(sinceId)}`,
+			),
+		getActivity: () => clientRequest<ChatActivity>("/api/client/chat/activity"),
+		sinceId,
+		...options,
+	});
 
 // デイリータイムラインは管理画面と同じ `/api/timeline/*`（`{ success, ... }` の封筒・`?botId=` で Bot を選ぶ）。
 const timelinePost = async (path: string, body: unknown) => {
@@ -117,12 +121,7 @@ export const httpAgentGateway: AgentGateway = {
 				signal: options?.signal,
 			},
 		);
-		return pollForChatReply({
-			listMessages: listChatMessagesAfter(accepted.sinceId),
-			getActivity: getChatActivity,
-			sinceId: accepted.sinceId,
-			...options,
-		});
+		return pollReply(accepted.sinceId, options);
 	},
 	cancelChatTurn: async () =>
 		(
@@ -131,12 +130,7 @@ export const httpAgentGateway: AgentGateway = {
 			})
 		).cancelled,
 	waitForChatReply: (sinceId: string, options?: ChatWaitOptions) =>
-		pollForChatReply({
-			listMessages: listChatMessagesAfter(sinceId),
-			getActivity: getChatActivity,
-			sinceId,
-			...options,
-		}),
+		pollReply(sinceId, options),
 	getTimelineDay: async (date: string) => {
 		const { blocks, records } = await clientRequest<TimelineDay>(
 			`/api/timeline/day?date=${encodeURIComponent(date)}`,

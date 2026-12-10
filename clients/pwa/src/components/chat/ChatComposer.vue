@@ -50,6 +50,19 @@ const canListen = speechInputAvailable();
 const listening = ref(false);
 let listenAbort: AbortController | undefined;
 let unmounted = false;
+/** 1 回の発話を聞き取る。話している途中の文字は入力欄に出す（`listenAbort` で止めると、そこまでの文字で終わる）。 */
+function listen(): Promise<string> {
+	listening.value = true;
+	listenAbort = new AbortController();
+	return listenOnce({
+		signal: listenAbort.signal,
+		onInterim: (interim) => {
+			draft.value = interim;
+		},
+	});
+}
+const listenError = (cause: unknown) =>
+	cause instanceof Error ? cause.message : "音声を聞き取れませんでした。";
 async function toggleListening() {
 	// 聞き取り中にもう一度押したら、そこまでの文字で送る。
 	if (listening.value) {
@@ -58,15 +71,8 @@ async function toggleListening() {
 	}
 	if (props.disabled) return;
 	error.value = "";
-	listening.value = true;
-	listenAbort = new AbortController();
 	try {
-		const text = await listenOnce({
-			signal: listenAbort.signal,
-			onInterim: (interim) => {
-				draft.value = interim;
-			},
-		});
+		const text = await listen();
 		if (unmounted) return;
 		listening.value = false;
 		draft.value = text;
@@ -74,8 +80,7 @@ async function toggleListening() {
 	} catch (cause) {
 		if (unmounted) return;
 		draft.value = "";
-		error.value =
-			cause instanceof Error ? cause.message : "音声を聞き取れませんでした。";
+		error.value = listenError(cause);
 	} finally {
 		listening.value = false;
 		listenAbort = undefined;
@@ -139,14 +144,7 @@ async function startHandsFree() {
 	await replySpeaker.unlock();
 	try {
 		while (handsFree.value === "listening") {
-			listening.value = true;
-			listenAbort = new AbortController();
-			const text = await listenOnce({
-				signal: listenAbort.signal,
-				onInterim: (interim) => {
-					draft.value = interim;
-				},
-			});
+			const text = await listen();
 			listening.value = false;
 			listenAbort = undefined;
 			if (unmounted || phaseNow() !== "listening") {
@@ -178,8 +176,7 @@ async function startHandsFree() {
 	} catch (cause) {
 		if (unmounted) return;
 		draft.value = "";
-		error.value =
-			cause instanceof Error ? cause.message : "音声を聞き取れませんでした。";
+		error.value = listenError(cause);
 		dispatch({ type: "error" });
 	} finally {
 		listening.value = false;
