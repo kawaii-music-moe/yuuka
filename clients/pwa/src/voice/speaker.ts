@@ -25,11 +25,14 @@ export class ChunkPlayer {
 	private nextStart = 0;
 	private readonly sources = new Set<AudioBufferSourceNode>();
 	private idleWaiters: (() => void)[] = [];
+	private closed = false;
 	/** 再生が途切れた（次の音が間に合わなかった）合計秒数。 */
 	stallSec = 0;
 
 	/** ユーザー操作の中で呼ぶ（自動再生の制限で、操作なしに作った AudioContext は鳴らない）。 */
 	async unlock() {
+		// 閉じた後（画面を離れた後）に届いた呼び出しで AudioContext を作り直さない。
+		if (this.closed) return;
 		this.ctx ??= new AudioContext({ sampleRate: 48000 });
 		if (this.ctx.state !== "running") await this.ctx.resume();
 	}
@@ -77,6 +80,19 @@ export class ChunkPlayer {
 		this.sources.clear();
 		this.nextStart = 0;
 		this.flushIdle();
+	}
+
+	/**
+	 * 再生を止め、AudioContext を閉じる（画面を離れるとき）。AudioContext はオーディオスレッドと出力を
+	 * 持ち続け、ブラウザによっては同時に作れる数に上限があるので、使い終えたら必ず閉じる（#331）。
+	 * 閉じた後は {@link unlock} しても作り直さない。
+	 */
+	close() {
+		this.closed = true;
+		this.stop();
+		const ctx = this.ctx;
+		this.ctx = undefined;
+		if (ctx && ctx.state !== "closed") void ctx.close().catch(() => undefined);
 	}
 
 	private flushIdle() {
