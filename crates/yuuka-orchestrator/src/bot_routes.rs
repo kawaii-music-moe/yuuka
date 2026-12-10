@@ -28,6 +28,7 @@ use yuuka_web::{has_bot_access, AppState, AuthenticatedUser, Db};
 use crate::bot_repo::{self, BotDetail};
 use crate::discord_live::{DiscordLive, NullDiscordLive};
 use crate::preset::{self, BotPresetId};
+use crate::route_util::str_field;
 
 /// Bot ランタイムのシーム（稼働状態の問い合わせ + カスタム Bot の停止・Node の `client`/`customClients`）。
 pub trait BotViewRuntime: Send + Sync {
@@ -485,20 +486,7 @@ fn new_bot_id() -> String {
     let mut b = [0u8; 16];
     // CSPRNG 失敗は実質起こらない（起きたら固定バイトで継続＝衝突は UNIQUE 制約が拾う）。
     let _ = getrandom::getrandom(&mut b);
-    b[6] = (b[6] & 0x0f) | 0x40; // version 4
-    b[8] = (b[8] & 0x3f) | 0x80; // variant 10
-    format!(
-        "bot_{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
-    )
-}
-
-fn str_field(body: &Value, key: &str) -> String {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_owned()
+    yuuka_types::bot_id_from_random(b)
 }
 
 #[cfg(test)]

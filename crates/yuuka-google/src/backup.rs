@@ -42,8 +42,6 @@ const UPLOAD_ENDPOINT: &str =
     "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id%2CwebViewLink";
 /// Drive ファイル一覧エンドポイント（`drive.files.list`）。
 const FILES_ENDPOINT: &str = "https://www.googleapis.com/drive/v3/files";
-/// トークンリフレッシュエンドポイント（`GoogleHttpClient` と同一）。
-const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 
 /// ユーザーデータが分離されているテーブル群（Node `USER_SCOPED_TABLES`・backupService.ts:29-49）。
 ///
@@ -214,37 +212,18 @@ impl GoogleBackupClient {
         self.refresh_access_token(&refresh).await
     }
 
-    /// リフレッシュトークンをアクセストークンへ交換する（`GoogleHttpClient::refresh_access_token` と同一）。
+    /// リフレッシュトークンをアクセストークンへ交換する（`GoogleHttpClient` と同じ実装を共用）。
     ///
     /// # Errors
     /// 上流 HTTP 失敗 / `access_token` 不在時 [`GoogleError::Upstream`]。
     async fn refresh_access_token(&self, refresh_token: &str) -> Result<String, GoogleError> {
-        let form = [
-            ("client_id", self.client_id.as_str()),
-            ("client_secret", self.client_secret.as_str()),
-            ("refresh_token", refresh_token),
-            ("grant_type", "refresh_token"),
-        ];
-        let resp = self
-            .http
-            .post(TOKEN_ENDPOINT)
-            .form(&form)
-            .timeout(HTTP_TIMEOUT)
-            .send()
-            .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(GoogleError::Upstream(format!(
-                "token refresh status {}",
-                resp.status()
-            )));
-        }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        parse_access_token(&body)
-            .ok_or_else(|| GoogleError::Upstream("no access_token in refresh response".to_owned()))
+        crate::http::exchange_refresh_token(
+            &self.http,
+            &self.client_id,
+            &self.client_secret,
+            refresh_token,
+        )
+        .await
     }
 
     /// ZIP バイト列を Drive へ multipart アップロードする（Node `uploadToGoogleDrive`＝`drive.files.create`）。
@@ -816,15 +795,6 @@ fn drive_metadata_json(file_name: &str, folder_id: Option<&str>) -> String {
         );
     }
     serde_json::Value::Object(meta).to_string()
-}
-
-/// トークン応答 JSON から `access_token` を抜く（`GoogleHttpClient::parse_access_token` と同一規則）。
-fn parse_access_token(body: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    value
-        .get("access_token")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
 }
 
 /// `files.create` 応答 JSON から `webViewLink` を抜く（不在は空文字・Node `data.webViewLink || ""`）。

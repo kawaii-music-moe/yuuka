@@ -741,21 +741,7 @@ fn sql(e: rusqlite::Error) -> String {
 fn new_bot_id() -> Result<String, String> {
     let mut b = [0u8; 16];
     getrandom::getrandom(&mut b).map_err(|e| format!("乱数を取得できません: {e}"))?;
-    if let Some(v) = b.get_mut(6) {
-        *v = (*v & 0x0f) | 0x40;
-    }
-    if let Some(v) = b.get_mut(8) {
-        *v = (*v & 0x3f) | 0x80;
-    }
-    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    Ok(format!(
-        "bot_{}-{}-{}-{}-{}",
-        hex.get(0..8).unwrap_or_default(),
-        hex.get(8..12).unwrap_or_default(),
-        hex.get(12..16).unwrap_or_default(),
-        hex.get(16..20).unwrap_or_default(),
-        hex.get(20..32).unwrap_or_default()
-    ))
+    Ok(yuuka_types::bot_id_from_random(b))
 }
 
 fn print_report(report: &Report, opts: &Options, secretary_id: &str) {

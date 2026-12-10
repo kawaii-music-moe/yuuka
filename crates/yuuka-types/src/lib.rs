@@ -9,9 +9,11 @@
 
 pub mod dto;
 pub mod envelope;
+pub mod ids;
 
 pub use dto::{BotSummary, MeData, Role, SessionUser};
 pub use envelope::{EmptyData, Envelope};
+pub use ids::bot_id_from_random;
 
 use std::path::Path;
 

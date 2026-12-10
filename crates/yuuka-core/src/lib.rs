@@ -19,6 +19,8 @@ pub mod secrets;
 pub mod telemetry;
 pub mod time;
 pub mod tool;
+/// ツール実装で共通の引数読み取り・結果整形ヘルパー。
+pub mod tool_args;
 
 // よく使う型を crate ルートへ再エクスポート（feature crate の import を短くする）。
 pub use action_history::{ActionRecorder, RecordedAction};

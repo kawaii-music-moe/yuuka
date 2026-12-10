@@ -27,6 +27,7 @@ use yuuka_discord::{DecidedRequest, DmMessageRef, MemberDecision, MemberDmSender
 use yuuka_web::{AppState, AuthenticatedUser, Db};
 
 use crate::bot_repo::{self, DecideDeny, MemberRequestRow, SubmitDeny};
+use crate::route_util::{is_snowflake, ok_message};
 
 /// Discord 未配線時の既定 DM sender（no-op・常に未送信）。
 pub struct NullMemberDmSender;
@@ -313,12 +314,6 @@ async fn decide(
 
 // ─── ヘルパ ──────────────────────────────────────────────────────────────────
 
-/// `^\d{5,25}$`（Node `isSnowflake`）。
-fn is_snowflake(value: &str) -> bool {
-    let len = value.len();
-    (5..=25).contains(&len) && value.bytes().all(|b| b.is_ascii_digit())
-}
-
 /// `parseInt(s, 10)` の簡約（trim 後・先頭符号 + 連続 10 進数字）。
 fn parse_int(s: &str) -> Option<i64> {
     let mut buf = String::new();
@@ -346,14 +341,6 @@ fn member_request_json(r: &MemberRequestRow, bot_name: &str) -> Value {
         "updated_at": r.updated_at,
         "bot_name": bot_name,
     })
-}
-
-fn ok_message(message: &str) -> Response {
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "message": message })),
-    )
-        .into_response()
 }
 
 #[cfg(test)]

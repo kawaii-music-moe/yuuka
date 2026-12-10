@@ -27,7 +27,8 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use yuuka_core::datetime::input_to_db_jst;
 use yuuka_core::tool::FunctionDeclaration;
-use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome, UserScope};
+use yuuka_core::tool_args::{arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of};
+use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::Db;
 
 use yuuka_google::CalendarEventsPort;
@@ -72,52 +73,6 @@ pub fn tools_with_calendar(
             calendar,
         }),
     ])
-}
-
-// ─── 共通ヘルパ（todo/tools.rs と同一規約） ────────────────────────────────────
-
-/// `{success:true, message, ...extra}`（Node `ok(msg, extra)`）。
-fn ok_payload(message: impl Into<String>, extra: Value) -> Value {
-    let mut obj = serde_json::Map::new();
-    obj.insert("success".to_owned(), Value::Bool(true));
-    obj.insert("message".to_owned(), Value::String(message.into()));
-    if let Value::Object(map) = extra {
-        for (k, v) in map {
-            obj.insert(k, v);
-        }
-    }
-    Value::Object(obj)
-}
-
-/// `{success:false, message}`（Node `fail(msg)`）。実行エラーではなく「妥当だが失敗」な結果。
-fn fail_payload(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-/// ctx からデータ分離スコープを組む。
-fn scope_of(ctx: &ToolContext) -> UserScope {
-    UserScope::new(ctx.user_id.clone(), ctx.bot_id.clone())
-}
-
-/// `asOptionalString`（trim 後空なら None）。
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// 数値、または数値文字列を i64 へ（Node `Number(...)` の整数版・`Number.isInteger` 相当）。
-fn arg_i64(args: &Value, key: &str) -> Option<i64> {
-    let v = args.get(key)?;
-    v.as_i64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
-}
-
-/// DB・サービスの失敗をツール実行エラーへ（握り潰さず Gemini へ `{success:false}` として返る・§8.4）。
-fn exec_err(e: impl std::fmt::Display) -> ToolError {
-    ToolError::Execution(e.to_string())
 }
 
 // ─── addSchedule ─────────────────────────────────────────────────────────────
@@ -360,7 +315,7 @@ mod tests {
     use yuuka_test_support::TestDb;
 
     use rusqlite::Connection;
-    use yuuka_core::{BotId, UserId};
+    use yuuka_core::{BotId, UserId, UserScope};
 
     use super::*;
 
