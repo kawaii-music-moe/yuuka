@@ -2,12 +2,10 @@ package moe.kawaiimusic.agentdesk.util
 
 import java.time.LocalDate
 
-private val WEEKDAYS = listOf("月", "火", "水", "木", "金", "土", "日")
-
 /** `YYYY-MM-DD` → `12/3(木)`（PWA の timelineDayLabel と同じ）。 */
 fun timelineDayLabel(day: String): String {
     val date = runCatching { LocalDate.parse(day) }.getOrNull() ?: return day
-    return "${date.monthValue}/${date.dayOfMonth}(${WEEKDAYS[date.dayOfWeek.value - 1]})"
+    return "${date.monthValue}/${date.dayOfMonth}(${DAY_LABELS[date.dayOfWeek.value - 1]})"
 }
 
 /** 計画の時刻（`09:00 〜 10:00` / 片方だけ / 空）。 */

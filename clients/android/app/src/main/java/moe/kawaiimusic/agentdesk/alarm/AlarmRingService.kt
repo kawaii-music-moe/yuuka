@@ -88,12 +88,17 @@ class AlarmRingService : Service() {
     }
 
     private fun dismiss() {
+        stopRinging()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    /** 音・バイブ・自動停止を止め、時計と画面に鳴り終えたことを伝える。 */
+    private fun stopRinging() {
         handler.removeCallbacks(autoStop)
         stopSound()
         _ringing.value?.let { WatchLink.alarmStopped(this, it.id) }
         _ringing.value = null
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
     }
 
     private fun startSound(alarm: Alarm) {
@@ -160,15 +165,12 @@ class AlarmRingService : Service() {
     private fun servicePending(action: String, id: Long, requestCode: Int): PendingIntent = PendingIntent.getService(
         this,
         requestCode,
-        Intent(this, AlarmRingService::class.java).setAction(action).putExtra(EXTRA_ID, id),
+        serviceIntent(this, action).putExtra(EXTRA_ID, id),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     override fun onDestroy() {
-        handler.removeCallbacks(autoStop)
-        stopSound()
-        _ringing.value?.let { WatchLink.alarmStopped(this, it.id) }
-        _ringing.value = null
+        stopRinging()
         super.onDestroy()
     }
 
@@ -186,15 +188,17 @@ class AlarmRingService : Service() {
         /** 鳴っているアラーム（AlarmActivity が表示に使い、null になったら閉じる）。 */
         val ringing: StateFlow<Alarm?> = _ringing.asStateFlow()
 
-        fun ringIntent(context: Context, id: Long): Intent =
-            Intent(context, AlarmRingService::class.java).setAction(ACTION_RING).putExtra(EXTRA_ID, id)
+        private fun serviceIntent(context: Context, action: String): Intent =
+            Intent(context, AlarmRingService::class.java).setAction(action)
+
+        fun ringIntent(context: Context, id: Long): Intent = serviceIntent(context, ACTION_RING).putExtra(EXTRA_ID, id)
 
         fun snooze(context: Context, id: Long) {
-            context.startService(Intent(context, AlarmRingService::class.java).setAction(ACTION_SNOOZE).putExtra(EXTRA_ID, id))
+            context.startService(serviceIntent(context, ACTION_SNOOZE).putExtra(EXTRA_ID, id))
         }
 
         fun dismiss(context: Context) {
-            context.startService(Intent(context, AlarmRingService::class.java).setAction(ACTION_DISMISS))
+            context.startService(serviceIntent(context, ACTION_DISMISS))
         }
     }
 }
