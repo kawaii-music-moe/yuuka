@@ -70,6 +70,66 @@ pub async fn get_user_by_discord_id(
         .await
 }
 
+/// ユーザーが Admin ロールか（Node `isAdmin`）。行が無ければ `false`。
+///
+/// # Errors
+/// 読み取り失敗時 [`DbError`]。
+pub async fn is_admin(db: &Db, discord_id: &str) -> Result<bool, DbError> {
+    let id = discord_id.to_owned();
+    db.read
+        .read(move |conn| {
+            let role: Option<String> = conn
+                .query_row("SELECT role FROM users WHERE id = ?1", params![id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()
+                .map_err(map_sqlite)?;
+            Ok(role.as_deref() == Some("admin"))
+        })
+        .await
+}
+
+/// ユーザーを削除する（Node `deleteUser`・関連データは FK ON DELETE CASCADE）。削除できれば `true`。
+///
+/// 管理画面のユーザー削除と本人のアカウント削除で共用する。
+///
+/// # Errors
+/// 書き込み失敗時 [`DbError`]。
+pub async fn delete_user(db: &Db, discord_id: &str) -> Result<bool, DbError> {
+    let discord_id = discord_id.to_owned();
+    db.writer
+        .transaction(move |tx| {
+            let n = tx
+                .execute("DELETE FROM users WHERE id = ?1", params![discord_id])
+                .map_err(map_sqlite)?;
+            Ok(n > 0)
+        })
+        .await
+}
+
+/// `system_default` を除く、指定オーナーの Bot ID 一覧（ユーザー削除時の Bot 停止ループ用）。
+///
+/// # Errors
+/// 読み取り失敗時 [`DbError`]。
+pub async fn bot_ids_owned_by(db: &Db, user_id: &str) -> Result<Vec<String>, DbError> {
+    let user_id = user_id.to_owned();
+    db.read
+        .read(move |conn| {
+            let mut stmt = conn
+                .prepare("SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'")
+                .map_err(map_sqlite)?;
+            let rows = stmt
+                .query_map(params![user_id], |row| row.get::<_, String>(0))
+                .map_err(map_sqlite)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(map_sqlite)?);
+            }
+            Ok(out)
+        })
+        .await
+}
+
 /// OIDC の `sub`（`users.sk_account_id`）から利用者 ID（`users.id`）を引く。不在は `Ok(None)`。
 ///
 /// # Errors
