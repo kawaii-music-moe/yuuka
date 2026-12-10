@@ -12,6 +12,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use yuuka_core::tool::{FunctionDeclaration, ToolExposure};
+use yuuka_core::tool_args::{exec_err, fail_payload as fail};
 use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::Db;
 
@@ -430,14 +431,6 @@ pub fn tools(db: Db) -> Result<Vec<Arc<dyn Tool>>, ToolError> {
             db,
         }),
     ])
-}
-
-fn fail(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-fn exec_err(e: yuuka_core::DbError) -> ToolError {
-    ToolError::Execution(e.to_string())
 }
 
 /// 上限超過メッセージ（Node `validateLength`）。

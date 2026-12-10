@@ -127,6 +127,23 @@ pub(crate) fn format_thousands(n: usize) -> String {
     out
 }
 
+/// `birthday` の形式検証（`'YYYY-MM-DD'` または `'--MM-DD'`）。Node `isValidBirthday` 相当。
+/// Web API とツールで共用する。
+pub(crate) fn is_valid_birthday(birthday: &str) -> bool {
+    matches_pattern(birthday, "DDDD-DD-DD") || matches_pattern(birthday, "--DD-DD")
+}
+
+/// `pattern`（`D`=ASCII数字・その他=リテラル）に完全一致するか（indexing を避けて判定）。
+fn matches_pattern(value: &str, pattern: &str) -> bool {
+    if value.len() != pattern.len() {
+        return false;
+    }
+    value.bytes().zip(pattern.bytes()).all(|(v, p)| match p {
+        b'D' => v.is_ascii_digit(),
+        other => v == other,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

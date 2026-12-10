@@ -5,6 +5,7 @@
 //! [`WriterHandle`]（`BEGIN IMMEDIATE`）へ送る。返却ビューは秘密値を含まない列だけを SELECT する。
 
 use rusqlite::params;
+pub use yuuka_auth::users::{bot_ids_owned_by, delete_user};
 use yuuka_core::DbError;
 use yuuka_crypto::Encrypted;
 use yuuka_db::map_sqlite;
@@ -138,22 +139,6 @@ pub async fn update_user_role(db: &Db, discord_id: &str, role: &str) -> Result<b
         .await
 }
 
-/// ユーザーを削除する（Node `deleteUser`・関連データは FK ON DELETE CASCADE）。削除できれば `true`。
-///
-/// # Errors
-/// 書き込み失敗時 [`DbError`]。
-pub async fn delete_user(db: &Db, discord_id: &str) -> Result<bool, DbError> {
-    let discord_id = discord_id.to_owned();
-    db.writer
-        .transaction(move |tx| {
-            let n = tx
-                .execute("DELETE FROM users WHERE id = ?1", params![discord_id])
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
-        })
-        .await
-}
-
 /// 監査ログをページングして返す（Node `listAuditLogs`・action は前方一致・id 降順）。
 ///
 /// # Errors
@@ -274,29 +259,6 @@ pub async fn list_all_bots(db: &Db) -> Result<Vec<AdminBotView>, DbError> {
                         updated_at: row.get(9)?,
                     })
                 })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
-        })
-        .await
-}
-
-/// `system_default` を除く、指定オーナーの Bot ID 一覧（Node のユーザー削除時 Bot 停止ループ用）。
-///
-/// # Errors
-/// クエリ失敗時 [`DbError`]。
-pub async fn bot_ids_owned_by(db: &Db, user_id: &str) -> Result<Vec<String>, DbError> {
-    let user_id = user_id.to_owned();
-    db.read
-        .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'")
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id], |row| row.get::<_, String>(0))
                 .map_err(map_sqlite)?;
             let mut out = Vec::new();
             for row in rows {

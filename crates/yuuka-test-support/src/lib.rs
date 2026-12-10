@@ -610,18 +610,6 @@ impl TestResponse {
         self.headers.get(name).and_then(|v| v.to_str().ok())
     }
 
-    /// ステータスを検証する（失敗時は本文も表示する）。
-    #[track_caller]
-    pub fn assert_status(&self, status: StatusCode) -> &Self {
-        assert_eq!(
-            self.status,
-            status,
-            "unexpected status; body={}",
-            String::from_utf8_lossy(&self.body)
-        );
-        self
-    }
-
     /// ステータスを検証して JSON を返す（失敗時は本文も表示する）。
     #[track_caller]
     #[must_use]

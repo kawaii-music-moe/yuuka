@@ -6,6 +6,7 @@
 
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
+pub use yuuka_auth::users::is_admin;
 use yuuka_core::DbError;
 use yuuka_db::map_sqlite;
 use yuuka_web::Db;
@@ -167,25 +168,6 @@ pub fn can_manage(server: &McpServerRecord, user_id: &str, is_admin: bool) -> bo
         None => is_admin,
         Some(owner) => owner == user_id,
     }
-}
-
-/// ユーザーが Admin ロールか（Node `getUserByDiscordId(...).role === "admin"`）。行が無ければ `false`。
-///
-/// # Errors
-/// 読み取り失敗時 [`DbError`]。
-pub async fn is_admin(db: &Db, discord_id: &str) -> Result<bool, DbError> {
-    let id = discord_id.to_owned();
-    db.read
-        .read(move |conn| {
-            let role: Option<String> = conn
-                .query_row("SELECT role FROM users WHERE id = ?1", params![id], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()
-                .map_err(map_sqlite)?;
-            Ok(role.as_deref() == Some("admin"))
-        })
-        .await
 }
 
 /// トークン発行ユーザーの実在確認 + Admin 判定を 1 read で行う（プロキシ再検証用・Node
