@@ -230,10 +230,7 @@ impl Tool for TakePageScreenshotTool {
         }
 
         // 保存先 data/screenshots/screenshot_{ts}.png（Node と同じ・cwd 相対で返す）。
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
+        let stamp = crate::unix_millis();
         let rel: PathBuf = ["data", "screenshots"].iter().collect();
         if let Err(e) = std::fs::create_dir_all(&rel) {
             return Ok(fail(format!("保存先ディレクトリを作成できません: {e}")));
@@ -264,10 +261,7 @@ fn arg_timeout(args: &Value) -> u64 {
 
 /// status 用スクショ保存先（data/screenshots/interactive_screenshot_{ts}.png・cwd 相対）。
 fn interactive_screenshot_path() -> Result<PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+    let stamp = crate::unix_millis();
     let dir: PathBuf = ["data", "screenshots"].iter().collect();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join(format!("interactive_screenshot_{stamp}.png")))

@@ -28,7 +28,7 @@ use yuuka_web::{Db, DomainError};
 
 use crate::dto::{NewContact, CONTEXT_NOTE_MAX_LENGTH};
 use crate::repo::{ClipboardRepo, ContactRepo};
-use crate::service::{content_length, format_thousands, ContextNoteService};
+use crate::service::{content_length, format_thousands, is_valid_birthday, ContextNoteService};
 
 /// このドメインが公開する Native ツール一式を作る。
 ///
@@ -93,22 +93,6 @@ fn arg_str_vec(args: &Value, key: &str) -> Option<Vec<String>> {
         arr.iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect()
-    })
-}
-
-/// `birthday` の形式検証（`'YYYY-MM-DD'` または `'--MM-DD'`）。Node `isValidBirthday` 相当。
-fn is_valid_birthday(birthday: &str) -> bool {
-    matches_pattern(birthday, "DDDD-DD-DD") || matches_pattern(birthday, "--DD-DD")
-}
-
-/// `pattern`（`D`=ASCII数字・その他=リテラル）に完全一致するか（indexing を避けて判定）。
-fn matches_pattern(value: &str, pattern: &str) -> bool {
-    if value.len() != pattern.len() {
-        return false;
-    }
-    value.bytes().zip(pattern.bytes()).all(|(v, p)| match p {
-        b'D' => v.is_ascii_digit(),
-        other => v == other,
     })
 }
 
