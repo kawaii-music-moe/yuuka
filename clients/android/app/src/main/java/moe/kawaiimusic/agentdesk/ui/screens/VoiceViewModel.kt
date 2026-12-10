@@ -14,7 +14,7 @@ import moe.kawaiimusic.agentdesk.data.ApiException
 import moe.kawaiimusic.agentdesk.data.ChatMessage
 import moe.kawaiimusic.agentdesk.data.ChatReplyTimeoutException
 import moe.kawaiimusic.agentdesk.voice.AgentVoice
-import moe.kawaiimusic.agentdesk.voice.DEFAULT_CAPTION
+import moe.kawaiimusic.agentdesk.voice.DEFAULT_VOICE_SPEC
 import moe.kawaiimusic.agentdesk.voice.EngineStatus
 import moe.kawaiimusic.agentdesk.voice.PcmPlayer
 import moe.kawaiimusic.agentdesk.voice.ReplySpeaker
@@ -35,7 +35,7 @@ private const val PREVIEW_TEXT = "こんにちは。この声で読み上げま�
 
 /** 送信・応答待ち・音声入力・読み上げの失敗を、画面に出す案内文にする（clients/pwa/src/utils/chatReply.ts の detail 版）。 */
 fun describeVoiceError(cause: Throwable): String = when {
-    cause is ApiException && cause.serverMessage != null && cause.status in setOf(400, 409, 429) -> cause.serverMessage
+    cause is ApiException && cause.serverMessage != null && cause.status in REJECT_STATUSES -> cause.serverMessage
     cause is ChatReplyTimeoutException -> "エージェントの応答を待ちきれませんでした。チャット画面で履歴を確認してください。"
     cause is ApiException && cause.status == 401 -> "ログインの有効期限が切れました。ログインし直してください。"
     !cause.message.isNullOrEmpty() && cause !is ApiException -> cause.message!!
@@ -111,11 +111,7 @@ class VoiceViewModel(context: Context, private val gateway: AgentGateway, api: A
     }
 
     /** 今の声。エージェントに声が選ばれていなければ（読み込めなければ）、特徴から作る既定の声にする。 */
-    private fun voiceSpec(): VoiceSpec {
-        val current = agentVoice ?: return VoiceSpec.Design(DEFAULT_CAPTION, 0)
-        // key はサーバーでの生成が話者条件を覚えておくため（同じ声なら毎回送らない）。
-        return VoiceSpec.Clone(current.voice.caption, "bot-voice-${current.voice.id}-${current.voice.createdAt}", current.speaker)
-    }
+    private fun voiceSpec(): VoiceSpec = agentVoice?.toSpec() ?: DEFAULT_VOICE_SPEC
 
     /** 選択中エージェントの声を読み込む（端末のキャッシュか、無ければサーバーから）。 */
     private suspend fun loadAgentVoice() {

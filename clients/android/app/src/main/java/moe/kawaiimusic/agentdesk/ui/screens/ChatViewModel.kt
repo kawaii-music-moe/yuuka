@@ -43,7 +43,7 @@ import java.time.LocalDateTime
 const val SLOW_HINT_AFTER_MS = 20_000L
 
 /** サーバーの案内文をそのまま出す、同期的な拒否（キー未設定 400 / 処理中 409 / レート制限 429）。 */
-private val REJECT_STATUSES = setOf(400, 409, 429)
+internal val REJECT_STATUSES = setOf(400, 409, 429)
 
 /** 送信が同期的に拒否された（サーバーに保存されていない）ので、発言を取り消して入力欄へ戻す状態。 */
 private val RESTORE_STATUSES = setOf(400, 409, 413, 429)

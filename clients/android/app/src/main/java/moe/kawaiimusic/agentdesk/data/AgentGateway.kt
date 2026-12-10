@@ -140,10 +140,16 @@ class HttpAgentGateway(
         onTick: ChatPollTick?,
         onActivity: ChatActivityListener?,
     ): ChatMessage {
-        val accepted: ChatSendAccepted =
-            api.send("POST", c("/api/client/chat/messages"), ChatSendInput(content, attachments), slow = attachments.isNotEmpty())
+        val accepted = postChatMessage(content, attachments)
         return pollForChatReply({ listChatMessagesAfter(accepted.sinceId) }, accepted.sinceId, onTick, getActivity = ::getChatActivity, onActivity = onActivity)
     }
+
+    /**
+     * メッセージを送るだけで、応答は待たない（`202` の `sinceId` を返す）。時計からの指示の中継のように、送信と
+     * 応答待ち（[waitForChatReply]）を分けて行う（途中で止められたら待つところから再開する）ときに使う。
+     */
+    suspend fun postChatMessage(content: String, attachments: List<ChatAttachment> = emptyList()): ChatSendAccepted =
+        api.send("POST", c("/api/client/chat/messages"), ChatSendInput(content, attachments), slow = attachments.isNotEmpty())
 
     override suspend fun cancelChatTurn(): Boolean =
         api.send<JsonObject, ChatCancelResult>("POST", c("/api/client/chat/cancel"), JsonObject(emptyMap())).cancelled

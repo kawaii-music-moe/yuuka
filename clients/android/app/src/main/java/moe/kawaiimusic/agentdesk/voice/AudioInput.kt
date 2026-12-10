@@ -39,10 +39,13 @@ class SpeechInput(private val context: Context) {
         val r = SpeechRecognizer.createSpeechRecognizer(context)
         recognizer = r
         var latest = ""
-        fun done(text: String) {
-            if (cont.isActive) cont.resume(text)
+        fun release() {
             r.destroy()
             if (recognizer === r) recognizer = null
+        }
+        fun done(text: String) {
+            if (cont.isActive) cont.resume(text)
+            release()
         }
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = Unit
@@ -73,8 +76,7 @@ class SpeechInput(private val context: Context) {
                     return
                 }
                 if (cont.isActive) cont.resumeWithException(SpeechInputException(error))
-                r.destroy()
-                if (recognizer === r) recognizer = null
+                release()
             }
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -84,8 +86,7 @@ class SpeechInput(private val context: Context) {
         r.startListening(intent)
         cont.invokeOnCancellation {
             r.cancel()
-            r.destroy()
-            if (recognizer === r) recognizer = null
+            release()
         }
     }
 

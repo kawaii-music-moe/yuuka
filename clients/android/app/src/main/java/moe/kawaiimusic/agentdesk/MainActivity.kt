@@ -17,7 +17,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val container = (application as AgentDeskApplication).container
+        val container = appContainer
         if (savedInstanceState == null) openFrom(intent)
         setContent {
             AgentDeskTheme {
@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
     /** 通知などから開かれたとき、開く画面（とエージェント）を AppShell へ渡す。 */
     private fun openFrom(intent: Intent?) {
         val target = intent?.getStringExtra(EXTRA_OPEN) ?: return
-        val container = (application as AgentDeskApplication).container
+        val container = appContainer
         container.openRequest = OpenRequest(target, intent.getStringExtra(EXTRA_AGENT_ID))
     }
 

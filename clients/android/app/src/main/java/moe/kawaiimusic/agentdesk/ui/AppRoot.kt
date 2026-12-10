@@ -24,6 +24,7 @@ import moe.kawaiimusic.agentdesk.data.SessionUser
 import moe.kawaiimusic.agentdesk.data.revokeCurrentDevice
 import moe.kawaiimusic.agentdesk.device.PushRegistration
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
+import moe.kawaiimusic.agentdesk.util.ignoringFailure
 
 private sealed interface Session {
     data object Checking : Session
@@ -51,12 +52,7 @@ fun AppRoot(container: AppContainer) {
             } else {
                 // 切り替えられるエージェントを取り直す（選択が一覧に無ければ先頭を選ぶ）。`/api/client/...` は botId 必須なので
                 // 画面を出す前に済ませる。失敗しても直前の選択で続ける。
-                try {
-                    container.agentStore.refresh(container.api)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                }
+                ignoringFailure { container.agentStore.refresh(container.api) }
                 Session.SignedIn(user)
             }
         } catch (e: CancellationException) {
@@ -85,12 +81,7 @@ fun AppRoot(container: AppContainer) {
                 // FCM の登録はこの端末のトークンに付いているので、失効させる前に外す。
                 PushRegistration.unregister(context)
                 // サーバー側でこの端末のトークンを失効させる。既に切れていてもログイン画面へは戻す。
-                try {
-                    revokeCurrentDevice(container.api)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                }
+                ignoringFailure { revokeCurrentDevice(container.api) }
                 container.tokenStore.clear()
                 session = Session.SignedOut
             }
