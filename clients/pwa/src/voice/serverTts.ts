@@ -3,7 +3,13 @@
  * 音声生成サーバー（`clients/pwa/server/tts`）へ中継する。音声は 16 bit PCM（48 kHz モノラル）で区切りごとに
  * 届くので、届いた分から鳴らす。
  */
-import type { ChunkPlayer, ReplySpeaker, SpeechStats } from "./speaker";
+import { readServerMessage } from "../api/http";
+import {
+	type ChunkPlayer,
+	type ReplySpeaker,
+	SpeechMeter,
+	type SpeechStats,
+} from "./speaker";
 import type { VoiceSpec } from "./tts/protocol";
 import { REFERENCE_SAMPLE_RATE } from "./tts/referenceAudio";
 
@@ -26,13 +32,9 @@ async function post(
 }
 
 async function failure(res: Response, fallback: string): Promise<Error> {
-	try {
-		const body = (await res.json()) as { message?: string };
-		if (body.message) return new Error(body.message);
-	} catch {
-		/* 本文なし */
-	}
-	return new Error(`${fallback}（${res.status}）`);
+	return new Error(
+		(await readServerMessage(res)) || `${fallback}（${res.status}）`,
+	);
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -99,40 +101,26 @@ export class ServerSpeaker implements ReplySpeaker {
 		this.controller?.abort();
 		const controller = new AbortController();
 		this.controller = controller;
-		this.player.stallSec = 0;
-		const started = performance.now();
-		let firstAudioMs = -1;
-		const stats: SpeechStats["sentences"] = sentences.map((text) => ({
-			text,
-			audioSec: 0,
-		}));
+		const meter = new SpeechMeter(this.player, sentences);
 		const { voice, durationScale } = this.voice();
 		try {
 			for (const [i, text] of sentences.entries()) {
-				const seconds = await this.speakOne(
+				meter.sentences[i].audioSec = await this.speakOne(
 					text,
 					voice,
 					i,
 					durationScale,
 					controller.signal,
-					() => {
-						if (firstAudioMs < 0) firstAudioMs = performance.now() - started;
-					},
+					() => meter.heard(),
 				);
-				stats[i].audioSec = seconds;
 			}
 			await this.player.whenIdle();
 		} catch (error) {
 			if (controller.signal.aborted) return undefined;
 			throw error;
 		}
-		if (controller.signal.aborted || firstAudioMs < 0) return undefined;
-		return {
-			firstAudioMs,
-			stallMs: this.player.stallSec * 1000,
-			audioSec: stats.reduce((a, s) => a + s.audioSec, 0),
-			sentences: stats,
-		};
+		if (controller.signal.aborted) return undefined;
+		return meter.result();
 	}
 
 	/** 1 文を生成して鳴らす。保存した声をサーバーが覚えていなければ、話者条件を付けて送り直す。 */
@@ -145,22 +133,14 @@ export class ServerSpeaker implements ReplySpeaker {
 		onFirst: () => void,
 	): Promise<number> {
 		const key = voice.kind === "clone" ? (voice.key ?? "unsaved") : undefined;
-		let res = await post(
-			"speak",
-			{
-				text,
-				voice: wireVoice(voice, key !== undefined && !sentToServer.has(key)),
-				seed,
-				durationScale,
-			},
-			signal,
-		);
-		if (res.status === 428)
-			res = await post(
+		const request = (withState: boolean) =>
+			post(
 				"speak",
-				{ text, voice: wireVoice(voice, true), seed, durationScale },
+				{ text, voice: wireVoice(voice, withState), seed, durationScale },
 				signal,
 			);
+		let res = await request(key !== undefined && !sentToServer.has(key));
+		if (res.status === 428) res = await request(true);
 		if (!res.ok || !res.body)
 			throw await failure(res, "サーバーで音声を作れませんでした");
 		if (key) sentToServer.add(key);

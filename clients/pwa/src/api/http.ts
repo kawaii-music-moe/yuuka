@@ -13,7 +13,7 @@ export class ApiError extends Error {
 }
 
 /** 失敗応答の `{ message }` を取り出す（JSON でなければ undefined）。 */
-async function readServerMessage(
+export async function readServerMessage(
 	response: Response,
 ): Promise<string | undefined> {
 	try {

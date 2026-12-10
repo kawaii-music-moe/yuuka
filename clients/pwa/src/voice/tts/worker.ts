@@ -7,13 +7,20 @@ import wasmUrl from "onnxruntime-web-dist/ort-wasm-simd-threaded.asyncify.wasm?u
 import {
 	clearStoredModels,
 	fetchManifest,
+	fetchModelAsset,
 	isStored,
 	loadModelFile,
-	MODEL_BASE,
 	type ModelManifest,
 	removeStaleVersions,
+	requiredBytes,
 } from "./modelStore";
-import { IrodoriTts, type SpeakerCondition, type TtsConfig } from "./pipeline";
+import {
+	designedVoiceKey,
+	IrodoriTts,
+	SESSION_FILES,
+	type SpeakerCondition,
+	type TtsConfig,
+} from "./pipeline";
 import type { VoiceSpec, WorkerRequest, WorkerResponse } from "./protocol";
 import {
 	createTokenizers,
@@ -39,13 +46,6 @@ const SESSION_OPTIONS = {
 	graphOptimizationLevel: "all",
 	logSeverityLevel: 3,
 } satisfies ort.InferenceSession.SessionOptions;
-const SESSIONS = {
-	cond: "cond_encoder",
-	duration: "duration",
-	dit: "dit_step",
-	decoder: "dacvae_decoder",
-	speaker: "speaker_encoder",
-} as const;
 
 let manifest: ModelManifest | undefined;
 let tts: IrodoriTts | undefined;
@@ -75,7 +75,7 @@ async function speakerFor(
 	voice: VoiceSpec,
 ): Promise<SpeakerCondition> {
 	if (voice.kind === "clone") return { state: voice.state, mask: voice.mask };
-	const key = `${voice.voiceSeed}\u0000${voice.caption.trim()}`;
+	const key = designedVoiceKey(voice.caption, voice.voiceSeed);
 	let speaker = designed.get(key);
 	if (!speaker) {
 		speaker = await engine.designVoice(voice.caption, voice.voiceSeed);
@@ -144,13 +144,12 @@ async function probe() {
 		});
 		return;
 	}
-	const totalBytes = Object.values(manifest.files).reduce((a, b) => a + b, 0);
 	post({
 		type: "probe",
 		supported: support.ok,
 		reason: support.ok ? undefined : support.reason,
 		stored: await isStored(manifest),
-		totalBytes,
+		totalBytes: requiredBytes(manifest),
 	});
 }
 
@@ -159,18 +158,20 @@ async function load(): Promise<string> {
 	if (!support.ok) throw new Error(support.reason);
 	manifest ??= await fetchManifest();
 	await removeStaleVersions();
-	const files = manifest.files;
-	const total = Object.values(files).reduce((a, b) => a + b, 0);
+	const total = requiredBytes(manifest);
 	let loaded = 0;
 	const onProgress = (bytes: number) => {
 		loaded += bytes;
 		post({ type: "progress", loaded: Math.min(loaded, total), total });
 	};
-	const sessions = {} as Record<keyof typeof SESSIONS, ort.InferenceSession>;
+	const sessions = {} as Record<
+		keyof typeof SESSION_FILES,
+		ort.InferenceSession
+	>;
 	try {
 		// 1 つずつ読む（同時に読むと 1.7 GB がメモリに並ぶ）。
-		for (const [key, name] of Object.entries(SESSIONS) as [
-			keyof typeof SESSIONS,
+		for (const [key, name] of Object.entries(SESSION_FILES) as [
+			keyof typeof SESSION_FILES,
 			string,
 		][]) {
 			const model = await loadModelFile(manifest, `${name}.onnx`, onProgress);
@@ -191,24 +192,17 @@ async function load(): Promise<string> {
 				);
 			}
 		}
-		const json = async <T>(name: string): Promise<T> => {
-			const res = await fetch(`${MODEL_BASE}${name}`);
-			if (!res.ok)
-				throw new Error(`音声モデルを取得できません（${name}: ${res.status}）`);
-			return res.json() as Promise<T>;
-		};
+		const json = async <T>(name: string): Promise<T> =>
+			(await fetchModelAsset(name)).json() as Promise<T>;
 		const [tokenizer, extra, config] = await Promise.all([
 			json<TokenizerJson>("tokenizer.json"),
 			json<IrodoriTokenizerExtra>("irodori_tokenizer.json"),
 			json<TtsConfig>("config.json"),
 		]);
-		const speakerRes = await fetch(`${MODEL_BASE}speaker_noref.f32`);
-		if (!speakerRes.ok)
-			throw new Error(
-				`音声モデルを取得できません（speaker_noref.f32: ${speakerRes.status}）`,
-			);
 		const speaker = {
-			state: new Float32Array(await speakerRes.arrayBuffer()),
+			state: new Float32Array(
+				await (await fetchModelAsset("speaker_noref.f32")).arrayBuffer(),
+			),
 			mask: config.speaker_noref.mask,
 		};
 		tts = new IrodoriTts(
