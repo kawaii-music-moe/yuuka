@@ -128,12 +128,17 @@ fun downscaleImage(resolver: ContentResolver, uri: Uri, maxEdge: Int = IMAGE_MAX
     }
 }
 
+/**
+ * 静止画なら長辺 2000px の JPEG に縮小したもの。GIF（アニメーションを保つ）・画像以外・端末が描画できない形式は null
+ * （元のファイルをそのまま送る）。
+ */
+private fun downscaleStillImage(resolver: ContentResolver, file: LocalFile): ByteArray? =
+    if (file.mimeType.startsWith("image/") && file.mimeType != "image/gif") downscaleImage(resolver, file.uri) else null
+
 /** 送信用に変換する。静止画は長辺 2000px の JPEG に縮小する（GIF はアニメーションを保つためそのまま）。 */
 fun prepareChatAttachment(resolver: ContentResolver, file: LocalFile): ChatAttachment {
-    if (file.mimeType.startsWith("image/") && file.mimeType != "image/gif") {
-        downscaleImage(resolver, file.uri)?.let { jpeg ->
-            return ChatAttachment("${file.name.substringBeforeLast('.')}.jpg", "image/jpeg", base64(jpeg))
-        }
+    downscaleStillImage(resolver, file)?.let { jpeg ->
+        return ChatAttachment("${file.name.substringBeforeLast('.')}.jpg", "image/jpeg", base64(jpeg))
     }
     return ChatAttachment(file.name, file.mimeType, base64(readBytes(resolver, file.uri)))
 }
@@ -146,8 +151,6 @@ fun prepareReceiptImage(resolver: ContentResolver, file: LocalFile): ReceiptImag
 
 /** タイムラインの写真・動画を送信用に base64 にする（写真は長辺 2000px の JPEG に縮小）。`(base64, mimeType)`。 */
 fun prepareTimelineMedia(resolver: ContentResolver, file: LocalFile): Pair<String, String> {
-    if (file.mimeType.startsWith("image/") && file.mimeType != "image/gif") {
-        downscaleImage(resolver, file.uri)?.let { return base64(it) to "image/jpeg" }
-    }
+    downscaleStillImage(resolver, file)?.let { return base64(it) to "image/jpeg" }
     return base64(readBytes(resolver, file.uri)) to file.mimeType
 }

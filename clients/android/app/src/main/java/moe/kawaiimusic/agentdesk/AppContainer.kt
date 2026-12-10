@@ -37,3 +37,6 @@ class AppContainer(context: Context) {
         }
     }
 }
+
+/** アプリ全体で共有する依存（画面の無いサービス・ワーカー・受信処理からも使う）。 */
+val Context.appContainer: AppContainer get() = (applicationContext as AgentDeskApplication).container

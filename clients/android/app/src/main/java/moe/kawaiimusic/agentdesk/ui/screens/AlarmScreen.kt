@@ -53,7 +53,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import moe.kawaiimusic.agentdesk.alarm.Alarm
 import moe.kawaiimusic.agentdesk.alarm.AlarmStore
-import moe.kawaiimusic.agentdesk.alarm.DAY_LABELS
 import moe.kawaiimusic.agentdesk.alarm.formatTrigger
 import moe.kawaiimusic.agentdesk.alarm.repeatText
 import moe.kawaiimusic.agentdesk.device.AppNotifications
@@ -62,6 +61,7 @@ import moe.kawaiimusic.agentdesk.ui.components.Divider
 import moe.kawaiimusic.agentdesk.ui.components.StateText
 import moe.kawaiimusic.agentdesk.ui.components.TimeWheel
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
+import moe.kawaiimusic.agentdesk.util.DAY_LABELS
 
 /**
  * 端末のアラーム（一覧・追加・編集・オン／オフ）。エージェントが登録したものもここに出る。

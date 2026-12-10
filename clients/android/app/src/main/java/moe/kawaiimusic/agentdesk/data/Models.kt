@@ -11,6 +11,3 @@ val GEMINI_MODELS = listOf(
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
 )
-
-/** サーバー側の既定モデル（`yuuka_gemini::DEFAULT_MODEL`）。 */
-const val DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"

@@ -2,11 +2,10 @@ package moe.kawaiimusic.agentdesk.wear
 
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.WearableListenerService
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
-import moe.kawaiimusic.agentdesk.AgentDeskApplication
 import moe.kawaiimusic.agentdesk.alarm.AlarmRingService
+import moe.kawaiimusic.agentdesk.appContainer
 
 /**
  * 時計（clients/android/wear）からのメッセージを受ける。アプリが動いていなくても Google Play 開発者サービスが起こす。
@@ -16,7 +15,7 @@ import moe.kawaiimusic.agentdesk.alarm.AlarmRingService
  * - 状態の問い合わせ → ログイン状態と選択中のエージェント名を返す
  */
 class PhoneWearService : WearableListenerService() {
-    private val container get() = (application as AgentDeskApplication).container
+    private val container get() = appContainer
 
     override fun onMessageReceived(event: MessageEvent) {
         when (event.path) {
@@ -55,14 +54,7 @@ class PhoneWearService : WearableListenerService() {
     private suspend fun currentStatus(): PhoneStatus {
         if (container.tokenStore.get() == null) return PhoneStatus(loggedIn = false)
         val store = container.agentStore
-        if (store.selected == null) {
-            try {
-                store.refresh(container.api)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-        }
+        store.refreshIfUnknown(container.api)
         return PhoneStatus(loggedIn = true, agentName = store.selected?.name)
     }
 

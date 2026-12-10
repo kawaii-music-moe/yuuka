@@ -1,6 +1,7 @@
 package moe.kawaiimusic.agentdesk.alarm
 
 import kotlinx.serialization.Serializable
+import moe.kawaiimusic.agentdesk.util.DAY_LABELS
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -37,9 +38,6 @@ data class Alarm(
         const val DEFAULT_SNOOZE_MINUTES = 10
     }
 }
-
-/** 曜日の表記（1=月 … 7=日）。 */
-val DAY_LABELS = listOf("月", "火", "水", "木", "金", "土", "日")
 
 /** 繰り返しの説明（「毎日」「平日」「月・水・金」「12/24 のみ」「1 回」）。 */
 fun Alarm.repeatText(): String = when {

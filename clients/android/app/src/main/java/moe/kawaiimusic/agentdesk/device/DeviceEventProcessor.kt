@@ -14,14 +14,14 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import moe.kawaiimusic.agentdesk.AgentDeskApplication
 import moe.kawaiimusic.agentdesk.alarm.Alarm
 import moe.kawaiimusic.agentdesk.alarm.AlarmStore
 import moe.kawaiimusic.agentdesk.alarm.isoTrigger
 import moe.kawaiimusic.agentdesk.alarm.repeatText
+import moe.kawaiimusic.agentdesk.appContainer
 import moe.kawaiimusic.agentdesk.data.AppJson
-import moe.kawaiimusic.agentdesk.data.BotsResponse
-import moe.kawaiimusic.agentdesk.data.toAgents
+import moe.kawaiimusic.agentdesk.data.fetchAgents
+import moe.kawaiimusic.agentdesk.util.ignoringFailure
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
 import java.util.concurrent.ConcurrentHashMap
@@ -38,7 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class DeviceEventProcessor(context: Context) {
     private val app = context.applicationContext
-    private val container get() = (app as AgentDeskApplication).container
+    private val container get() = app.appContainer
     private val settings = DeviceSettings(app)
 
     /**
@@ -79,12 +79,7 @@ class DeviceEventProcessor(context: Context) {
         agentNames[botId]?.let { return it }
         container.agentStore.agents.forEach { agentNames[it.id] = it.name }
         if (!agentNames.containsKey(botId)) {
-            try {
-                toAgents(container.api.get<BotsResponse>("/api/bots").bots).forEach { agentNames[it.id] = it.name }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
+            ignoringFailure { fetchAgents(container.api).forEach { agentNames[it.id] = it.name } }
         }
         return agentNames[botId] ?: "エージェント"
     }
@@ -99,17 +94,14 @@ class DeviceEventProcessor(context: Context) {
         } catch (_: Exception) {
             CommandResult(ok = false, error = "端末でエラーが発生しました。")
         }
-        try {
+        // 待っている側が諦めた（404）・通信の失敗は無視する。エージェント側は時間切れとして扱う。
+        ignoringFailure {
             container.api.request(
                 "/api/client/device/commands/$id",
                 { },
                 method = "POST",
                 body = AppJson.encodeToString(CommandResult.serializer(), result),
             )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // 待っている側が諦めた（404）・通信の失敗。エージェント側は時間切れとして扱う。
         }
     }
 
