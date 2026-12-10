@@ -28,6 +28,7 @@ use crate::discord_live::{DiscordLive, NullDiscordLive};
 use crate::message_log;
 use crate::module_catalog;
 use crate::preset::{self, BotPresetId};
+use crate::route_util::{is_snowflake, ok_message, str_field as trimmed};
 
 /// Gemini キー暗号化用 crypto（省略可・Extension で運ぶ newtype）。
 #[derive(Clone)]
@@ -440,14 +441,6 @@ async fn set_gemini_key(
     ok_message("Bot専用のGemini APIキーを保存しました。")
 }
 
-fn ok_message(message: &str) -> Response {
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "message": message })),
-    )
-        .into_response()
-}
-
 /// `action === "remove" ? remove : add`（Node）。
 fn is_remove(body: &Value) -> bool {
     body.get("action").and_then(Value::as_str) == Some("remove")
@@ -758,14 +751,6 @@ async fn set_role(
         })),
     )
         .into_response()
-}
-
-fn trimmed(body: &Value, key: &str) -> String {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_owned()
 }
 
 fn action_word(remove: bool) -> &'static str {
@@ -1383,12 +1368,6 @@ async fn require_owned_bot(
         )));
     }
     Ok(bot)
-}
-
-/// `^\d{5,25}$`（Node `isSnowflake`）。
-fn is_snowflake(value: &str) -> bool {
-    let len = value.len();
-    (5..=25).contains(&len) && value.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// 3 桁区切りの 10 進表記（Node `Number.toLocaleString()` 相当・整数のみ）。
