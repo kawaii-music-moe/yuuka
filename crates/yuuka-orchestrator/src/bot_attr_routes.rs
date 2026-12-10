@@ -5,6 +5,7 @@
 //! **残（別増分）**: usage（利用量集計）・modules（enabled_modules）・assistant-*（gemini-key/persona/
 //! guilds/members/roles/guild-note〔暗号・ギルド設定サブシステム〕）。
 
+use yuuka_gemini::settings::is_likely_gemini_key;
 use yuuka_web::error::{bad_request, server_error, status_json};
 
 use std::sync::Arc;
@@ -437,19 +438,6 @@ async fn set_gemini_key(
     )
     .await;
     ok_message("Bot専用のGemini APIキーを保存しました。")
-}
-
-/// Gemini API キーの形式検証（`^(AIzaSy[A-Za-z0-9_-]{33}|AQ\.[A-Za-z0-9_-]{35,})$`）。
-/// 旧形式（`AIzaSy` + 33 文字）と新形式（`AQ.` + 35 文字以上）の両方を受け付ける。
-fn is_likely_gemini_key(value: &str) -> bool {
-    let is_key_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
-    if let Some(rest) = value.strip_prefix("AIzaSy") {
-        rest.len() == 33 && rest.bytes().all(is_key_char)
-    } else if let Some(rest) = value.strip_prefix("AQ.") {
-        rest.len() >= 35 && rest.bytes().all(is_key_char)
-    } else {
-        false
-    }
 }
 
 fn ok_message(message: &str) -> Response {

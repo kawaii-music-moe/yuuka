@@ -7,6 +7,7 @@
 //! プロフィール変更は Node と同じく**セッションを再発行**して継続ログインさせる
 //! （現在のセッションを失効→新規発行）。
 
+use yuuka_gemini::settings::is_likely_gemini_key;
 use yuuka_web::error::{bad_request, conflict, not_found};
 
 use std::sync::Arc;
@@ -353,19 +354,6 @@ fn js_number(value: &Value) -> f64 {
         Value::Bool(b) => f64::from(u8::from(*b)),
         Value::Null => 0.0,
         _ => f64::NAN,
-    }
-}
-
-/// Gemini API キーの形式検証（`^(AIzaSy[A-Za-z0-9_-]{33}|AQ\.[A-Za-z0-9_-]{35,})$`）。
-/// 旧形式（`AIzaSy` + 33 文字）と新形式（`AQ.` + 35 文字以上）の両方を受け付ける。
-fn is_likely_gemini_key(value: &str) -> bool {
-    let is_key_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
-    if let Some(rest) = value.strip_prefix("AIzaSy") {
-        rest.len() == 33 && rest.bytes().all(is_key_char)
-    } else if let Some(rest) = value.strip_prefix("AQ.") {
-        rest.len() >= 35 && rest.bytes().all(is_key_char)
-    } else {
-        false
     }
 }
 

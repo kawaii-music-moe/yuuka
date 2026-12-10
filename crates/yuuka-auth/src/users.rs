@@ -27,11 +27,7 @@ pub struct AuthUser {
 /// `users.role`（`'user'`/`'admin'`）を [`Role`] へ（未知は `User`）。
 #[must_use]
 pub fn role_from_str(raw: &str) -> Role {
-    if raw.eq_ignore_ascii_case("admin") {
-        Role::Admin
-    } else {
-        Role::User
-    }
+    Role::from_db(raw)
 }
 
 /// [`Role`] を `users.role` 文字列へ（新規作成の INSERT 用）。

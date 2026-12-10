@@ -218,7 +218,7 @@ mod tests {
         db
     }
 
-    /// [`Role`] を `users.role` 文字列へ（seed 用・`parse_role` の逆写像）。
+    /// [`Role`] を `users.role` 文字列へ（seed 用・`Role::from_db` の逆写像）。
     fn role_text(role: Role) -> &'static str {
         match role {
             Role::Admin => "admin",

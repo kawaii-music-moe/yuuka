@@ -86,6 +86,21 @@ fn load_defaults(
     )
 }
 
+/// Gemini API キーの形式検証（`^(AIzaSy[A-Za-z0-9_-]{33}|AQ\.[A-Za-z0-9_-]{35,})$`）。
+/// 旧形式（`AIzaSy` + 33 文字）と新形式（`AQ.` + 35 文字以上）の両方を受け付ける。
+/// 管理画面の Bot 設定と利用者の API キー設定で共用する。
+#[must_use]
+pub fn is_likely_gemini_key(value: &str) -> bool {
+    let is_key_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+    if let Some(rest) = value.strip_prefix("AIzaSy") {
+        rest.len() == 33 && rest.bytes().all(is_key_char)
+    } else if let Some(rest) = value.strip_prefix("AQ.") {
+        rest.len() >= 35 && rest.bytes().all(is_key_char)
+    } else {
+        false
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

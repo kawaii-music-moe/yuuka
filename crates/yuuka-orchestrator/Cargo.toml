@@ -20,6 +20,7 @@ yuuka-google.workspace = true       # CalendarPort（連携カレンダー一覧
 yuuka-discord.workspace = true      # provider 中立 DTO（TurnProcessor/TurnReply/IncomingChat 等）+ MemberDmSender
 yuuka-richcontent.workspace = true  # embed_recover の Embed 切り詰め上限を showRichContent と共有（#37）
 yuuka-auth.workspace = true         # 監査ログ（add_audit_log）— 利用申請 Web-API
+yuuka-types.workspace = true        # Bot ID の書式（bot_<uuidv4>）
 axum.workspace = true               # 利用申請 Web-API（member_routes）
 rusqlite.workspace = true
 serde.workspace = true
@@ -36,7 +37,6 @@ tracing.workspace = true
 yuuka-test-support.workspace = true
 tokio.workspace = true
 tower.workspace = true
-yuuka-types.workspace = true
 yuuka-web = { workspace = true, features = ["test-support"] }  # memory_routes / memory_tools の Bot 認可テスト
 tempfile = "3"
 

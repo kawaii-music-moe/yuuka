@@ -82,17 +82,8 @@ pub async fn verify(
     Ok(Some(SessionUser {
         user_id,
         username,
-        role: parse_role(&role),
+        role: Role::from_db(&role),
     }))
-}
-
-/// `users.role`（'user'|'admin'）を [`Role`] へ写像（未知は user・Node の `|| "user"` 相当）。
-fn parse_role(raw: &str) -> Role {
-    if raw.eq_ignore_ascii_case("admin") {
-        Role::Admin
-    } else {
-        Role::User
-    }
 }
 
 /// 長命デスクトップトークンを 1 本登録する（Node `addDesktopToken`）。生トークンの `sha256hex` と
