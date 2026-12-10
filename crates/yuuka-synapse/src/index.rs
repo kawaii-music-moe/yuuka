@@ -9,7 +9,8 @@
 //  （insert / remove / knn / load 系）を保てば呼び出し側は不変。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 
 use crate::embedder::cosine;
 
@@ -190,6 +191,25 @@ impl SynapseIndex {
         removed
     }
 
+    /// `ids` のエントリをまとめて除去する（どのスコープにあっても）。除去した件数を返す。
+    ///
+    /// id ごとに [`Self::remove`] を呼ぶと全バケットを id の数だけ走査するため、忘却のように
+    /// 多数を消すときはこちらで 1 回の走査にまとめる（issue #331 項目 10）。
+    pub fn remove_many(&mut self, ids: &HashSet<i64>) -> usize {
+        if ids.is_empty() {
+            return 0;
+        }
+        let mut removed = 0;
+        for bucket in self.buckets.values_mut() {
+            let before = bucket.len();
+            bucket.retain(|e| !ids.contains(&e.id));
+            removed += before - bucket.len();
+        }
+        // 空になったバケットは掃除する。
+        self.buckets.retain(|_, v| !v.is_empty());
+        removed
+    }
+
     /// 指定スコープに対する総当たりコサイン KNN（スコア降順、最大 k 件）。
     /// `time_ctx` 指定かつ weight>0 のとき、コサインスコアへ時刻近接（環状）の補正をかける。
     /// `recency` 指定かつ weight>0 のとき、形成からの経過時間で最近のシナプスを加算ブーストする。
@@ -207,9 +227,15 @@ impl SynapseIndex {
             return Vec::new();
         };
 
-        let mut scored: Vec<(f32, &Entry)> = bucket
+        if k == 0 {
+            return Vec::new();
+        }
+
+        // (スコア, バケット内の位置, エントリ)。位置は同点の並びを安定ソートと同じにするために持つ。
+        let mut scored: Vec<(f32, usize, &Entry)> = bucket
             .iter()
-            .map(|e| {
+            .enumerate()
+            .map(|(pos, e)| {
                 let mut score = cosine(query, &e.vector);
                 // 時刻補正: weight*(affinity-0.5)。affinity=0.5（中立/文脈未知）で補正ゼロ。
                 if let Some(ctx) = time_ctx {
@@ -223,17 +249,21 @@ impl SynapseIndex {
                         score += rc.weight * recency_factor(e, &rc);
                     }
                 }
-                (score, e)
+                (score, pos, e)
             })
             .collect();
 
-        // スコア降順（NaN は最後尾相当に倒す）。
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        // 全件ソートせず上位 k 件だけを選んでから並べる（issue #331 項目 10）。順序は全件を
+        // スコア降順に安定ソートしたときと同じ（同点はバケット内の並び順）。
+        if scored.len() > k {
+            scored.select_nth_unstable_by(k - 1, |a, b| rank_order(a.0, a.1, b.0, b.1));
+            scored.truncate(k);
+        }
+        scored.sort_unstable_by(|a, b| rank_order(a.0, a.1, b.0, b.1));
 
         scored
             .into_iter()
-            .take(k)
-            .map(|(score, e)| Neighbor {
+            .map(|(score, _, e)| Neighbor {
                 id: e.id,
                 content: e.content.clone(),
                 topic_id: e.topic_id.clone(),
@@ -241,6 +271,22 @@ impl SynapseIndex {
             })
             .collect()
     }
+}
+
+/// KNN の並び順（スコア降順・NaN は最後尾、同点は位置の昇順）。位置で必ず決着するので全順序になり、
+/// 不安定な選択・ソートでも結果が一意に決まる。
+fn rank_order(a_score: f32, a_pos: usize, b_score: f32, b_pos: usize) -> Ordering {
+    let key = |score: f32| {
+        if score.is_nan() {
+            f32::NEG_INFINITY
+        } else {
+            score
+        }
+    };
+    key(b_score)
+        .partial_cmp(&key(a_score))
+        .unwrap_or(Ordering::Equal)
+        .then(a_pos.cmp(&b_pos))
 }
 
 /// f32 ベクトルを「リトルエンディアン・連続バイト列」へ。
@@ -363,5 +409,100 @@ mod tests {
         assert!(idx.remove(1));
         assert_eq!(idx.total(), 0);
         assert!(!idx.remove(1), "存在しない id の除去は false");
+    }
+
+    #[test]
+    fn remove_many_deletes_across_scopes_in_one_pass() {
+        let other = Scope {
+            user_id: "u2".into(),
+            bot_id: "b".into(),
+            guild_id: Some("g".into()),
+        };
+        let mut idx = SynapseIndex::new(3);
+        for id in 1..=4 {
+            idx.insert(scope(), mk_entry(id, None));
+        }
+        idx.insert(other.clone(), mk_entry(10, None));
+        idx.insert(other.clone(), mk_entry(11, None));
+
+        // 存在しない id（99）は数えない。other は空になってバケットごと消える。
+        let ids: HashSet<i64> = [2, 4, 10, 11, 99].into_iter().collect();
+        assert_eq!(idx.remove_many(&ids), 4);
+        assert_eq!(idx.total(), 2);
+        let q = vec![1.0, 0.0, 0.0];
+        let left: Vec<i64> = idx
+            .knn(&scope(), &q, 10, None, None)
+            .iter()
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(left, vec![1, 3]);
+        assert!(idx.knn(&other, &q, 10, None, None).is_empty());
+        assert_eq!(idx.remove_many(&HashSet::new()), 0);
+    }
+
+    /// 上位 k 件の選択は、全件をスコア降順に安定ソートして先頭 k 件を取った結果と同じ（同点の並びも）。
+    #[test]
+    fn knn_top_k_matches_full_stable_sort() {
+        let mut idx = SynapseIndex::new(3);
+        // 同点が多く出るよう、ベクトルは 5 種類だけにする。
+        for id in 0..40i64 {
+            let v = match id % 5 {
+                0 => vec![1.0, 0.0, 0.0],
+                1 => vec![0.0, 1.0, 0.0],
+                2 => vec![1.0, 1.0, 0.0],
+                3 => vec![0.2, 0.9, 0.1],
+                _ => vec![0.7, 0.1, 0.7],
+            };
+            idx.insert(
+                scope(),
+                Entry {
+                    vector: v,
+                    ..mk_entry(id, Some(id * 100))
+                },
+            );
+        }
+        let q = vec![0.9, 0.3, 0.1];
+        let recency = RecencyContext {
+            now_epoch: 4_000,
+            weight: 0.05,
+            halflife_secs: 1_000.0,
+        };
+        let bucket = idx.buckets.get(&scope()).expect("bucket");
+
+        for rc in [None, Some(recency)] {
+            // 旧実装（全件の安定ソート）。
+            let mut expected: Vec<(f32, i64)> = bucket
+                .iter()
+                .map(|e| {
+                    let mut score = cosine(&q, &e.vector);
+                    if let Some(rc) = rc {
+                        score += rc.weight * recency_factor(e, &rc);
+                    }
+                    (score, e.id)
+                })
+                .collect();
+            expected.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+
+            for k in [0, 1, 3, 8, 39, 40, 100] {
+                let got: Vec<i64> = idx
+                    .knn(&scope(), &q, k, None, rc)
+                    .iter()
+                    .map(|n| n.id)
+                    .collect();
+                let want: Vec<i64> = expected.iter().take(k).map(|(_, id)| *id).collect();
+                assert_eq!(got, want, "k={k} recency={}", rc.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn rank_order_puts_nan_last_and_breaks_ties_by_position() {
+        assert_eq!(rank_order(0.9, 5, 0.1, 0), Ordering::Less, "高いスコアが先");
+        assert_eq!(rank_order(0.5, 1, 0.5, 2), Ordering::Less, "同点は位置順");
+        assert_eq!(
+            rank_order(f32::NAN, 0, -1.0, 9),
+            Ordering::Greater,
+            "NaN は最後尾"
+        );
     }
 }
