@@ -1,8 +1,10 @@
 package moe.kawaiimusic.agentdesk.util
 
 import java.text.NumberFormat
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.YearMonth
 import java.time.ZoneOffset
@@ -29,13 +31,41 @@ private val yenFormat: NumberFormat = NumberFormat.getCurrencyInstance(JA).apply
 /** `￥1,234`。 */
 fun yen(value: Long): String = synchronized(yenFormat) { yenFormat.format(value) }
 
-/** ISO 8601 の日時、または `YYYY-MM-DD` の日付を端末のタイムゾーンで解釈する。 */
+/**
+ * ISO 8601 の日時、または `YYYY-MM-DD` の日付を端末のタイムゾーンで解釈する。解釈できなければ
+ * `DateTimeParseException` を投げる。
+ *
+ * カレンダーの描画で予定ごとに何度も呼ばれるので、入力の形（日付だけ・オフセットあり・オフセットなし）で
+ * 使う解析を 1 つに絞り、正しい形の入力では例外を起こさない。形が崩れた入力だけ、従来どおり順に試す。
+ */
 fun parseDateTime(value: String, zone: ZoneId = ZoneId.systemDefault()): ZonedDateTime =
+    parseDateTimeByShape(value, zone) ?: parseDateTimeFallback(value, zone)
+
+private val OFFSET_CHARS = charArrayOf('Z', 'z', '+', '-')
+
+/** 入力の形から解析を 1 つ選ぶ。形が合わない・解析に失敗したら null。 */
+private fun parseDateTimeByShape(value: String, zone: ZoneId): ZonedDateTime? {
+    val t = value.indexOfFirst { it == 'T' || it == 't' }
+    return try {
+        when {
+            t < 0 -> if (value.length == 10) LocalDate.parse(value).atUtcStartOfDay(zone) else null
+            value.indexOfAny(OFFSET_CHARS, t + 1) >= 0 -> OffsetDateTime.parse(value).atZoneSameInstant(zone)
+            else -> LocalDateTime.parse(value).atZone(zone)
+        }
+    } catch (_: DateTimeException) {
+        null
+    }
+}
+
+/** 形で決められなかった入力。オフセット付き → Instant → オフセットなし → 先頭 10 文字の日付の順に試す。 */
+private fun parseDateTimeFallback(value: String, zone: ZoneId): ZonedDateTime =
     runCatching { OffsetDateTime.parse(value).atZoneSameInstant(zone) }
         .recoverCatching { Instant.parse(value).atZone(zone) }
-        .recoverCatching { java.time.LocalDateTime.parse(value).atZone(zone) }
-        // `new Date('2026-09-24')` は UTC 0 時として解釈される（JS の仕様）。PWA と同じ結果にする。
-        .getOrElse { LocalDate.parse(value.take(10)).atStartOfDay(java.time.ZoneOffset.UTC).withZoneSameInstant(zone) }
+        .recoverCatching { LocalDateTime.parse(value).atZone(zone) }
+        .getOrElse { LocalDate.parse(value.take(10)).atUtcStartOfDay(zone) }
+
+/** `new Date('2026-09-24')` は UTC 0 時として解釈される（JS の仕様）。PWA と同じ結果にする。 */
+private fun LocalDate.atUtcStartOfDay(zone: ZoneId): ZonedDateTime = atStartOfDay(ZoneOffset.UTC).withZoneSameInstant(zone)
 
 /** `9/24(水)`（PWA の `date()`）。 */
 fun shortDate(value: String, zone: ZoneId = ZoneId.systemDefault()): String {
