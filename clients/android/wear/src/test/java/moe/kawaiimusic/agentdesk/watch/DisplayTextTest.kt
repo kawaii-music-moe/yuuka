@@ -15,6 +15,18 @@ class DisplayTextTest {
     fun replacesCodeBlocks() {
         assertEquals("例:\n（コードはスマホで）", displayText("例:\n```kotlin\nval x = 1\n```"))
     }
+
+    @Test
+    fun namesUnlabeledAlarm() {
+        assertEquals("アラーム", WatchAlarm(1, "07:00", " ", true, 10).displayLabel)
+        assertEquals("起床", WatchAlarm(1, "07:00", "起床", true, 10).displayLabel)
+    }
+
+    @Test
+    fun fallsBackToDefaultFailureMessage() {
+        assertEquals("送れませんでした。", WatchChatStatus("r1", WatchChatStatus.ERROR).failureMessage)
+        assertEquals("ログインしてください", WatchChatStatus("r1", WatchChatStatus.ERROR, "ログインしてください").failureMessage)
+    }
 }
 
 class ProtocolTest {

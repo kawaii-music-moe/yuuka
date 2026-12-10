@@ -39,6 +39,20 @@ export async function fetchManifest(): Promise<ModelManifest> {
 	return res.json();
 }
 
+/** 最初にまとめて取得するファイルの合計バイト数（ダウンロードの大きさ・進み具合の分母）。 */
+export const requiredBytes = (manifest: ModelManifest) =>
+	Object.values(manifest.files).reduce((a, b) => a + b, 0);
+
+const fetchError = (name: string, status: number) =>
+	new Error(`音声モデルを取得できません（${name}: ${status}）`);
+
+/** モデル一式のファイルをサーバーから取得する（端末には保存しない）。 */
+export async function fetchModelAsset(name: string): Promise<Response> {
+	const res = await fetch(`${MODEL_BASE}${name}`);
+	if (!res.ok) throw fetchError(name, res.status);
+	return res;
+}
+
 /** 保存済みのファイルがすべて揃っているか（揃っていれば、ダウンロードの確認なしに読み込んでよい）。 */
 export async function isStored(manifest: ModelManifest): Promise<boolean> {
 	const dir = await storeDir(false);
@@ -99,9 +113,8 @@ export async function loadModelFile(
 				onProgress(size);
 				return new Uint8Array(await stored.arrayBuffer());
 			}
-			const res = await fetch(`${MODEL_BASE}${name}`);
-			if (!res.ok || !res.body)
-				throw new Error(`音声モデルを取得できません（${name}: ${res.status}）`);
+			const res = await fetchModelAsset(name);
+			if (!res.body) throw fetchError(name, res.status);
 			const writable = await handle.createWritable();
 			const reader = res.body.getReader();
 			try {
@@ -126,9 +139,7 @@ export async function loadModelFile(
 				throw error;
 		}
 	}
-	const res = await fetch(`${MODEL_BASE}${name}`);
-	if (!res.ok)
-		throw new Error(`音声モデルを取得できません（${name}: ${res.status}）`);
+	const res = await fetchModelAsset(name);
 	const bytes = new Uint8Array(await res.arrayBuffer());
 	onProgress(bytes.byteLength);
 	return bytes;

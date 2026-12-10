@@ -654,12 +654,7 @@ pub async fn is_registered_user(db: &Db, user_id: &str) -> Result<bool, DbError>
 /// # Errors
 /// 読み取り失敗時 [`DbError`]。
 pub async fn is_admin(db: &Db, user_id: &str) -> Result<bool, DbError> {
-    exists(
-        db,
-        "SELECT 1 FROM users WHERE id = ?1 AND role = 'admin' LIMIT 1",
-        user_id.to_owned(),
-    )
-    .await
+    yuuka_auth::users::is_admin(db, user_id).await
 }
 
 /// 許可ギルドか（Node `isGuildAllowed`）。

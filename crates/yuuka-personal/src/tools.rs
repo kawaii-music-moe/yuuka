@@ -20,12 +20,15 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use yuuka_core::tool::FunctionDeclaration;
-use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome, UserScope};
+use yuuka_core::tool_args::{
+    arg_f64, arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of,
+};
+use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::{Db, DomainError};
 
 use crate::dto::{NewContact, CONTEXT_NOTE_MAX_LENGTH};
 use crate::repo::{ClipboardRepo, ContactRepo};
-use crate::service::{content_length, format_thousands, ContextNoteService};
+use crate::service::{content_length, format_thousands, is_valid_birthday, ContextNoteService};
 
 /// このドメインが公開する Native ツール一式を作る。
 ///
@@ -84,79 +87,12 @@ pub fn tools(db: Db) -> Result<Vec<Arc<dyn Tool>>, ToolError> {
 
 // ─── 共通ヘルパ ───────────────────────────────────────────────────────────────
 
-/// `{success:true, message, ...extra}`（Node `ok(msg, extra)`）。
-fn ok_payload(message: impl Into<String>, extra: Value) -> Value {
-    let mut obj = serde_json::Map::new();
-    obj.insert("success".to_owned(), Value::Bool(true));
-    obj.insert("message".to_owned(), Value::String(message.into()));
-    if let Value::Object(map) = extra {
-        for (k, v) in map {
-            obj.insert(k, v);
-        }
-    }
-    Value::Object(obj)
-}
-
-/// `{success:false, message}`（Node `fail(msg)`）。実行エラーではなく「妥当だが失敗」な結果。
-fn fail_payload(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-/// ctx からデータ分離スコープを組む。
-fn scope_of(ctx: &ToolContext) -> UserScope {
-    UserScope::new(ctx.user_id.clone(), ctx.bot_id.clone())
-}
-
-/// `asOptionalString`（trim 後空なら None）。
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// 数値、または数値文字列を i64 へ（Node `Number.isInteger` 相当・小数は弾く）。
-fn arg_i64(args: &Value, key: &str) -> Option<i64> {
-    let v = args.get(key)?;
-    v.as_i64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
-}
-
-/// 数値、または数値文字列を f64 へ（Node `Number(...)` 相当・TTL 用）。
-fn arg_f64(args: &Value, key: &str) -> Option<f64> {
-    let v = args.get(key)?;
-    v.as_f64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
-}
-
 /// JSON 配列引数を `Vec<String>`（文字列要素のみ採用）へ。
 fn arg_str_vec(args: &Value, key: &str) -> Option<Vec<String>> {
     args.get(key).and_then(Value::as_array).map(|arr| {
         arr.iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect()
-    })
-}
-
-/// DB・サービスの失敗をツール実行エラーへ（握り潰さず Gemini へ `{success:false}` として返る・§8.4）。
-fn exec_err(e: impl std::fmt::Display) -> ToolError {
-    ToolError::Execution(e.to_string())
-}
-
-/// `birthday` の形式検証（`'YYYY-MM-DD'` または `'--MM-DD'`）。Node `isValidBirthday` 相当。
-fn is_valid_birthday(birthday: &str) -> bool {
-    matches_pattern(birthday, "DDDD-DD-DD") || matches_pattern(birthday, "--DD-DD")
-}
-
-/// `pattern`（`D`=ASCII数字・その他=リテラル）に完全一致するか（indexing を避けて判定）。
-fn matches_pattern(value: &str, pattern: &str) -> bool {
-    if value.len() != pattern.len() {
-        return false;
-    }
-    value.bytes().zip(pattern.bytes()).all(|(v, p)| match p {
-        b'D' => v.is_ascii_digit(),
-        other => v == other,
     })
 }
 

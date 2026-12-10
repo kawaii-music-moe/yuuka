@@ -40,9 +40,15 @@ object WatchNotifications {
         )
     }
 
-    fun canPost(context: Context): Boolean =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED &&
-            NotificationManagerCompat.from(context).areNotificationsEnabled()
+    /** 通知を出す PendingIntent の共通のフラグ。 */
+    const val PENDING_FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+    /** 通知の実行時の許可（Wear OS 4 以降）をもらっているか。 */
+    fun hasPermission(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    private fun canPost(context: Context): Boolean =
+        hasPermission(context) && NotificationManagerCompat.from(context).areNotificationsEnabled()
 
     fun reply(context: Context, reply: WatchChatReply) {
         post(context, ID_REPLY, chat(context, reply.agentName, reply.text))
@@ -66,7 +72,7 @@ object WatchNotifications {
                     context,
                     0,
                     Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    PENDING_FLAGS,
                 ),
             )
             .build()

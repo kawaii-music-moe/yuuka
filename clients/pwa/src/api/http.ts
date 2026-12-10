@@ -13,7 +13,7 @@ export class ApiError extends Error {
 }
 
 /** 失敗応答の `{ message }` を取り出す（JSON でなければ undefined）。 */
-async function readServerMessage(
+export async function readServerMessage(
 	response: Response,
 ): Promise<string | undefined> {
 	try {
@@ -50,14 +50,6 @@ async function send(path: string, init?: RequestInit): Promise<Response> {
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 	return (await send(path, init)).json() as Promise<T>;
-}
-
-/** 本文の無い応答（204 No Content など）を返す API。 */
-export async function requestEmpty(
-	path: string,
-	init?: RequestInit,
-): Promise<void> {
-	await send(path, init);
 }
 
 /** バイナリを返す API。 */

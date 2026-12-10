@@ -26,3 +26,11 @@ pub use site_fill::{
 pub use tools::tools;
 /// 外向き URL の SSRF 検査。既存利用者向けに共通クレートの API を再公開する。
 pub use yuuka_outbound::assert_safe_outbound_url;
+
+/// 現在時刻の UNIX ミリ秒（スクリーンショットの一時ディレクトリ名・保存ファイル名用・取れなければ 0）。
+fn unix_millis() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}

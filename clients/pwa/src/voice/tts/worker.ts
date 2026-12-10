@@ -7,20 +7,21 @@ import wasmUrl from "onnxruntime-web-dist/ort-wasm-simd-threaded.asyncify.wasm?u
 import {
 	clearStoredModels,
 	fetchManifest,
+	fetchModelAsset,
 	isStored,
 	loadModelFile,
-	MODEL_BASE,
 	type ModelManifest,
 	removeStaleVersions,
+	requiredBytes,
 } from "./modelStore";
 import {
-	type EncoderSession,
+	designedVoiceKey,
 	IrodoriTts,
+	SESSION_FILES,
 	type SpeakerCondition,
 	type TtsConfig,
 } from "./pipeline";
 import type { VoiceSpec, WorkerRequest, WorkerResponse } from "./protocol";
-import { prepareReference } from "./referenceAudio";
 import {
 	createTokenizers,
 	type IrodoriTokenizerExtra,
@@ -45,13 +46,6 @@ const SESSION_OPTIONS = {
 	graphOptimizationLevel: "all",
 	logSeverityLevel: 3,
 } satisfies ort.InferenceSession.SessionOptions;
-const SESSIONS = {
-	cond: "cond_encoder",
-	duration: "duration",
-	dit: "dit_step",
-	decoder: "dacvae_decoder",
-	speaker: "speaker_encoder",
-} as const;
 
 let manifest: ModelManifest | undefined;
 let tts: IrodoriTts | undefined;
@@ -64,29 +58,24 @@ let loadedSessions: ort.InferenceSession[] = [];
 let loading: Promise<string> | undefined;
 /** cancel のたびに進める。古い世代の合成は打ち切る。 */
 let epoch = 0;
-type Job =
-	| {
-			kind: "speak";
-			id: number;
-			text: string;
-			voice: VoiceSpec;
-			seed: number;
-			durationScale: number;
-			epoch: number;
-	  }
-	| { kind: "clone"; id: number; audio: Float32Array }
-	| { kind: "design"; id: number; caption: string; voiceSeed: number };
+type Job = {
+	id: number;
+	text: string;
+	voice: VoiceSpec;
+	seed: number;
+	durationScale: number;
+	epoch: number;
+};
 const queue: Job[] = [];
 /** キャプションと声の番号から作った声。返答の全文を同じ声で読むために使い回す。 */
 const designed = new Map<string, SpeakerCondition>();
-let encoder: Promise<EncoderSession> | undefined;
 
 async function speakerFor(
 	engine: IrodoriTts,
 	voice: VoiceSpec,
 ): Promise<SpeakerCondition> {
 	if (voice.kind === "clone") return { state: voice.state, mask: voice.mask };
-	const key = `${voice.voiceSeed}\u0000${voice.caption.trim()}`;
+	const key = designedVoiceKey(voice.caption, voice.voiceSeed);
 	let speaker = designed.get(key);
 	if (!speaker) {
 		speaker = await engine.designVoice(voice.caption, voice.voiceSeed);
@@ -95,31 +84,6 @@ async function speakerFor(
 	return speaker;
 }
 
-/** 声のサンプル用エンコーダ（約 55 MB）。初めて使うときに取得して保存する。 */
-function loadEncoder(): Promise<EncoderSession> {
-	encoder ??= (async () => {
-		if (!manifest) throw new Error("音声モデルが読み込まれていません");
-		const name = "dacvae_encoder";
-		const model = await loadModelFile(
-			manifest,
-			`${name}.onnx`,
-			() => undefined,
-		);
-		const data = await loadModelFile(
-			manifest,
-			`${name}.onnx.data`,
-			() => undefined,
-		);
-		return ort.InferenceSession.create(model, {
-			...SESSION_OPTIONS,
-			externalData: [{ path: `${name}.onnx.data`, data }],
-		});
-	})().catch((error) => {
-		encoder = undefined;
-		throw error;
-	});
-	return encoder;
-}
 let running = false;
 
 const post = (message: WorkerResponse, transfer: Transferable[] = []) =>
@@ -180,13 +144,12 @@ async function probe() {
 		});
 		return;
 	}
-	const totalBytes = Object.values(manifest.files).reduce((a, b) => a + b, 0);
 	post({
 		type: "probe",
 		supported: support.ok,
 		reason: support.ok ? undefined : support.reason,
 		stored: await isStored(manifest),
-		totalBytes,
+		totalBytes: requiredBytes(manifest),
 	});
 }
 
@@ -195,18 +158,20 @@ async function load(): Promise<string> {
 	if (!support.ok) throw new Error(support.reason);
 	manifest ??= await fetchManifest();
 	await removeStaleVersions();
-	const files = manifest.files;
-	const total = Object.values(files).reduce((a, b) => a + b, 0);
+	const total = requiredBytes(manifest);
 	let loaded = 0;
 	const onProgress = (bytes: number) => {
 		loaded += bytes;
 		post({ type: "progress", loaded: Math.min(loaded, total), total });
 	};
-	const sessions = {} as Record<keyof typeof SESSIONS, ort.InferenceSession>;
+	const sessions = {} as Record<
+		keyof typeof SESSION_FILES,
+		ort.InferenceSession
+	>;
 	try {
 		// 1 つずつ読む（同時に読むと 1.7 GB がメモリに並ぶ）。
-		for (const [key, name] of Object.entries(SESSIONS) as [
-			keyof typeof SESSIONS,
+		for (const [key, name] of Object.entries(SESSION_FILES) as [
+			keyof typeof SESSION_FILES,
 			string,
 		][]) {
 			const model = await loadModelFile(manifest, `${name}.onnx`, onProgress);
@@ -227,24 +192,17 @@ async function load(): Promise<string> {
 				);
 			}
 		}
-		const json = async <T>(name: string): Promise<T> => {
-			const res = await fetch(`${MODEL_BASE}${name}`);
-			if (!res.ok)
-				throw new Error(`音声モデルを取得できません（${name}: ${res.status}）`);
-			return res.json() as Promise<T>;
-		};
+		const json = async <T>(name: string): Promise<T> =>
+			(await fetchModelAsset(name)).json() as Promise<T>;
 		const [tokenizer, extra, config] = await Promise.all([
 			json<TokenizerJson>("tokenizer.json"),
 			json<IrodoriTokenizerExtra>("irodori_tokenizer.json"),
 			json<TtsConfig>("config.json"),
 		]);
-		const speakerRes = await fetch(`${MODEL_BASE}speaker_noref.f32`);
-		if (!speakerRes.ok)
-			throw new Error(
-				`音声モデルを取得できません（speaker_noref.f32: ${speakerRes.status}）`,
-			);
 		const speaker = {
-			state: new Float32Array(await speakerRes.arrayBuffer()),
+			state: new Float32Array(
+				await (await fetchModelAsset("speaker_noref.f32")).arrayBuffer(),
+			),
 			mask: config.speaker_noref.mask,
 		};
 		tts = new IrodoriTts(
@@ -284,16 +242,12 @@ async function unload() {
 	const pending = loading;
 	loading = undefined;
 	await pending?.catch(() => undefined);
-	const sessions = [
-		...loadedSessions,
-		...(encoder ? [await encoder.catch(() => undefined)] : []),
-	];
+	const sessions = loadedSessions;
 	loadedSessions = [];
-	encoder = undefined;
 	tts = undefined;
 	designed.clear();
 	await Promise.all(
-		sessions.map((session) => session?.release().catch(() => undefined)),
+		sessions.map((session) => session.release().catch(() => undefined)),
 	);
 }
 
@@ -303,30 +257,6 @@ async function drain() {
 	try {
 		for (let job = queue.shift(); job; job = queue.shift()) {
 			const current = job;
-			if (current.kind === "clone" || current.kind === "design") {
-				try {
-					if (!tts) throw new Error("音声モデルが読み込まれていません");
-					const speaker =
-						current.kind === "clone"
-							? await tts.cloneVoice(
-									await loadEncoder(),
-									prepareReference(current.audio),
-								)
-							: await speakerFor(tts, {
-									kind: "design",
-									caption: current.caption,
-									voiceSeed: current.voiceSeed,
-								});
-					// design の結果はキャッシュと共有しているので、複製を渡す。
-					const state = speaker.state.slice();
-					post({ type: "speaker", id: current.id, state, mask: speaker.mask }, [
-						state.buffer,
-					]);
-				} catch (error) {
-					post({ type: "error", id: current.id, message: errorMessage(error) });
-				}
-				continue;
-			}
 			if (!tts || current.epoch !== epoch) {
 				post({ type: "done", id: current.id });
 				continue;
@@ -381,20 +311,7 @@ scope.onmessage = (event) => {
 			break;
 		}
 		case "speak":
-			queue.push({ ...message, kind: "speak", epoch });
-			void drain();
-			break;
-		case "clone":
-			queue.push({ kind: "clone", id: message.id, audio: message.audio });
-			void drain();
-			break;
-		case "design":
-			queue.push({
-				kind: "design",
-				id: message.id,
-				caption: message.caption,
-				voiceSeed: message.voiceSeed,
-			});
+			queue.push({ ...message, epoch });
 			void drain();
 			break;
 		case "cancel":

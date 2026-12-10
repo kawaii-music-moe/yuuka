@@ -5,6 +5,7 @@ import path from "node:path";
 import { deflateSync } from "node:zlib";
 import type { ChatMessage } from "../src/api/contracts";
 import { DEFAULT_GEMINI_MODEL, GEMINI_MODELS } from "../src/api/models";
+import { localDateKey } from "../src/utils/format";
 
 let settings = {
 	googleConnected: true,
@@ -104,8 +105,6 @@ const events = [
 // 生成される。クライアントは GET /api/client/chat/messages を sinceId 起点でポーリングする。
 // id は本番の `message_logs.id` と同じ「文字列化した連番」（クライアントは数値として比較する）。
 let chatSeq = 1;
-const localDay = (value: Date) =>
-	`${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
 const nextChatId = () => String(++chatSeq);
 const chatMessages: ChatMessage[] = [
 	{
@@ -169,7 +168,7 @@ let timelineSeq = 0;
 const timelinePlans: MockPlan[] = [
 	{
 		id: ++timelineSeq,
-		date: localDay(new Date()),
+		date: localDateKey(new Date()),
 		start_time: "09:00",
 		end_time: "10:00",
 		type: "event",
@@ -686,7 +685,7 @@ createServer(async (req, res) => {
 		if (!botId || botId === "system_default")
 			return json(res, { success: false, message: "agent required" }, 403);
 		const path = url.pathname.slice("/api/timeline".length);
-		const date = url.searchParams.get("date") ?? localDay(new Date());
+		const date = url.searchParams.get("date") ?? localDateKey(new Date());
 		if (req.method === "GET" && path === "/day")
 			return json(res, {
 				success: true,
@@ -816,18 +815,20 @@ createServer(async (req, res) => {
 				res,
 				chatMessages.filter((message) => Number(message.id) > Number(since)),
 			);
-		const day = url.searchParams.get("date") ?? localDay(new Date());
+		const day = url.searchParams.get("date") ?? localDateKey(new Date());
 		return json(
 			res,
 			chatMessages.filter(
-				(message) => localDay(new Date(message.createdAt)) === day,
+				(message) => localDateKey(new Date(message.createdAt)) === day,
 			),
 		);
 	}
 	if (req.method === "GET" && apiPath === "/api/chat/days") {
 		const days = [
 			...new Set(
-				chatMessages.map((message) => localDay(new Date(message.createdAt))),
+				chatMessages.map((message) =>
+					localDateKey(new Date(message.createdAt)),
+				),
 			),
 		];
 		return json(res, days.sort().reverse());

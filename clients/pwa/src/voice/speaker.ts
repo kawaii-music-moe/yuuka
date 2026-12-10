@@ -88,6 +88,41 @@ export class ChunkPlayer {
 	}
 }
 
+/**
+ * 1 回の読み上げの計測（最初の音までの時間・途切れ・文ごとの音声の長さ）。読み上げを始めるときに作る
+ * （再生の途切れの合計をここで 0 に戻す）。
+ */
+export class SpeechMeter {
+	private readonly started = performance.now();
+	private firstAudioMs = -1;
+	readonly sentences: SpeechStats["sentences"];
+
+	constructor(
+		private readonly player: ChunkPlayer,
+		sentences: string[],
+	) {
+		player.stallSec = 0;
+		this.sentences = sentences.map((text) => ({ text, audioSec: 0 }));
+	}
+
+	/** 音が届いた（最初の 1 回だけ時刻を記録する）。 */
+	heard() {
+		if (this.firstAudioMs < 0)
+			this.firstAudioMs = performance.now() - this.started;
+	}
+
+	/** 計測の結果。音が 1 つも届かなかったら undefined。 */
+	result(): SpeechStats | undefined {
+		if (this.firstAudioMs < 0) return undefined;
+		return {
+			firstAudioMs: this.firstAudioMs,
+			stallMs: this.player.stallSec * 1000,
+			audioSec: this.sentences.reduce((a, s) => a + s.audioSec, 0),
+			sentences: this.sentences,
+		};
+	}
+}
+
 export class IrodoriSpeaker implements ReplySpeaker {
 	private stopped = false;
 
@@ -99,22 +134,16 @@ export class IrodoriSpeaker implements ReplySpeaker {
 
 	async speak(sentences: string[]): Promise<SpeechStats | undefined> {
 		this.stopped = false;
-		this.player.stallSec = 0;
-		const started = performance.now();
-		let firstAudioMs = -1;
-		const stats: SpeechStats["sentences"] = sentences.map((text) => ({
-			text,
-			audioSec: 0,
-		}));
+		const meter = new SpeechMeter(this.player, sentences);
 		// 全文をまとめて依頼する（Worker は 1 件ずつ順に作り、前の文の再生中に次の文を作る）。
 		// 声は全文で同じ。文ごとに変えるのは抑揚の揺らぎ（seed）だけ。
 		const { voice, durationScale } = this.voice();
 		const jobs = sentences.map((text, i) =>
 			this.client.speak(text, voice, { seed: i, durationScale }, (chunk) => {
 				if (this.stopped) return;
-				if (firstAudioMs < 0) firstAudioMs = performance.now() - started;
-				stats[i].audioSec += chunk.audio.length / chunk.sampleRate;
-				if (chunk.timings) stats[i].timings = chunk.timings;
+				meter.heard();
+				meter.sentences[i].audioSec += chunk.audio.length / chunk.sampleRate;
+				if (chunk.timings) meter.sentences[i].timings = chunk.timings;
 				this.player.enqueue(chunk.audio, chunk.sampleRate);
 			}),
 		);
@@ -124,13 +153,8 @@ export class IrodoriSpeaker implements ReplySpeaker {
 			(r): r is PromiseRejectedResult => r.status === "rejected",
 		);
 		if (failed && !this.stopped) throw failed.reason;
-		if (this.stopped || firstAudioMs < 0) return undefined;
-		return {
-			firstAudioMs,
-			stallMs: this.player.stallSec * 1000,
-			audioSec: stats.reduce((a, s) => a + s.audioSec, 0),
-			sentences: stats,
-		};
+		if (this.stopped) return undefined;
+		return meter.result();
 	}
 
 	stop() {

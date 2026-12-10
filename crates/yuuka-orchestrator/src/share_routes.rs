@@ -22,6 +22,7 @@ pub use yuuka_discord::ShareInviteDm;
 use yuuka_web::{AppState, AuthenticatedUser, Db};
 
 use crate::bot_repo::{self, BotShareRow};
+use crate::route_util::str_field;
 
 /// Discord 未配線時の既定 DM sender（no-op・常に未送信）。
 pub struct NullShareInviteDm;
@@ -254,14 +255,6 @@ async fn revoke(
 }
 
 // ─── ヘルパ ──────────────────────────────────────────────────────────────────
-
-fn str_field(body: &Value, key: &str) -> String {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_owned()
-}
 
 /// 共有行 + shared_username を JSON へ（Node `{ ...s, shared_username }`・invite は username 無し）。
 fn share_json(s: &BotShareRow, shared_username: Option<&str>) -> Value {

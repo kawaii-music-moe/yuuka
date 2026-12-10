@@ -13,14 +13,11 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
-import moe.kawaiimusic.agentdesk.AgentDeskApplication
 import moe.kawaiimusic.agentdesk.R
+import moe.kawaiimusic.agentdesk.appContainer
 import moe.kawaiimusic.agentdesk.data.ApiException
 import moe.kawaiimusic.agentdesk.data.ChatReplyTimeoutException
-import moe.kawaiimusic.agentdesk.data.ChatSendAccepted
-import moe.kawaiimusic.agentdesk.data.ChatSendInput
 import moe.kawaiimusic.agentdesk.data.HttpAgentGateway
-import moe.kawaiimusic.agentdesk.data.withAgent
 import moe.kawaiimusic.agentdesk.device.AppNotifications
 import moe.kawaiimusic.agentdesk.device.ChatSignals
 import moe.kawaiimusic.agentdesk.voice.speakableText
@@ -37,7 +34,7 @@ import moe.kawaiimusic.agentdesk.voice.speechSentences
  * 再実行では返事を待つところから続ける。
  */
 class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    private val container get() = (applicationContext as AgentDeskApplication).container
+    private val container get() = applicationContext.appContainer
     private val prefs = context.getSharedPreferences("watch_chat", Context.MODE_PRIVATE)
 
     override suspend fun doWork(): Result {
@@ -54,27 +51,17 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
         if (container.tokenStore.get() == null) return fail("スマホの Yuuka アプリでログインしてください。")
         val store = container.agentStore
-        if (store.selected == null) {
-            try {
-                store.refresh(container.api)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // 一覧が取れなくても、覚えている選択で送ってみる。
-            }
-        }
+        // 一覧が取れなくても、覚えている選択で送ってみる。
+        store.refreshIfUnknown(container.api)
         val agentId = store.selectedId
         if (agentId.isEmpty()) return fail("使えるエージェントがありません。スマホのアプリを確認してください。")
         val agentName = store.selected?.name ?: "エージェント"
+        val gateway = HttpAgentGateway(container.api) { agentId }
 
         var sinceId = prefs.getString(request.requestId, null)
         if (sinceId == null) {
             val accepted = try {
-                container.api.send<ChatSendInput, ChatSendAccepted>(
-                    "POST",
-                    withAgent("/api/client/chat/messages", agentId),
-                    ChatSendInput(request.text),
-                )
+                gateway.postChatMessage(request.text)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiException) {
@@ -88,7 +75,7 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
         }
 
         val reply = try {
-            HttpAgentGateway(container.api) { agentId }.waitForChatReply(sinceId)
+            gateway.waitForChatReply(sinceId)
         } catch (e: CancellationException) {
             throw e
         } catch (_: ChatReplyTimeoutException) {

@@ -1,9 +1,9 @@
 package moe.kawaiimusic.agentdesk.voice
 
 import android.content.Context
-import kotlinx.coroutines.CancellationException
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.ApiClient
+import moe.kawaiimusic.agentdesk.util.ignoringFailure
 
 /**
  * チャット画面のハンズフリーモードで返事を読み上げる仕組み（clients/pwa/src/voice/chatSpeaker.ts の Android 版）。
@@ -37,7 +37,7 @@ class ChatReplySpeaker(context: Context, gateway: AgentGateway, api: ApiClient) 
 
     private suspend fun choose(): ReplySpeaker? {
         if (tts.available()) {
-            val spec = agentVoiceSpec() ?: VoiceSpec.Design(DEFAULT_CAPTION, 0)
+            val spec = agentVoiceSpec() ?: DEFAULT_VOICE_SPEC
             return ServerSpeaker(tts, player, { spec }) { prefs.speed }
         }
         val device = system ?: SystemSpeaker(appContext).also { system = it }
@@ -47,13 +47,5 @@ class ChatReplySpeaker(context: Context, gateway: AgentGateway, api: ApiClient) 
     }
 
     /** 選択中エージェント（Bot）の声（音声チャット画面と同じ。読めなければ null で、既定の声にする）。 */
-    private suspend fun agentVoiceSpec(): VoiceSpec? = try {
-        store.loadAgentVoice()?.let {
-            VoiceSpec.Clone(it.voice.caption, "bot-voice-${it.voice.id}-${it.voice.createdAt}", it.speaker)
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        null
-    }
+    private suspend fun agentVoiceSpec(): VoiceSpec? = ignoringFailure { store.loadAgentVoice()?.toSpec() }
 }

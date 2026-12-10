@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.serialization.Serializable
+import moe.kawaiimusic.agentdesk.util.ignoringFailure
 
 /** 切り替え先のエージェント（サーバーの Bot）。clients/pwa/src/api/agents.ts と同じ扱い。`discord_avatar_url` は Discord 連携のアイコン。 */
 @Serializable
@@ -24,6 +25,9 @@ const val SYSTEM_AGENT_ID = "system_default"
 
 /** `/api/bots` の一覧（自分の Bot・共有された Bot・システム Bot）から、扱うエージェントだけを残す。 */
 fun toAgents(bots: List<Agent>): List<Agent> = bots.filter { it.id != SYSTEM_AGENT_ID }
+
+/** 扱うエージェントの一覧を `/api/bots` から取る。 */
+suspend fun fetchAgents(api: ApiClient): List<Agent> = toAgents(api.get<BotsResponse>("/api/bots").bots)
 
 /** `/api/client/...` のパスに選択中エージェントの `botId` を付ける。 */
 fun withAgent(path: String, agentId: String): String =
@@ -52,10 +56,18 @@ class AgentStore(context: Context) {
 
     /** 一覧を取り直す。失敗したときは直前の一覧と選択を残す（一時的な失敗で選択が消えないように）。 */
     suspend fun refresh(api: ApiClient): List<Agent> {
-        val list = toAgents(api.get<BotsResponse>("/api/bots").bots)
+        val list = fetchAgents(api)
         agents = list
         if (list.none { it.id == selectedId }) select(list.firstOrNull()?.id.orEmpty())
         return list
+    }
+
+    /**
+     * まだ一覧を取っていない（選択中のエージェントが分からない）ときだけ取り直す（画面の無い時計の中継などで使う）。
+     * 取れなくても、覚えている選択で続ける。
+     */
+    suspend fun refreshIfUnknown(api: ApiClient) {
+        if (selected == null) ignoringFailure { refresh(api) }
     }
 
     private companion object {

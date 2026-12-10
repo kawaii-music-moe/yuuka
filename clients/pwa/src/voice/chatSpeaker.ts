@@ -2,12 +2,11 @@
  * チャット画面のハンズフリーモードで返事を読み上げる仕組み。音声チャット画面と同じ声・速さの設定を使うが、
  * この端末の音声モデルは読み込まない（重いので）。サーバーで作れればサーバーで、無理ならブラウザ標準の読み上げにする。
  */
-import { DEFAULT_CAPTION, loadVoicePreferences } from "./preferences";
+import { loadVoicePreferences } from "./preferences";
 import { speechSentences } from "./replyText";
 import { ServerSpeaker, serverTtsAvailable } from "./serverTts";
 import { BrowserSpeaker, ChunkPlayer, type ReplySpeaker } from "./speaker";
-import type { VoiceSpec } from "./tts/protocol";
-import { loadAgentVoice } from "./voiceStore";
+import { agentVoiceSpec, loadAgentVoice } from "./voiceStore";
 
 export class ChatReplySpeaker {
 	private readonly player = new ChunkPlayer();
@@ -37,28 +36,11 @@ export class ChatReplySpeaker {
 			? new BrowserSpeaker(() => 1 / preferences.speed)
 			: undefined;
 		if (!(await serverTtsAvailable().catch(() => false))) return browser;
-		const voice = await this.voiceSpec().catch(() => undefined);
-		const spec: VoiceSpec = voice ?? {
-			kind: "design",
-			caption: DEFAULT_CAPTION,
-			voiceSeed: 0,
-		};
+		// 選択中エージェント（Bot）の声（音声チャット画面と同じ。読めなければ既定の声にする）。
+		const spec = agentVoiceSpec(await loadAgentVoice().catch(() => undefined));
 		return new ServerSpeaker(this.player, () => ({
 			voice: spec,
 			durationScale: preferences.speed,
 		}));
-	}
-
-	/** 選択中エージェント（Bot）の声（音声チャット画面と同じ。読めなければ undefined で、既定の声にする）。 */
-	private async voiceSpec(): Promise<VoiceSpec | undefined> {
-		const current = await loadAgentVoice();
-		if (!current) return undefined;
-		return {
-			kind: "clone",
-			caption: current.voice.caption,
-			state: current.speaker.state,
-			mask: current.speaker.mask,
-			key: `bot-voice-${current.voice.id}-${current.voice.createdAt}`,
-		};
 	}
 }

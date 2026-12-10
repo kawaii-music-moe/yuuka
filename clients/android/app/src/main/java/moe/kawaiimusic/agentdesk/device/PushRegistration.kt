@@ -18,9 +18,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import moe.kawaiimusic.agentdesk.AgentDeskApplication
-import moe.kawaiimusic.agentdesk.data.ApiException
+import moe.kawaiimusic.agentdesk.appContainer
 import moe.kawaiimusic.agentdesk.data.AppJson
+import moe.kawaiimusic.agentdesk.util.ignoringFailure
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -68,7 +68,7 @@ object PushRegistration {
 
     suspend fun sync(context: Context) = lock.withLock {
         val app = context.applicationContext
-        val container = (app as AgentDeskApplication).container
+        val container = app.appContainer
         val settings = DeviceSettings(app)
         if (container.tokenStore.get() == null) {
             _status.value = Status.Off
@@ -96,7 +96,7 @@ object PushRegistration {
     }
 
     private suspend fun register(app: Context, settings: DeviceSettings): Status {
-        val container = (app as AgentDeskApplication).container
+        val container = app.appContainer
         val config = container.api.get<PushConfig>("/api/client/device/push-config")
         val options = config.toOptions() ?: run {
             saveOptions(app, null)
@@ -120,16 +120,10 @@ object PushRegistration {
     }
 
     private suspend fun deleteOnServer(app: Context) {
-        val container = (app as AgentDeskApplication).container
+        val container = app.appContainer
         if (container.tokenStore.get() == null) return
-        try {
-            container.api.request("/api/client/device/push", { }, method = "DELETE")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: ApiException) {
-            // 古いサーバー（404）・通信の失敗。サーバーは無効になったトークンを送信時に外す。
-        } catch (_: Exception) {
-        }
+        // 古いサーバー（404）・通信の失敗は無視する。サーバーは無効になったトークンを送信時に外す。
+        ignoringFailure { container.api.request("/api/client/device/push", { }, method = "DELETE") }
     }
 
     private fun ensureFirebase(context: Context, options: FirebaseOptions) {

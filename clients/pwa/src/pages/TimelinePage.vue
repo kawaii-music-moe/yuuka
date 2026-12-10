@@ -16,8 +16,9 @@ import TimelineRecordModal, {
 import UiButton from "@/components/UiButton.vue";
 import UiDialog from "@/components/UiDialog.vue";
 import { useAsyncState } from "@/composables/useAsyncState";
+import { openDatePicker } from "@/utils/datePicker";
 import { localDateKey } from "@/utils/format";
-import { downscaleImage, readAsBase64 } from "@/utils/media";
+import { encodeForUpload } from "@/utils/media";
 import {
 	planTimeRange,
 	planTypeIcon,
@@ -76,14 +77,6 @@ watch(day, () => {
 	loadNeighbors();
 });
 
-// デスクトップのブラウザは入力欄の文字部分を押しても日付選択が開かないので、明示的に開く。
-function openPicker(event: Event) {
-	try {
-		(event.target as HTMLInputElement).showPicker?.();
-	} catch {
-		// 開けない環境は、そのまま入力欄として使う。
-	}
-}
 function pick(event: Event) {
 	const value = (event.target as HTMLInputElement).value;
 	if (value) day.value = value;
@@ -129,13 +122,14 @@ async function saveRecord(form: TimelineRecordForm) {
 	try {
 		if (form.kind === "media") {
 			// 写真は送る前に縮小する（描画できない形式・動画はそのまま）。
-			const image = form.file.type.startsWith("image/")
-				? await downscaleImage(form.file, 2000)
-				: null;
+			const { base64, mimeType } = await encodeForUpload(
+				form.file,
+				form.file.type.startsWith("image/"),
+			);
 			await agentGateway.uploadTimelineMedia({
 				date: day.value,
-				base64: await readAsBase64(image ?? form.file),
-				mimeType: image ? "image/jpeg" : form.file.type,
+				base64,
+				mimeType,
 				title: form.title || undefined,
 				location: form.location || undefined,
 			});
@@ -191,7 +185,7 @@ async function confirmDelete() {
       <label class="day-picker">
         <AppIcon name="calendar_month" />
         <span>{{ timelineDayLabel(day) }}</span>
-        <input type="date" :value="day" aria-label="表示する日" @click="openPicker" @change="pick" />
+        <input type="date" :value="day" aria-label="表示する日" @click="openDatePicker" @change="pick" />
       </label>
       <button class="nav-button" type="button" aria-label="次の日" :title="neighbors.next ? undefined : 'これより後の計画・記録はありません'" :disabled="!neighbors.next" @click="day = neighbors.next ?? day">
         <AppIcon name="chevron_right" />

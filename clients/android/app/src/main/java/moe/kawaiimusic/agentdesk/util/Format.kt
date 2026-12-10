@@ -18,6 +18,9 @@ import java.util.Locale
 
 private val JA = Locale.JAPAN
 
+/** 曜日の表記（1=月 … 7=日。`DayOfWeek.value - 1` で引く）。 */
+val DAY_LABELS = listOf("月", "火", "水", "木", "金", "土", "日")
+
 private val yenFormat: NumberFormat = NumberFormat.getCurrencyInstance(JA).apply {
     currency = Currency.getInstance("JPY")
     maximumFractionDigits = 0

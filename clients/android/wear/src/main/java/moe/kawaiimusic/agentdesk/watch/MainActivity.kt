@@ -5,7 +5,6 @@ import android.app.Activity
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
@@ -34,17 +33,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
+import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
+import androidx.wear.compose.foundation.lazy.ScalingLazyListState
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.Button
 import androidx.wear.compose.material.ButtonDefaults
 import androidx.wear.compose.material.Chip
+import androidx.wear.compose.material.ChipColors
 import androidx.wear.compose.material.ChipDefaults
 import androidx.wear.compose.material.CircularProgressIndicator
 import androidx.wear.compose.material.CompactChip
@@ -82,8 +85,9 @@ private fun WatchApp() {
     val nav = rememberSwipeDismissableNavController()
     SwipeDismissableNavHost(navController = nav, startDestination = ROUTE_HOME) {
         composable(ROUTE_HOME) { HomeScreen(onOpen = { nav.navigate(it.name) }) }
-        composable(ChatMode.Notify.name) { ChatScreen(ChatMode.Notify) }
-        composable(ChatMode.Conversation.name) { ChatScreen(ChatMode.Conversation) }
+        ChatMode.entries.forEach { mode ->
+            composable(mode.name) { ChatScreen(mode) }
+        }
     }
 }
 
@@ -95,8 +99,7 @@ private fun NotificationPermission() {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var asked by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        if (!granted && !asked) {
+        if (!WatchNotifications.hasPermission(context) && !asked) {
             asked = true
             launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -117,42 +120,49 @@ private fun HomeScreen(onOpen: (ChatMode) -> Unit) {
         phone?.loggedIn != true -> "スマホのアプリでログインしてください"
         else -> phone?.agentName ?: "エージェントが選ばれていません"
     }
-    val listState = rememberScalingLazyListState()
+    ListScreen(rememberScalingLazyListState()) {
+        item { Text("Yuuka", style = MaterialTheme.typography.title2) }
+        item {
+            Text(
+                status,
+                style = MaterialTheme.typography.caption2,
+                color = MaterialTheme.colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+        item {
+            ModeChip("話しかける", "返事はスマホに通知", Icons.Filled.Mic, ChipDefaults.primaryChipColors()) {
+                onOpen(ChatMode.Notify)
+            }
+        }
+        item {
+            ModeChip("会話する", "時計で返事を読み上げ", Icons.Filled.Forum, ChipDefaults.secondaryChipColors()) {
+                onOpen(ChatMode.Conversation)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeChip(label: String, secondaryLabel: String, icon: ImageVector, colors: ChipColors, onClick: () -> Unit) {
+    Chip(
+        onClick = onClick,
+        label = { Text(label) },
+        secondaryLabel = { Text(secondaryLabel) },
+        icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(ChipDefaults.IconSize)) },
+        colors = colors,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/** 時刻とスクロール位置を出し、縦に並べる画面。 */
+@Composable
+private fun ListScreen(listState: ScalingLazyListState, content: ScalingLazyListScope.() -> Unit) {
     Scaffold(
         timeText = { TimeText() },
         positionIndicator = { PositionIndicator(scalingLazyListState = listState) },
     ) {
-        ScalingLazyColumn(Modifier.fillMaxSize(), state = listState) {
-            item { Text("Yuuka", style = MaterialTheme.typography.title2) }
-            item {
-                Text(
-                    status,
-                    style = MaterialTheme.typography.caption2,
-                    color = MaterialTheme.colors.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            item {
-                Chip(
-                    onClick = { onOpen(ChatMode.Notify) },
-                    label = { Text("話しかける") },
-                    secondaryLabel = { Text("返事はスマホに通知") },
-                    icon = { Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(ChipDefaults.IconSize)) },
-                    colors = ChipDefaults.primaryChipColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            item {
-                Chip(
-                    onClick = { onOpen(ChatMode.Conversation) },
-                    label = { Text("会話する") },
-                    secondaryLabel = { Text("時計で返事を読み上げ") },
-                    icon = { Icon(Icons.Filled.Forum, contentDescription = null, modifier = Modifier.size(ChipDefaults.IconSize)) },
-                    colors = ChipDefaults.secondaryChipColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
+        ScalingLazyColumn(Modifier.fillMaxSize(), state = listState, content = content)
     }
 }
 
@@ -197,37 +207,32 @@ private fun ChatScreen(mode: ChatMode) {
     }
     val busy = phase == Phase.Sending || phase == Phase.Waiting
 
-    Scaffold(
-        timeText = { TimeText() },
-        positionIndicator = { PositionIndicator(scalingLazyListState = listState) },
-    ) {
-        ScalingLazyColumn(Modifier.fillMaxSize(), state = listState) {
-            if (shown.isEmpty()) {
-                item {
-                    Text(
-                        if (mode == ChatMode.Notify) "話しかけた指示をスマホのエージェントへ送ります" else "時計でエージェントと会話します",
-                        style = MaterialTheme.typography.caption2,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-            items(shown) { turn -> TurnText(turn) }
-            item { PhaseRow(phase, onStopSpeaking = vm::stopSpeaking) }
+    ListScreen(listState) {
+        if (shown.isEmpty()) {
             item {
-                Button(
-                    onClick = startListening,
-                    enabled = !busy,
-                    modifier = Modifier.size(ButtonDefaults.DefaultButtonSize),
-                ) { Icon(Icons.Filled.Mic, contentDescription = "話す") }
+                Text(
+                    if (mode == ChatMode.Notify) "話しかけた指示をスマホのエージェントへ送ります" else "時計でエージェントと会話します",
+                    style = MaterialTheme.typography.caption2,
+                    textAlign = TextAlign.Center,
+                )
             }
-            if (mode == ChatMode.Conversation) {
-                item {
-                    CompactChip(
-                        onClick = { vm.autoListen = !vm.autoListen },
-                        label = { Text(if (vm.autoListen) "続けて聞き取る: オン" else "続けて聞き取る: オフ") },
-                        colors = ChipDefaults.secondaryChipColors(),
-                    )
-                }
+        }
+        items(shown) { turn -> TurnText(turn) }
+        item { PhaseRow(phase, onStopSpeaking = vm::stopSpeaking) }
+        item {
+            Button(
+                onClick = startListening,
+                enabled = !busy,
+                modifier = Modifier.size(ButtonDefaults.DefaultButtonSize),
+            ) { Icon(Icons.Filled.Mic, contentDescription = "話す") }
+        }
+        if (mode == ChatMode.Conversation) {
+            item {
+                CompactChip(
+                    onClick = { vm.autoListen = !vm.autoListen },
+                    label = { Text(if (vm.autoListen) "続けて聞き取る: オン" else "続けて聞き取る: オフ") },
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
             }
         }
     }
@@ -265,14 +270,14 @@ private fun PhaseRow(phase: Phase, onStopSpeaking: () -> Unit) {
             icon = { Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(ChipDefaults.SmallIconSize)) },
             colors = ChipDefaults.secondaryChipColors(),
         )
-        is Phase.Sent -> Text(phase.message, style = MaterialTheme.typography.caption1, textAlign = TextAlign.Center)
-        is Phase.Failed -> Text(
-            phase.message,
-            style = MaterialTheme.typography.caption1,
-            color = MaterialTheme.colors.error,
-            textAlign = TextAlign.Center,
-        )
+        is Phase.Sent -> PhaseMessage(phase.message)
+        is Phase.Failed -> PhaseMessage(phase.message, color = MaterialTheme.colors.error)
     }
+}
+
+@Composable
+private fun PhaseMessage(message: String, color: Color = Color.Unspecified) {
+    Text(message, style = MaterialTheme.typography.caption1, color = color, textAlign = TextAlign.Center)
 }
 
 @Composable
@@ -282,14 +287,3 @@ private fun Progress(label: String) {
         Text(label, style = MaterialTheme.typography.caption1)
     }
 }
-
-/** 時計の小さな画面向けに、Markdown の記号を落として読みやすくする（表示だけ。中身はスマホのチャットで読める）。 */
-internal fun displayText(markdown: String): String = markdown
-    .replace(Regex("```[\\s\\S]*?```"), "（コードはスマホで）")
-    .replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "")
-    .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
-    .replace(Regex("(?m)^[ \\t]{0,3}#{1,6}[ \\t]*"), "")
-    .replace(Regex("(?m)^[ \\t]*[-*+][ \\t]+"), "・")
-    .replace(Regex("(\\*\\*|__|`|~~)"), "")
-    .replace(Regex("\\n{3,}"), "\n\n")
-    .trim()
