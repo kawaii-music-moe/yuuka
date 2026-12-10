@@ -206,17 +206,7 @@ fn new_bot_id() -> String {
     let mut b = [0u8; 16];
     // CSPRNG 失敗は実質起こらない（起きたら固定バイトで継続＝衝突は主キー制約が拾う）。
     let _ = getrandom::getrandom(&mut b);
-    b[6] = (b[6] & 0x0f) | 0x40; // version 4
-    b[8] = (b[8] & 0x3f) | 0x80; // variant 10
-    let h = hex::encode(b);
-    format!(
-        "bot_{}-{}-{}-{}-{}",
-        h.get(0..8).unwrap_or_default(),
-        h.get(8..12).unwrap_or_default(),
-        h.get(12..16).unwrap_or_default(),
-        h.get(16..20).unwrap_or_default(),
-        h.get(20..32).unwrap_or_default()
-    )
+    yuuka_types::bot_id_from_random(b)
 }
 
 #[cfg(test)]

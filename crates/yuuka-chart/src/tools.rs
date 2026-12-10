@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use serde_json::{json, Value};
 use yuuka_core::tool::FunctionDeclaration;
+use yuuka_core::tool_args::{arg_str as arg_string, fail_payload as fail};
 use yuuka_core::{EmbedPart, ResponsePart, Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 
 use crate::render::{self, ChartSpec, ChartType, Series};
@@ -29,10 +30,6 @@ pub fn tools() -> Result<Vec<Arc<dyn Tool>>, ToolError> {
     })])
 }
 
-fn fail(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
 /// JSON 配列を f64 ベクタへ（非数値は NaN・Node `Number(v)` 相当）。
 fn as_f64_vec(v: Option<&Value>) -> Option<Vec<f64>> {
     v.and_then(Value::as_array)
@@ -46,14 +43,6 @@ fn as_str_vec(v: Option<&Value>) -> Option<Vec<String>> {
             .map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_owned))
             .collect()
     })
-}
-
-fn arg_string(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 struct SendChartTool {

@@ -27,6 +27,7 @@ pub mod module_catalog;
 pub mod persona;
 pub mod preset;
 pub mod receipt_extract;
+mod route_util;
 pub mod share_routes;
 pub mod synapse_extract;
 pub mod synapse_maintain;

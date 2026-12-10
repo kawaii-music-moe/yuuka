@@ -58,19 +58,10 @@ pub async fn me(user: AuthenticatedUser, State(state): State<AppState>) -> Respo
         user: SessionUser {
             user_id: discord_id,
             username,
-            role: parse_role(&role),
+            role: Role::from_db(&role),
         },
         privacy_policy_url,
         terms_url,
     }))
     .into_response()
-}
-
-/// `users.role`（'user'|'admin'）を [`Role`] へ写像（未知は user・Node の `|| "user"` 相当）。
-fn parse_role(raw: &str) -> Role {
-    if raw.eq_ignore_ascii_case("admin") {
-        Role::Admin
-    } else {
-        Role::User
-    }
 }
