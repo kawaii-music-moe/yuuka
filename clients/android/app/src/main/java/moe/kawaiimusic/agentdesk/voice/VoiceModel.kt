@@ -39,7 +39,13 @@ fun usable(voice: Voice) = voice.speakerModel == SPEAKER_MODEL
 fun voiceSummary(voice: Voice): String = if (voice.source == "sample") "${voice.seconds} 秒のサンプルから" else "特徴から作った声"
 
 /** エージェントの声と、その話者条件。 */
-class AgentVoice(val voice: Voice, val speaker: SpeakerCondition)
+class AgentVoice(val voice: Voice, val speaker: SpeakerCondition) {
+    /** 読み上げに使う声。key はサーバーでの生成が話者条件を覚えておくため（同じ声なら毎回送らない）。 */
+    fun toSpec(): VoiceSpec = VoiceSpec.Clone(voice.caption, "bot-voice-${voice.id}-${voice.createdAt}", speaker)
+}
+
+/** エージェントに声が選ばれていない（読み込めない）ときに読む、特徴から作る既定の声。 */
+val DEFAULT_VOICE_SPEC: VoiceSpec = VoiceSpec.Design(DEFAULT_CAPTION, 0)
 
 /**
  * 読み上げの声の読み込み。声は Bot ごとにサーバーに保存され（管理画面の Bot の「声」で作って選ぶ）、アプリは
