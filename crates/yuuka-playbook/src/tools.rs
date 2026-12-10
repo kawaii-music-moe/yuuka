@@ -15,9 +15,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use yuuka_core::tool::FunctionDeclaration;
-use yuuka_core::{
-    ActionRecorder, DbError, Tool, ToolContext, ToolError, ToolName, ToolOutcome, UserScope,
-};
+use yuuka_core::tool_args::{arg_str, exec_err, fail_payload, ok_payload, scope_of};
+use yuuka_core::{ActionRecorder, Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::Db;
 
 use crate::dto::NewPlaybook;
@@ -61,38 +60,6 @@ pub fn tools(
 
 // ─── 共通ヘルパ ───────────────────────────────────────────────────────────────
 
-/// `{success:true, message, ...extra}`（Node `ok(msg, extra)`）。
-fn ok_payload(message: impl Into<String>, extra: Value) -> Value {
-    let mut obj = serde_json::Map::new();
-    obj.insert("success".to_owned(), Value::Bool(true));
-    obj.insert("message".to_owned(), Value::String(message.into()));
-    if let Value::Object(map) = extra {
-        for (k, v) in map {
-            obj.insert(k, v);
-        }
-    }
-    Value::Object(obj)
-}
-
-/// `{success:false, message}`（Node `fail(msg)`）。実行エラーではなく「妥当だが失敗」な結果。
-fn fail_payload(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-/// ctx からデータ分離スコープを組む。
-fn scope_of(ctx: &ToolContext) -> UserScope {
-    UserScope::new(ctx.user_id.clone(), ctx.bot_id.clone())
-}
-
-/// `String(args[key] ?? "").trim()`（trim 後空なら None）。
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
 /// `Array.isArray(x) ? x.map(String) : []`（文字列要素はそのまま、他は JSON 表現へ）。
 fn arg_string_array(args: &Value, key: &str) -> Vec<String> {
     match args.get(key) {
@@ -106,11 +73,6 @@ fn arg_string_array(args: &Value, key: &str) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
-}
-
-/// DbError をツール実行エラーへ（握り潰さず Gemini へ `{success:false}` として返る・§8.4）。
-fn exec_err(e: DbError) -> ToolError {
-    ToolError::Execution(e.to_string())
 }
 
 // ─── savePlaybook ────────────────────────────────────────────────────────────

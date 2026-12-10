@@ -12,6 +12,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use yuuka_core::tool::FunctionDeclaration;
+use yuuka_core::tool_args::fail_payload as fail;
 use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 
 use crate::hub::DeviceHub;
@@ -58,10 +59,6 @@ impl DeviceTool {
             kind,
         })
     }
-}
-
-fn fail(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
 }
 
 fn success(message: &str, data: Value) -> ToolOutcome {

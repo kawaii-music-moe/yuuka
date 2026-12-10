@@ -10,6 +10,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use yuuka_core::tool::FunctionDeclaration;
+use yuuka_core::tool_args::{arg_str, fail_payload as fail};
 use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 
 use crate::interactive::BrowserManager;
@@ -63,20 +64,6 @@ pub fn tools(manager: Arc<BrowserManager>) -> Result<Vec<Arc<dyn Tool>>, ToolErr
             manager,
         }),
     ])
-}
-
-/// `{success:false, message}` を返す。
-fn fail(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-/// 文字列引数を trim して取り出す（空は None）。
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 /// 文字数で truncate する（Node `slice(0, n)` 相当・超過時はそのまま切る）。
