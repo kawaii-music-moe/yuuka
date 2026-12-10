@@ -34,11 +34,10 @@ import {
 } from "./config/configTypes";
 import { fetchBotAttr } from "./config/currentBot";
 import DiscordTokenCard from "./config/DiscordTokenCard.svelte";
-import ChannelsSection from "./discord/ChannelsSection.svelte";
+import ChannelListSection from "./discord/ChannelListSection.svelte";
 import DiscordLinkHint from "./discord/DiscordLinkHint.svelte";
 import GuildsSection from "./discord/GuildsSection.svelte";
 import MembersSection from "./discord/MembersSection.svelte";
-import MutedChannelsSection from "./discord/MutedChannelsSection.svelte";
 import NoteSection from "./discord/NoteSection.svelte";
 import RequestsSection from "./discord/RequestsSection.svelte";
 import RolesSection from "./discord/RolesSection.svelte";
@@ -173,8 +172,8 @@ onDestroy(() => {
 		<GuildsSection {botId} {guilds} onchanged={refresh} />
 		<!-- チャンネルはギルドを選んで追加するので、ギルド未登録の間は出さない -->
 		{#if guilds.length > 0}
-			<ChannelsSection {botId} {guilds} {channels} onchanged={refresh} />
-			<MutedChannelsSection {botId} {guilds} {mutedChannels} onchanged={refresh} />
+			<ChannelListSection kind="enabled" {botId} {guilds} {channels} onchanged={refresh} />
+			<ChannelListSection kind="muted" {botId} {guilds} channels={mutedChannels} onchanged={refresh} />
 		{/if}
 	{:else if shown === "people"}
 		<MembersSection {botId} {guilds} {members} onchanged={refresh} />
