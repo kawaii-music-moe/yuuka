@@ -8,6 +8,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, OptionalExtension, Row};
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
+use yuuka_db::scope_keys;
 use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
 use yuuka_web::Db;
 
@@ -699,14 +700,6 @@ fn push_present_int(
         vals.push(inner.map_or(SqlValue::Null, SqlValue::Integer));
         *next += 1;
     }
-}
-
-/// スコープから所有 String キーを取り出す（`spawn_blocking` の `'static` クロージャ用）。
-fn scope_keys(scope: &UserScope) -> (String, String) {
-    (
-        scope.user_id().as_str().to_owned(),
-        scope.bot_id().as_str().to_owned(),
-    )
 }
 
 /// SQLite 行を [`DayPlanBlock`] へ変換する。

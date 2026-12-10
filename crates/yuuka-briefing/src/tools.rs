@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use yuuka_core::aux_text::{AuxTextGenerator, NullAuxTextGenerator};
 use yuuka_core::tool::FunctionDeclaration;
+use yuuka_core::tool_args::{exec_err, fail_payload as fail};
 use yuuka_core::{ResponsePart, Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::Db;
 
@@ -70,14 +71,6 @@ pub fn tools_with_aux_text(
             aux_text,
         }),
     ])
-}
-
-fn fail(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-fn exec_err(e: yuuka_core::DbError) -> ToolError {
-    ToolError::Execution(e.to_string())
 }
 
 /// 対象の指定（`id` か `name`）の JSON Schema プロパティ。

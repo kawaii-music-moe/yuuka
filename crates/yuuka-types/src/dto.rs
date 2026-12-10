@@ -21,6 +21,18 @@ pub enum Role {
     Admin,
 }
 
+impl Role {
+    /// `users.role`（`'user'`/`'admin'`）を [`Role`] へ（大小無視・未知は `User`・Node の `|| "user"` 相当）。
+    #[must_use]
+    pub fn from_db(raw: &str) -> Self {
+        if raw.eq_ignore_ascii_case("admin") {
+            Self::Admin
+        } else {
+            Self::User
+        }
+    }
+}
+
 /// セッションユーザー（`GET /api/me` の `user`）。既存フロントは camelCase。
 ///
 /// 機密（トークン・鍵）は含めない。表示に必要な最小フィールドのみ。

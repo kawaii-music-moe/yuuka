@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 use yuuka_core::tool::{FunctionDeclaration, ToolExposure};
+use yuuka_core::tool_args::{arg_i64_trunc as arg_i64, arg_str, exec_err, fail_payload as fail};
 use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_synapse::SynapseEngine;
 use yuuka_web::Db;
@@ -38,34 +39,6 @@ struct ForgetMemoryTool {
     name: ToolName,
     db: Db,
     engine: Arc<Mutex<SynapseEngine>>,
-}
-
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// 数値または数値文字列を i64 へ（Gemini は number を f64 で送りうる）。
-fn arg_i64(args: &Value, key: &str) -> Option<i64> {
-    let v = args.get(key)?;
-    if let Some(i) = v.as_i64() {
-        return Some(i);
-    }
-    if let Some(f) = v.as_f64().filter(|f| f.is_finite()) {
-        return Some(f.trunc() as i64);
-    }
-    v.as_str().and_then(|s| s.trim().parse::<i64>().ok())
-}
-
-fn fail(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-fn exec_err(e: yuuka_core::DbError) -> ToolError {
-    ToolError::Execution(e.to_string())
 }
 
 fn brief(row: &MemoryRow) -> Value {

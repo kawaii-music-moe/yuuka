@@ -22,7 +22,7 @@ pub use schema::run_migrations;
 pub use snapshot::snapshot;
 pub use writer::WriterHandle;
 
-use yuuka_core::DbError;
+use yuuka_core::{DbError, UserScope};
 
 /// rusqlite エラーを層別 [`DbError`] へ写像する。
 ///
@@ -42,6 +42,15 @@ pub fn map_sqlite(e: rusqlite::Error) -> DbError {
         }
     }
     DbError::Operation(e.to_string())
+}
+
+/// スコープから所有 String キー `(user_id, bot_id)` を取り出す（`spawn_blocking` の `'static` クロージャ用）。
+#[must_use]
+pub fn scope_keys(scope: &UserScope) -> (String, String) {
+    (
+        scope.user_id().as_str().to_owned(),
+        scope.bot_id().as_str().to_owned(),
+    )
 }
 
 #[cfg(test)]

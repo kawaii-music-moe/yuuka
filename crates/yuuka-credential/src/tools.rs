@@ -23,7 +23,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use yuuka_core::tool::FunctionDeclaration;
-use yuuka_core::{DbError, Tool, ToolContext, ToolError, ToolName, ToolOutcome, UserScope};
+use yuuka_core::tool_args::{arg_str, exec_err, fail_payload, ok_payload, scope_of};
+use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::Db;
 
 use yuuka_browser::{CredentialField, FillError, FillField, SiteCredentialFiller};
@@ -99,38 +100,6 @@ async fn encrypt_password(
 
 // ─── 共通ヘルパ（todo/tools.rs と同一規約） ────────────────────────────────────
 
-/// `{success:true, message, ...extra}`（Node `ok(msg, extra)` 相当）。
-fn ok_payload(message: impl Into<String>, extra: Value) -> Value {
-    let mut obj = serde_json::Map::new();
-    obj.insert("success".to_owned(), Value::Bool(true));
-    obj.insert("message".to_owned(), Value::String(message.into()));
-    if let Value::Object(map) = extra {
-        for (k, v) in map {
-            obj.insert(k, v);
-        }
-    }
-    Value::Object(obj)
-}
-
-/// `{success:false, message}`（Node `fail(msg)`）。実行エラーではなく「妥当だが失敗」な結果。
-fn fail_payload(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-/// ctx からデータ分離スコープを組む（credential 表は user_id のみで束ねる・§12.2 契約5）。
-fn scope_of(ctx: &ToolContext) -> UserScope {
-    UserScope::new(ctx.user_id.clone(), ctx.bot_id.clone())
-}
-
-/// `asOptionalString`（trim 後空なら None）。
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
 /// `asOptionalPassword`（空文字のみ None・**前後空白は意味を持ち得るため trim しない**・Node
 /// `credentialFunctions.asOptionalPassword` と一致）。パスワードを trim すると保存値が入力と食い違い、
 /// 後で認証できなくなる（サイレントな資格情報破損）ため、パスワード列は決して trim しない。
@@ -152,11 +121,6 @@ fn arg_url_update(args: &Value) -> Option<Option<String>> {
         }
         _ => None,
     }
-}
-
-/// DbError をツール実行エラーへ（握り潰さず Gemini へ `{success:false}` として返る・§8.4）。
-fn exec_err(e: DbError) -> ToolError {
-    ToolError::Execution(e.to_string())
 }
 
 // ─── listCredentialServices ───────────────────────────────────────────────────

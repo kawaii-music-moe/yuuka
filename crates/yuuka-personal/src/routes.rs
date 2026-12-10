@@ -27,7 +27,7 @@ use crate::dto::{
     CONTEXT_NOTE_MAX_LENGTH,
 };
 use crate::repo::{ClipboardRepo, ContactRepo};
-use crate::service::ContextNoteService;
+use crate::service::{is_valid_birthday, ContextNoteService};
 
 #[derive(Debug, Deserialize)]
 struct BotQuery {
@@ -212,22 +212,4 @@ fn normalize_optional(value: Option<String>) -> Option<String> {
         }
         None => None,
     }
-}
-
-/// `birthday` の形式検証（`'YYYY-MM-DD'` または `'--MM-DD'`）。Node `isValidBirthday` 相当。
-///
-/// パターン文字列を走査（`D`=ASCII数字, `-`=ハイフン）し、indexing を避けて判定する。
-fn is_valid_birthday(birthday: &str) -> bool {
-    matches_pattern(birthday, "DDDD-DD-DD") || matches_pattern(birthday, "--DD-DD")
-}
-
-/// `pattern`（`D`=ASCII数字・その他=リテラル）に完全一致するか。
-fn matches_pattern(value: &str, pattern: &str) -> bool {
-    if value.len() != pattern.len() {
-        return false;
-    }
-    value.bytes().zip(pattern.bytes()).all(|(v, p)| match p {
-        b'D' => v.is_ascii_digit(),
-        other => v == other,
-    })
 }

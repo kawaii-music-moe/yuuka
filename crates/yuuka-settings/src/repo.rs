@@ -4,28 +4,10 @@
 
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, ErrorCode, OptionalExtension};
+pub use yuuka_auth::users::{bot_ids_owned_by, delete_user, is_admin};
 use yuuka_core::DbError;
 use yuuka_db::map_sqlite;
 use yuuka_web::Db;
-
-/// ユーザーが Admin ロールか（Node `isAdmin`）。行が無ければ `false`。
-///
-/// # Errors
-/// 読み取り失敗時 [`DbError`]。
-pub async fn is_admin(db: &Db, discord_id: &str) -> Result<bool, DbError> {
-    let id = discord_id.to_owned();
-    db.read
-        .read(move |conn| {
-            let role: Option<String> = conn
-                .query_row("SELECT role FROM users WHERE id = ?1", params![id], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()
-                .map_err(map_sqlite)?;
-            Ok(role.as_deref() == Some("admin"))
-        })
-        .await
-}
 
 /// Bot の Discord トークン設定状態（オーナー識別 + suspend + トークン 3 列）。
 #[derive(Debug, Clone)]
@@ -448,45 +430,6 @@ pub async fn count_admins(db: &Db) -> Result<i64, DbError> {
                 r.get::<_, i64>(0)
             })
             .map_err(map_sqlite)
-        })
-        .await
-}
-
-/// ユーザーを削除する（Node `deleteUser`・関連データは FK ON DELETE CASCADE）。削除できれば `true`。
-///
-/// # Errors
-/// 書き込み失敗時 [`DbError`]。
-pub async fn delete_user(db: &Db, discord_id: &str) -> Result<bool, DbError> {
-    let discord_id = discord_id.to_owned();
-    db.writer
-        .transaction(move |tx| {
-            let n = tx
-                .execute("DELETE FROM users WHERE id = ?1", params![discord_id])
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
-        })
-        .await
-}
-
-/// `system_default` を除く、指定オーナーの Bot ID 一覧（アカウント削除時の Bot 停止ループ用）。
-///
-/// # Errors
-/// 読み取り失敗時 [`DbError`]。
-pub async fn bot_ids_owned_by(db: &Db, user_id: &str) -> Result<Vec<String>, DbError> {
-    let user_id = user_id.to_owned();
-    db.read
-        .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'")
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id], |row| row.get::<_, String>(0))
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
         })
         .await
 }

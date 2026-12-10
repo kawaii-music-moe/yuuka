@@ -88,10 +88,7 @@ pub async fn screenshot(url: &str, out_path: &Path) -> Result<(), String> {
     let chrome = find_chrome()?;
     let _slot = crate::limit::acquire().await?;
 
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+    let stamp = crate::unix_millis();
     let temp_dir =
         std::env::temp_dir().join(format!("yuuka-screenshot-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;

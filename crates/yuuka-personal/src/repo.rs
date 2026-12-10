@@ -7,6 +7,7 @@
 use rusqlite::{params, OptionalExtension, Row};
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
+use yuuka_db::scope_keys;
 use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
 use yuuka_web::Db;
 
@@ -487,14 +488,6 @@ impl<'a> ContextNoteRepo<'a> {
             })
             .await
     }
-}
-
-/// スコープから所有 String キーを取り出す（`spawn_blocking` の `'static` クロージャ用）。
-fn scope_keys(scope: &UserScope) -> (String, String) {
-    (
-        scope.user_id().as_str().to_owned(),
-        scope.bot_id().as_str().to_owned(),
-    )
 }
 
 /// SQLite 行を [`ClipboardEntry`] へ変換する（クリーンビュー列のみ）。
