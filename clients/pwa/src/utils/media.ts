@@ -41,3 +41,30 @@ export async function downscaleImage(
 		canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality),
 	);
 }
+
+/** 送信前に写真を縮小するときの長辺（px）。スマホの写真でもリクエスト上限（10MB）に収まり、文字も読める解像度。 */
+export const UPLOAD_IMAGE_MAX_EDGE = 2000;
+
+/**
+ * ファイルを送信用の base64 と MIME にする。`downscale` なら長辺 {@link UPLOAD_IMAGE_MAX_EDGE} px の JPEG に
+ * 縮小する（描画できない形式は元のファイルのまま）。`resized` は縮小して JPEG にしたか。
+ */
+export async function encodeForUpload(
+	file: File,
+	downscale: boolean,
+): Promise<{ base64: string; mimeType: string; resized: boolean }> {
+	const resized = downscale
+		? await downscaleImage(file, UPLOAD_IMAGE_MAX_EDGE)
+		: null;
+	if (resized)
+		return {
+			base64: await readAsBase64(resized),
+			mimeType: "image/jpeg",
+			resized: true,
+		};
+	return {
+		base64: await readAsBase64(file),
+		mimeType: file.type,
+		resized: false,
+	};
+}

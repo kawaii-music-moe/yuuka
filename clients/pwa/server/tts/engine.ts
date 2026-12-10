@@ -10,7 +10,9 @@ import * as ortNode from "onnxruntime-node";
 import type * as OrtWeb from "onnxruntime-web";
 import {
 	type AudioChunk,
+	designedVoiceKey,
 	IrodoriTts,
+	SESSION_FILES,
 	type SpeakerCondition,
 	type TtsConfig,
 	type TtsSessions,
@@ -24,14 +26,6 @@ import {
 
 // pipeline.ts は onnxruntime-web の型で書いてある。onnxruntime-node は同じ API（onnxruntime-common）を持つ。
 const ort = ortNode as unknown as typeof OrtWeb;
-
-const SESSIONS = {
-	cond: "cond_encoder",
-	duration: "duration",
-	dit: "dit_step",
-	decoder: "dacvae_decoder",
-	speaker: "speaker_encoder",
-} as const;
 
 export type EngineOptions = {
 	modelDir: string;
@@ -86,11 +80,11 @@ export class ServerTtsEngine {
 			const started = Date.now();
 			const dir = this.options.modelDir;
 			const sessions = {} as Record<
-				keyof typeof SESSIONS,
+				keyof typeof SESSION_FILES,
 				ortNode.InferenceSession
 			>;
-			for (const [key, name] of Object.entries(SESSIONS) as [
-				keyof typeof SESSIONS,
+			for (const [key, name] of Object.entries(SESSION_FILES) as [
+				keyof typeof SESSION_FILES,
 				string,
 			][]) {
 				sessions[key] = await ortNode.InferenceSession.create(
@@ -159,7 +153,7 @@ export class ServerTtsEngine {
 		caption: string,
 		voiceSeed: number,
 	): Promise<SpeakerCondition> {
-		const key = `${voiceSeed}\u0000${caption.trim()}`;
+		const key = designedVoiceKey(caption, voiceSeed);
 		let speaker = this.designed.get(key);
 		if (!speaker) {
 			speaker = await tts.designVoice(caption, voiceSeed);

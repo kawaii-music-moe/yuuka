@@ -5,6 +5,7 @@ import AppIcon from "@/components/AppIcon.vue";
 import ChatMessageItem from "@/components/chat/ChatMessageItem.vue";
 import PageState from "@/components/PageState.vue";
 import { useAsyncState } from "@/composables/useAsyncState";
+import { openDatePicker } from "@/utils/datePicker";
 import {
 	archiveDayLabel,
 	defaultArchiveDay,
@@ -56,14 +57,6 @@ watch(day, async (target) => {
 	thread.value?.scrollTo({ top: thread.value.scrollHeight });
 });
 
-// デスクトップのブラウザは入力欄の文字部分を押しても日付選択が開かないので、明示的に開く。
-function openPicker(event: Event) {
-	try {
-		(event.target as HTMLInputElement).showPicker?.();
-	} catch {
-		// 開けない環境（古いブラウザ等）は、そのまま入力欄として使う。
-	}
-}
 function pick(event: Event) {
 	const value = (event.target as HTMLInputElement).value;
 	if (value) day.value = value;
@@ -85,7 +78,7 @@ function pick(event: Event) {
           :min="days.at(-1)"
           :max="days[0] ?? today"
           aria-label="表示する日"
-          @click="openPicker"
+          @click="openDatePicker"
           @change="pick"
         />
       </label>

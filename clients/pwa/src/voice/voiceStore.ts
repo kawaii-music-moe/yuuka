@@ -3,7 +3,9 @@
  * 選択中エージェントの声を `/api/client/voice` で読む。話者条件の本体はこの端末の OPFS にキャッシュする（毎回取りに行かない）。
  */
 import { agentGateway, type Voice } from "@/api";
+import { DEFAULT_CAPTION } from "./preferences";
 import type { SpeakerCondition } from "./tts/pipeline";
+import type { VoiceSpec } from "./tts/protocol";
 
 export type SavedVoice = Voice;
 
@@ -89,4 +91,21 @@ export async function loadAgentVoice(): Promise<AgentVoice | undefined> {
 	const voice = await agentGateway.getAgentVoice();
 	if (!voice || !usable(voice)) return undefined;
 	return { voice, speaker: await loadSpeaker(voice) };
+}
+
+/**
+ * 読み上げに使う声（音声チャット画面とチャットのハンズフリーで共通）。エージェントに声が選ばれていなければ
+ * （読み込めなければ）、特徴から作る既定の声にする。
+ */
+export function agentVoiceSpec(current: AgentVoice | undefined): VoiceSpec {
+	// key はサーバーでの生成が話者条件を覚えておくため（同じ声なら毎回送らない）。
+	if (current)
+		return {
+			kind: "clone",
+			caption: current.voice.caption,
+			state: current.speaker.state,
+			mask: current.speaker.mask,
+			key: `bot-voice-${current.voice.id}-${current.voice.createdAt}`,
+		};
+	return { kind: "design", caption: DEFAULT_CAPTION, voiceSeed: 0 };
 }

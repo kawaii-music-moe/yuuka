@@ -16,9 +16,12 @@ import {
 import { speechSentences } from "@/voice/replyText";
 import type { ReplySpeaker, SpeechStats } from "@/voice/speaker";
 import { listenOnce, speechInputAvailable } from "@/voice/speechInput";
-import type { VoiceSpec } from "@/voice/tts/protocol";
 import { useVoiceEngine } from "@/voice/useVoiceEngine";
-import { type AgentVoice, loadAgentVoice } from "@/voice/voiceStore";
+import {
+	type AgentVoice,
+	agentVoiceSpec,
+	loadAgentVoice,
+} from "@/voice/voiceStore";
 
 // チャットを音声だけで使う画面。話す → 送信 → 返答を読み上げる、を 1 往復とし、
 // ハンズフリーなら読み終えたら次の発話を聞き始める。チャットの履歴はチャット画面と共通。
@@ -48,19 +51,7 @@ const voiceError = ref("");
 const previewing = ref(false);
 
 /** 今の声。エージェントに声が選ばれていなければ（読み込めなければ）、特徴から作る既定の声にする。 */
-function voiceSpec(): VoiceSpec {
-	const current = agentVoice.value;
-	// key はサーバーでの生成が話者条件を覚えておくため（同じ声なら毎回送らない）。
-	if (current)
-		return {
-			kind: "clone",
-			caption: current.voice.caption,
-			state: current.speaker.state,
-			mask: current.speaker.mask,
-			key: `bot-voice-${current.voice.id}-${current.voice.createdAt}`,
-		};
-	return { kind: "design", caption: DEFAULT_CAPTION, voiceSeed: 0 };
-}
+const voiceSpec = () => agentVoiceSpec(agentVoice.value);
 
 const {
 	status: engine,
