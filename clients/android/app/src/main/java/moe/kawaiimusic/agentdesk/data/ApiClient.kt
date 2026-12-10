@@ -51,14 +51,8 @@ class ApiClient(
     private val tokenProvider: () -> String?,
     okHttp: OkHttpClient = defaultOkHttp(),
 ) {
-    /** 接続先オリジン（`BuildConfig.API_BASE` に固定。テストでは差し替える）。 */
-    @Volatile
-    var base: HttpUrl = parseBase(baseUrl)
-        private set
-
-    fun setBase(baseUrl: String) {
-        base = parseBase(baseUrl)
-    }
+    /** 接続先オリジン（`BuildConfig.API_BASE` に固定。テストではモックサーバーの URL を渡す）。 */
+    val base: HttpUrl = parseBase(baseUrl)
 
     /** 認証ヘッダーを付ける OkHttp（画像読み込み・ダウンロードでも共有する）。 */
     val http: OkHttpClient = okHttp.newBuilder()
@@ -93,9 +87,7 @@ class ApiClient(
         val client = if (slow) slowHttp else http
         val text = client.newCall(builder.build()).await().use { response ->
             val raw = withContext(Dispatchers.IO) { response.body?.string().orEmpty() }
-            if (!response.isSuccessful) {
-                throw ApiException("Request failed: ${response.code}", response.code, readServerMessage(raw), body = raw)
-            }
+            if (!response.isSuccessful) throw failure(response.code, raw)
             raw
         }
         return try {
@@ -121,10 +113,7 @@ class ApiClient(
         val request = Request.Builder().url(resolve(path)).build()
         return http.newCall(request).await().use { response ->
             val bytes = withContext(Dispatchers.IO) { response.body?.bytes() ?: ByteArray(0) }
-            if (!response.isSuccessful) {
-                val raw = String(bytes, Charsets.UTF_8)
-                throw ApiException("Request failed: ${response.code}", response.code, readServerMessage(raw), body = raw)
-            }
+            if (!response.isSuccessful) throw failure(response.code, String(bytes, Charsets.UTF_8))
             bytes
         }
     }
@@ -140,7 +129,7 @@ class ApiClient(
         val response = call.await()
         if (!response.isSuccessful) {
             val raw = response.use { withContext(Dispatchers.IO) { it.body?.string().orEmpty() } }
-            throw ApiException("Request failed: ${response.code}", response.code, readServerMessage(raw), body = raw)
+            throw failure(response.code, raw)
         }
         return OpenStream(call, response)
     }
@@ -158,6 +147,9 @@ class ApiClient(
             val url = withScheme.toHttpUrl()
             return url.newBuilder().encodedPath("/").query(null).fragment(null).build()
         }
+
+        /** 失敗応答（非 2xx）の本文から [ApiException] を作る。 */
+        private fun failure(code: Int, raw: String) = ApiException("Request failed: $code", code, readServerMessage(raw), body = raw)
 
         internal fun readServerMessage(raw: String): String? = try {
             AppJson.parseToJsonElement(raw).jsonObject["message"]?.jsonPrimitive?.takeIf { it.isString }?.content
