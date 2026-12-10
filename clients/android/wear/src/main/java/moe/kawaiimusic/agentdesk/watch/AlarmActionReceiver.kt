@@ -26,7 +26,7 @@ class AlarmActionReceiver : BroadcastReceiver() {
             context,
             action.hashCode(),
             Intent(context, AlarmActionReceiver::class.java).setAction(action),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            WatchNotifications.PENDING_FLAGS,
         )
     }
 }
