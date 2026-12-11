@@ -216,29 +216,6 @@ input[type="checkbox"]:disabled,
 
 /* ─── タスク進捗管理（v12: 進捗バー・サブタスク・ガント） ───────────────── */
 
-/* 進捗バー（一覧カード内） */
-.task-progress-bar {
-	position: relative;
-	width: 100%;
-	height: 6px;
-	margin-top: 8px;
-	background-color: var(--surface-6dp);
-	border-radius: var(--radius);
-	overflow: hidden;
-}
-.task-progress-fill {
-	height: 100%;
-	background-color: var(--color-primary);
-	border-radius: var(--radius);
-	transition: width 0.3s ease;
-}
-.task-progress-text {
-	font-family: var(--font-family-mono);
-	font-size: 0.7rem;
-	color: var(--color-zinc-muted);
-	margin-left: 6px;
-}
-
 /* タスクカードのアクションボタン群 */
 .task-card-buttons {
 	display: flex;

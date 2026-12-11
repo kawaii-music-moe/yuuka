@@ -30,6 +30,7 @@ import WebhookForm from "./webhooks/WebhookForm.svelte";
 import {
 	deliveryStatusLabel,
 	deliveryStatusTone,
+	type WebhookFormPayload,
 } from "./webhooks/webhookUtils";
 
 const VIEWS = [
@@ -111,16 +112,7 @@ async function deleteEndpoint(ep: WebhookEndpointView) {
 	}
 }
 
-async function createEndpoint(payload: {
-	name: string;
-	secret: string;
-	notifyTargetType: "dm" | "channel";
-	notifyTargetId: string;
-	template: string;
-	filterKeyword: string;
-	createTodo: boolean;
-	createReminder: boolean;
-}) {
+async function createEndpoint(payload: WebhookFormPayload) {
 	try {
 		const res = await webhookApi.create(payload);
 		pushToast(res.message ?? "Webhookを作成しました。", "success");

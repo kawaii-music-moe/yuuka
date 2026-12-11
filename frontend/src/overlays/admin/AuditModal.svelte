@@ -7,7 +7,7 @@ import { adminApi } from "$lib/api/services";
 import type { AuditLogEntry } from "$lib/api/types";
 import { Button, Modal } from "$lib/components/ui";
 import { toastError } from "$lib/stores/toast";
-import { maskDiscordId } from "./adminUtils";
+import AuditLogTable from "./AuditLogTable.svelte";
 
 interface Props {
 	open?: boolean;
@@ -89,34 +89,7 @@ function next() {
 		/>
 		<Button variant="secondary" type="submit">絞り込み</Button>
 	</form>
-	<div class="table-responsive">
-		<table class="expense-table audit-table">
-			<thead>
-				<tr>
-					<th class="admin-table-th">日時</th>
-					<th class="admin-table-th">ユーザー</th>
-					<th class="admin-table-th">Action</th>
-					<th class="admin-table-th">対象</th>
-					<th class="admin-table-th">詳細</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#if logs.length === 0}
-					<tr><td colspan="5" class="audit-empty">監査ログはありません。</td></tr>
-				{:else}
-					{#each logs as log (log.id)}
-						<tr>
-							<td class="admin-table-td audit-date">{log.created_at}</td>
-							<td class="admin-table-td admin-discord-id">{maskDiscordId(log.user_id)}</td>
-							<td class="admin-table-td audit-action">{log.action}</td>
-							<td class="admin-table-td audit-muted">{log.target || "—"}</td>
-							<td class="admin-table-td audit-muted">{log.detail || "—"}</td>
-						</tr>
-					{/each}
-				{/if}
-			</tbody>
-		</table>
-	</div>
+	<AuditLogTable {logs} />
 	<div class="audit-pager">
 		<span class="description-text audit-page-info">{pageInfo}</span>
 		<div class="audit-pager-btns">
@@ -138,28 +111,6 @@ function next() {
 	.audit-filter-input {
 		flex-grow: 1;
 		font-family: var(--font-family-mono);
-	}
-	.audit-table {
-		width: 100%;
-	}
-	.audit-empty {
-		text-align: center;
-		padding: 20px;
-		color: var(--color-zinc-muted);
-		font-size: 0.8rem;
-	}
-	.audit-date {
-		font-size: 0.78rem;
-		white-space: nowrap;
-		color: var(--color-zinc-muted);
-	}
-	.audit-action {
-		font-family: var(--font-family-mono);
-		font-size: 0.78rem;
-	}
-	.audit-muted {
-		font-size: 0.78rem;
-		color: var(--color-zinc-muted);
 	}
 	.audit-pager {
 		display: flex;

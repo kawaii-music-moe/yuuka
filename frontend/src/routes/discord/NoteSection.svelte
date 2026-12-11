@@ -7,6 +7,7 @@ import { Button, Modal, Select } from "$lib/components/ui";
 import { pushToast, toastError } from "$lib/stores/toast";
 import type { AssistantGuild, GuildNoteResp } from "../config/configTypes";
 import { guildLabel, guildOptions } from "../config/configTypes";
+import { ensureGuildSelected, NO_GUILD_MESSAGE } from "./discordUtils";
 
 interface Props {
 	botId: string;
@@ -19,13 +20,7 @@ let noteContent = $state("");
 let open = $state(false);
 
 $effect(() => {
-	if (guilds.length === 0) {
-		selectedGuild = "";
-		return;
-	}
-	if (!guilds.some((g) => g.guild_id === selectedGuild)) {
-		selectedGuild = guilds[0].guild_id;
-	}
+	selectedGuild = ensureGuildSelected(guilds, selectedGuild);
 });
 
 async function loadNote(guildId: string) {
@@ -45,7 +40,7 @@ async function loadNote(guildId: string) {
 
 async function openEditor() {
 	if (!selectedGuild) {
-		pushToast("先に応答許可ギルドを追加してください。", "error");
+		pushToast(NO_GUILD_MESSAGE, "error");
 		return;
 	}
 	await loadNote(selectedGuild);
@@ -54,7 +49,7 @@ async function openEditor() {
 
 async function save() {
 	if (!selectedGuild) {
-		pushToast("先に応答許可ギルドを追加してください。", "error");
+		pushToast(NO_GUILD_MESSAGE, "error");
 		return;
 	}
 	try {

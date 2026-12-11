@@ -1,6 +1,6 @@
 // ダッシュボードの非チャート系純関数（吹き出し文言・緊急リスト整形）。
 import type { ScheduleRecord, TodoWithSubtasks } from "$lib/api/types";
-import { formatMonthDay, yen } from "./dashboardCharts";
+import { yen } from "./dashboardCharts";
 import type { UsageSeriesPoint, UsageTotals } from "./dashboardTypes";
 
 /** 秘書モードの吹き出し文言（旧 updateYuukaSpeechBubble）。 */
@@ -29,11 +29,6 @@ export function assistantBubble(
 		return "まだAPIの利用がありません。Discordサーバーでこのアシスタントにメンションして話しかけてみましょう。";
 	}
 	return `直近${days}日間で ${total.toLocaleString()} 件のリクエストを処理しました（本日 ${today.toLocaleString()} 件）。下のチャートでAPI使用量の推移を確認できます。`;
-}
-
-/** ピーク日サマリ表示。 */
-export function peakDateLabel(peakDate: string): string {
-	return peakDate ? `${formatMonthDay(peakDate)} が最多` : "データなし";
 }
 
 // ── 緊急リスト（旧 renderUrgentDashboardList） ──

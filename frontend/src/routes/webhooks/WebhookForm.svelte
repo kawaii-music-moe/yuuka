@@ -3,18 +3,10 @@
 // ページ内へ出す。作成のみ（旧仕様どおり）。保存は親の onsave、取り消しは oncancel へ委譲。
 import { Button, Icon, SecretInput } from "$lib/components/ui";
 import TargetField from "../delivery/TargetField.svelte";
+import type { WebhookFormPayload } from "./webhookUtils";
 
 interface Props {
-	onsave: (payload: {
-		name: string;
-		secret: string;
-		notifyTargetType: "dm" | "channel";
-		notifyTargetId: string;
-		template: string;
-		filterKeyword: string;
-		createTodo: boolean;
-		createReminder: boolean;
-	}) => void;
+	onsave: (payload: WebhookFormPayload) => void;
 	oncancel: () => void;
 }
 

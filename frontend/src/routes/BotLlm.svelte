@@ -17,10 +17,7 @@ const botId = $derived($activeBot?.id ?? "");
 const isAssistant = $derived(
 	(bot?.preset ?? $activeBot?.preset) === "mcp_assistant",
 );
-const canEditAssistant = $derived(
-	!!bot &&
-		isOwnerOrAdmin(bot, $currentUser?.discordId ?? "", $currentUser?.role),
-);
+const canEditAssistant = $derived(!!bot && isOwnerOrAdmin(bot, $currentUser));
 
 $effect(() => {
 	const id = botId;
