@@ -1,6 +1,8 @@
 package moe.kawaiimusic.agentdesk.voice
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.Voice
 import java.io.File
@@ -65,12 +67,15 @@ class VoiceStore(context: Context, private val gateway: AgentGateway) {
         val voice = gateway.getAgentVoice()?.takeIf(::usable) ?: return null
         val bytes = voice.tokens * SPEAKER_DIM * 4
         val file = cacheFile(voice)
-        val cached = file.takeIf { it.isFile && it.length() == bytes.toLong() }?.readBytes()
+        // キャッシュは数百 KB〜1 MB あるので、読み書きは呼び出し元（画面の Main）ではなく IO で行う。
+        val cached = withContext(Dispatchers.IO) { file.takeIf { it.isFile && it.length() == bytes.toLong() }?.readBytes() }
         val state = cached ?: gateway.getAgentVoiceState().also { fetched ->
             if (fetched.size != bytes) throw IllegalStateException("声「${voice.name}」のデータが壊れています")
-            runCatching {
-                dir.mkdirs()
-                file.writeBytes(fetched)
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    dir.mkdirs()
+                    file.writeBytes(fetched)
+                }
             }
         }
         return AgentVoice(voice, SpeakerCondition(state, voice.mask))

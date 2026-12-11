@@ -187,8 +187,10 @@ fun CalendarScreen(gateway: AgentGateway) {
                         MonthGrid(anchor, events, today, onAdd = { openAdd(it.toString()) }, onSelectDay = ::showDay)
                     view == CalendarView.Day || wide ->
                         TimeGrid(days, events, today, showHeader = view == CalendarView.Week, onAdd = { openAdd(it) }, onSelectDay = ::showDay)
-                    else ->
-                        Agenda(agendaDays(view, anchor, events), today, onAdd = { openAdd(it.toString()) }, onSelectDay = ::showDay)
+                    else -> {
+                        val agenda = remember(view, anchor, events) { agendaDays(view, anchor, events) }
+                        Agenda(agenda, today, onAdd = { openAdd(it.toString()) }, onSelectDay = ::showDay)
+                    }
                 }
             }
         }
@@ -234,15 +236,21 @@ private fun ViewMenu(view: CalendarView, onChange: (CalendarView) -> Unit) {
 @Composable
 private fun MonthGrid(anchor: LocalDate, events: List<CalendarEvent>, today: LocalDate, onAdd: (LocalDate) -> Unit, onSelectDay: (LocalDate) -> Unit) {
     val primary = MaterialTheme.colorScheme.primary
+    // 42 マスの日付と、各マスに出す予定とその表示文。予定の日時の解析は重いので、再コンポーズのたびにやり直さない。
+    val weeks = remember(anchor, events) {
+        monthGridDays(anchor)
+            .map { day -> day to eventsOn(events, day).map { event -> event to "${eventTimeLabel(event, day)} ${event.title}" } }
+            .chunked(7)
+    }
     Column(Modifier.border(1.dp, AgentColors.Line)) {
         Row {
             WEEKDAYS.forEach {
                 Text(it, fontSize = 12.sp, color = AgentColors.TextMedium, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).border(0.5.dp, AgentColors.Line).padding(8.dp))
             }
         }
-        monthGridDays(anchor).chunked(7).forEach { week ->
+        weeks.forEach { week ->
             Row {
-                week.forEach { day ->
+                week.forEach { (day, dayEvents) ->
                     val outside = day.monthValue != anchor.monthValue
                     val isToday = day == today
                     Column(
@@ -267,7 +275,7 @@ private fun MonthGrid(anchor: LocalDate, events: List<CalendarEvent>, today: Loc
                                 .clickable { onSelectDay(day) }
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
-                        eventsOn(events, day).forEach { event -> EventChip(event, "${eventTimeLabel(event, day)} ${event.title}") }
+                        dayEvents.forEach { (event, label) -> EventChip(event, label) }
                     }
                 }
             }
@@ -299,6 +307,8 @@ private fun TimeGrid(
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val hourPx = with(LocalDensity.current) { HOUR_HEIGHT.toPx() }
+    // 日ごとの予定の配置（日時の解析を含む）は、日付か予定が変わったときだけ計算し直す。
+    val layouts = remember(days, events) { days.map { layoutDayEvents(events, it) } }
     Column(Modifier.fillMaxWidth().border(1.dp, AgentColors.Line)) {
         if (showHeader) {
             Row {
@@ -326,7 +336,7 @@ private fun TimeGrid(
                     Text(if (hour == 0) "" else "$hour:00", fontSize = 10.sp, color = AgentColors.TextMedium, modifier = Modifier.height(HOUR_HEIGHT).padding(start = 4.dp))
                 }
             }
-            days.forEach { day ->
+            days.forEachIndexed { index, day ->
                 BoxWithConstraints(
                     Modifier
                         .weight(1f)
@@ -343,7 +353,7 @@ private fun TimeGrid(
                         repeat(24) { Box(Modifier.fillMaxWidth().height(HOUR_HEIGHT).border(0.25.dp, AgentColors.Line)) }
                     }
                     val columnWidth = maxWidth
-                    layoutDayEvents(events, day).forEach { placed ->
+                    layouts[index].forEach { placed ->
                         val laneWidth = columnWidth / placed.lanes
                         Row(
                             Modifier

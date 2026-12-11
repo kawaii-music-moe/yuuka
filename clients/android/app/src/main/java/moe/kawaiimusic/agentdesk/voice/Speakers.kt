@@ -40,7 +40,13 @@ class PcmPlayer {
 
     @Synchronized
     private fun ensure(sampleRate: Int): AudioTrack {
-        track?.let { if (rate == sampleRate) return it }
+        track?.let {
+            if (rate == sampleRate) {
+                // 前の読み上げの後に [pause] していれば鳴らし直す。
+                if (it.playState != AudioTrack.PLAYSTATE_PLAYING) it.play()
+                return it
+            }
+        }
         releaseLocked()
         val minBuffer = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val created = AudioTrack.Builder()
@@ -93,6 +99,15 @@ class PcmPlayer {
             if (played >= total) return
             delay(50)
         }
+    }
+
+    /**
+     * 鳴らし終えた後、次の読み上げまで再生を止めておく（再生状態のままだと端末によっては出力がスタンバイに入らない）。
+     * AudioTrack は作り直さずに持ち続け、次の [write] で鳴らし直す。
+     */
+    @Synchronized
+    fun pause() {
+        track?.let { runCatching { it.pause() } }
     }
 
     /** 鳴っている音を捨てて止める。 */
@@ -170,7 +185,10 @@ class ServerSpeaker(
                 }
                 current = null
             }
-            if (!stopped) player.drain()
+            if (!stopped) {
+                player.drain()
+                player.pause()
+            }
         } catch (e: Exception) {
             if (stopped) return@withContext null
             throw e
