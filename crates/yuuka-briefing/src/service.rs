@@ -260,9 +260,20 @@ async fn fetch_news(feeds: &[String], keywords: &[String]) -> Vec<NewsItem> {
 /// リダイレクトを追う上限（Node `rss-parser` の `maxRedirects` 既定値と同じ）。
 const MAX_FEED_REDIRECTS: usize = 5;
 
+/// 取得するフィード数の上限（登録順の先頭から）。
+const MAX_FEEDS: usize = 10;
+
+/// RSS を同時に取りに行く数（issue #331 項目 9）。遅いフィードがあっても待ち時間が足し算にならない。
+const FEED_CONCURRENCY: usize = 4;
+
+/// 1 フィードの本文の上限（issue #331 項目 9）。超えた分は読まずに打ち切り、先頭だけから記事を拾う。
+const MAX_FEED_BYTES: usize = 2 * 1024 * 1024;
+
 /// [`fetch_news`] の本体。`is_safe` は取得する各 URL（リダイレクト先を含む）の SSRF 検査で、
 /// 本番は URL を事前検査し、client のリゾルバで接続先を検査する。テストはループバック上の擬似サーバーを
 /// 「公開先」と「内部先」に見立てるために差し替える。
+///
+/// フィードは同時 [`FEED_CONCURRENCY`] 本まで並行に取り、記事はフィードの並び順に並べる。
 async fn fetch_news_with<F, Fut>(
     client: &reqwest::Client,
     feeds: &[String],
@@ -270,30 +281,30 @@ async fn fetch_news_with<F, Fut>(
     is_safe: F,
 ) -> Vec<NewsItem>
 where
-    F: Fn(String) -> Fut,
-    Fut: std::future::Future<Output = bool>,
+    F: Fn(String) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = bool> + Send + 'static,
 {
-    let mut items: Vec<NewsItem> = Vec::new();
-    for feed in feeds.iter().take(10) {
-        let Some(resp) = fetch_feed(client, feed, &is_safe).await else {
-            continue;
-        };
-        // Node は `feed.title || new URL(登録URL).hostname`。リダイレクト後 URL ではなく登録 URL を使う。
-        let fallback_source = reqwest::Url::parse(feed)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .unwrap_or_else(|| "不明なフィード".to_owned());
-        let Ok(body) = resp.text().await else {
-            continue;
-        };
-        let source = parse_feed_source(&body).unwrap_or(fallback_source);
-        for title in parse_feed_titles(&body).into_iter().take(10) {
-            items.push(NewsItem {
-                title,
-                source: source.clone(),
-            });
+    let is_safe = std::sync::Arc::new(is_safe);
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut fetched: Vec<(usize, Vec<NewsItem>)> = Vec::new();
+    for (index, feed) in feeds.iter().take(MAX_FEEDS).enumerate() {
+        // 同時数の上限に達していたら、どれか 1 本終わるのを待ってから次を起こす。
+        if tasks.len() >= FEED_CONCURRENCY {
+            if let Some(done) = tasks.join_next().await {
+                push_fetched(done, &mut fetched);
+            }
         }
+        let client = client.clone();
+        let feed = feed.clone();
+        let is_safe = std::sync::Arc::clone(&is_safe);
+        tasks.spawn(async move { (index, fetch_feed_items(&client, &feed, &*is_safe).await) });
     }
+    while let Some(done) = tasks.join_next().await {
+        push_fetched(done, &mut fetched);
+    }
+    // 終わった順ではなく、フィードの並び順に戻す。
+    fetched.sort_by_key(|(index, _)| *index);
+    let items: Vec<NewsItem> = fetched.into_iter().flat_map(|(_, items)| items).collect();
 
     // キーワードフィルタ（指定時のみ・全滅時は先頭 5 件・Node パリティ）。
     if keywords.is_empty() {
@@ -312,6 +323,87 @@ where
     } else {
         filtered
     }
+}
+
+/// 終わった取得タスクの結果を集める（タスクの異常終了はそのフィードを飛ばすだけ）。
+fn push_fetched(
+    done: Result<(usize, Vec<NewsItem>), tokio::task::JoinError>,
+    fetched: &mut Vec<(usize, Vec<NewsItem>)>,
+) {
+    match done {
+        Ok(result) => fetched.push(result),
+        Err(e) => tracing::warn!(error = %e, "RSS の取得タスクが異常終了"),
+    }
+}
+
+/// 1 フィードを取得して記事（先頭 10 件）を取り出す。取れなければ空（個別失敗は無視・Node パリティ）。
+async fn fetch_feed_items<F, Fut>(
+    client: &reqwest::Client,
+    feed: &str,
+    is_safe: &F,
+) -> Vec<NewsItem>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let Some(resp) = fetch_feed(client, feed, is_safe).await else {
+        return Vec::new();
+    };
+    // Node は `feed.title || new URL(登録URL).hostname`。リダイレクト後 URL ではなく登録 URL を使う。
+    let fallback_source = reqwest::Url::parse(feed)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "不明なフィード".to_owned());
+    let Some(body) = read_feed_body(resp, MAX_FEED_BYTES).await else {
+        return Vec::new();
+    };
+    let source = parse_feed_source(&body).unwrap_or(fallback_source);
+    parse_feed_titles(&body)
+        .into_iter()
+        .take(10)
+        .map(|title| NewsItem {
+            title,
+            source: source.clone(),
+        })
+        .collect()
+}
+
+/// 本文を最大 `limit` バイトまで読み、Content-Type の charset で文字列にする（`Response::text` と同じ
+/// 文字コードの選び方）。上限を超えた分は読まずに打ち切る。読み取りに失敗したら `None`。
+async fn read_feed_body(mut resp: reqwest::Response, limit: usize) -> Option<String> {
+    let encoding = response_encoding(&resp);
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        let room = limit.saturating_sub(body.len());
+        if chunk.len() > room {
+            body.extend_from_slice(chunk.get(..room).unwrap_or_default());
+            tracing::warn!(url = %resp.url(), limit, "RSS の本文が上限を超えたため先頭だけを使う");
+            break;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let (text, _, _) = encoding.decode(&body);
+    Some(text.into_owned())
+}
+
+/// Content-Type の charset から文字コードを選ぶ。無い・不明なら UTF-8（reqwest の `text()` と同じ）。
+fn response_encoding(resp: &reqwest::Response) -> &'static encoding_rs::Encoding {
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(charset_param)
+        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8)
+}
+
+/// Content-Type の `charset` パラメータ（`text/xml; charset="Shift_JIS"` → `Shift_JIS`）。
+fn charset_param(content_type: &str) -> Option<&str> {
+    content_type.split(';').skip(1).find_map(|param| {
+        let (key, value) = param.split_once('=')?;
+        key.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| value.trim().trim_matches('"'))
+    })
 }
 
 /// 1 フィードを取得し、成功（2xx）レスポンスを返す。取れなければ `None`（個別失敗は無視・Node パリティ）。
@@ -621,6 +713,105 @@ mod tests {
 
         assert!(items.is_empty());
         assert_eq!(hits.load(Ordering::SeqCst), MAX_FEED_REDIRECTS + 1);
+    }
+
+    /// 接続ごとに並行して応答するテスト用サーバー。`respond` はパスから（応答までの遅延, 応答）を返す。
+    async fn spawn_concurrent_feed_server(
+        respond: impl Fn(&str) -> (Duration, String) + Send + Sync + 'static,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let respond = Arc::new(respond);
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let respond = Arc::clone(&respond);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let path = String::from_utf8_lossy(&buf[..n])
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("/")
+                        .to_owned();
+                    let (delay, resp) = respond(&path);
+                    tokio::time::sleep(delay).await;
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (addr, server)
+    }
+
+    /// 遅いフィードがあっても並行に取り、記事は終わった順ではなくフィードの並び順に並ぶ。
+    #[tokio::test]
+    async fn fetch_news_fetches_feeds_concurrently_in_feed_order() {
+        // 先頭ほど遅い（逐次なら 0.6 + 0.4 + 0.2 + 0 = 1.2 秒）。
+        let (addr, server) = spawn_concurrent_feed_server(|path| {
+            let n: u64 = path
+                .trim_start_matches('/')
+                .trim_end_matches(".xml")
+                .parse()
+                .unwrap_or(0);
+            (
+                Duration::from_millis(600u64.saturating_sub(n * 200)),
+                feed_response(&format!("記事{n}")),
+            )
+        })
+        .await;
+
+        let feeds: Vec<String> = (0..4).map(|n| format!("http://{addr}/{n}.xml")).collect();
+        let started = std::time::Instant::now();
+        let items = fetch_news_with(&test_http_client(), &feeds, &[], only_public(addr)).await;
+        let elapsed = started.elapsed();
+        server.abort();
+
+        let titles: Vec<String> = items.into_iter().map(|it| it.title).collect();
+        assert_eq!(titles, vec!["記事0", "記事1", "記事2", "記事3"]);
+        assert!(
+            elapsed < Duration::from_millis(1_100),
+            "並行に取っていない: {elapsed:?}"
+        );
+    }
+
+    /// 本文が上限を超えるフィードは先頭だけを読む（上限より後ろの記事は拾わない）。
+    #[tokio::test]
+    async fn fetch_news_caps_feed_body_size() {
+        let (addr, server) = spawn_concurrent_feed_server(|_| {
+            let padding = "x".repeat(MAX_FEED_BYTES + 1024);
+            let body = format!(
+                "<rss><channel><item><title>先頭の記事</title></item>\
+                 <item><description>{padding}</description></item>\
+                 <item><title>上限より後ろの記事</title></item></channel></rss>"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            (Duration::ZERO, resp)
+        })
+        .await;
+
+        let feeds = vec![format!("http://{addr}/big.xml")];
+        let items = fetch_news_with(&test_http_client(), &feeds, &[], only_public(addr)).await;
+        server.abort();
+
+        let titles: Vec<String> = items.into_iter().map(|it| it.title).collect();
+        assert_eq!(titles, vec!["先頭の記事".to_owned()]);
+    }
+
+    #[test]
+    fn charset_param_reads_content_type() {
+        assert_eq!(
+            charset_param("application/rss+xml; charset=Shift_JIS"),
+            Some("Shift_JIS")
+        );
+        assert_eq!(charset_param("text/xml;Charset=\"euc-jp\""), Some("euc-jp"));
+        assert_eq!(charset_param("application/rss+xml"), None);
+        assert_eq!(charset_param("application/rss+xml; q=1"), None);
     }
 
     #[test]

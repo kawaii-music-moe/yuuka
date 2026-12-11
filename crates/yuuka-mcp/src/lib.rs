@@ -34,7 +34,10 @@ mod rmcp_client;
 mod routes;
 mod sandbox;
 
-pub use provider::{mcp_function_name, McpProvider, TOOLS_CACHE_TTL};
+pub use provider::{
+    mcp_function_name, McpProvider, ToolsRefreshState, INITIAL_TOOLS_FETCH_WAIT, TOOLS_CACHE_TTL,
+    TOOLS_REFRESH_FAILURE_BACKOFF,
+};
 pub use repo::McpServerRecord;
 pub use rmcp_client::RmcpClient;
 pub use sandbox::{sandbox_host, sandbox_host_guard, SANDBOX_PATH};
@@ -206,6 +209,14 @@ pub trait McpClient: Send + Sync {
     /// 直近の接続でサーバーが認可を求めたか（401/403 の `WWW-Authenticate` を受けたか）。
     async fn authorization_required(&self, _server_id: i64) -> bool {
         false
+    }
+
+    /// ツール一覧の再取得の状態（同じサーバーの重複取得の抑止・失敗後のバックオフ）。
+    ///
+    /// プロセスで共有される実装（[`RmcpClient`]）は自分が持つ状態を返し、全ターンで共有させる。
+    /// `None`（既定）ならターンごとに新しい状態を使う（重複抑止とバックオフがターンをまたがない）。
+    fn tools_refresh_state(&self) -> Option<Arc<ToolsRefreshState>> {
+        None
     }
 
     /// サーバーの無効化・削除・認証情報の変更時に、保持している接続/セッションを破棄する。

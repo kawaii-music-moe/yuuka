@@ -350,12 +350,9 @@ async fn remove(db: &Db, engine: &Arc<Mutex<SynapseEngine>>, ids: Vec<i64>) -> R
     if ids.is_empty() {
         return Ok(());
     }
-    {
-        let mut eng = engine.lock().await;
-        for id in &ids {
-            eng.forget(*id);
-        }
-    }
+    // RAM 索引からはまとめて 1 回の走査で消す（id ごとの forget は全バケットを id の数だけ走査する）。
+    let set: std::collections::HashSet<i64> = ids.iter().copied().collect();
+    engine.lock().await.forget_many(&set);
     synapse_repo::delete_synapses(db, ids).await
 }
 
