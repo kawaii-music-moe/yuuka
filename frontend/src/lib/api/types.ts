@@ -248,11 +248,6 @@ export type WebhookDeliveriesResponse = ApiResponse<{
 
 // ─── mcp（mcpRepo） ──────────────────────────────────────────────────────────
 
-export interface McpToolDef {
-	name: string;
-	description?: string;
-	inputSchema?: unknown;
-}
 /** MCP サーバーが公開するツール（GET /api/mcp-servers の tools 要素）。 */
 export interface McpToolView {
 	name: string;
@@ -530,16 +525,6 @@ export type AdminSystemSettingsResponse = ApiResponse<{
 	privacyPolicyUrl: string;
 	termsUrl: string;
 }>;
-
-// ─── devices（deviceMgmtRoutes） ─────────────────────────────────────────────
-
-export interface DeviceRecord {
-	id: string;
-	name: string;
-	created_at: string;
-	last_used_at?: string | null;
-}
-export type DevicesResponse = ApiResponse<{ devices: DeviceRecord[] }>;
 
 // ─── device auth (OAuth device flow) ─────────────────────────────────────────
 

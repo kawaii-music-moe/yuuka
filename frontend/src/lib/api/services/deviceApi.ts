@@ -10,8 +10,8 @@ import type { ApiResponse } from "../types";
 
 const USER = { scope: "user" } as const;
 
-// deviceMgmtRoutes.ts の実応答形状（types.ts の DeviceRecord は name 形状で不一致のため
-// 接続端末タブ用に device_name / current / created_at / last_used_at を明示する）。
+// deviceMgmtRoutes.ts の実応答形状（接続端末タブ用に device_name / current / created_at /
+// last_used_at を明示する）。
 export interface DesktopDevice {
 	id: number;
 	device_name: string;

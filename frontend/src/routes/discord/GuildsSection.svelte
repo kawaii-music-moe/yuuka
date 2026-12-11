@@ -3,10 +3,11 @@
 
 import { botAttributeApi } from "$lib/api/services";
 import { confirmDialog, Icon } from "$lib/components/ui";
-import { pushToast, toastError } from "$lib/stores/toast";
+import { pushToast } from "$lib/stores/toast";
 import type { AssistantGuild } from "../config/configTypes";
 import AddButton from "./AddButton.svelte";
 import DeleteButton from "./DeleteButton.svelte";
+import { isDiscordId, submitListChange } from "./discordUtils";
 
 interface Props {
 	botId: string;
@@ -28,26 +29,20 @@ async function paste() {
 
 async function add() {
 	const guildId = guildInput.trim();
-	if (!/^\d{5,25}$/.test(guildId)) {
+	if (!isDiscordId(guildId)) {
 		pushToast(
 			"ギルドID（数字）を入力してください。Discordの開発者モードでサーバーを右クリック →「IDをコピー」で取得できます。",
 			"error",
 		);
 		return;
 	}
-	try {
-		const res = await botAttributeApi.setGuilds({
-			botId,
-			guildId,
-			action: "add",
-		});
-		if (res.success) {
+	await submitListChange(
+		() => botAttributeApi.setGuilds({ botId, guildId, action: "add" }),
+		() => {
 			guildInput = "";
 			onchanged();
-		} else pushToast(res.message ?? "操作に失敗しました。", "error");
-	} catch (err) {
-		toastError(err, "通信エラーが発生しました。");
-	}
+		},
+	);
 }
 
 async function remove(g: AssistantGuild) {
@@ -60,17 +55,15 @@ async function remove(g: AssistantGuild) {
 		confirmLabel: "削除",
 	});
 	if (!ok) return;
-	try {
-		const res = await botAttributeApi.setGuilds({
-			botId,
-			guildId: g.guild_id,
-			action: "remove",
-		});
-		if (res.success) onchanged();
-		else pushToast(res.message ?? "操作に失敗しました。", "error");
-	} catch (err) {
-		toastError(err, "通信エラーが発生しました。");
-	}
+	await submitListChange(
+		() =>
+			botAttributeApi.setGuilds({
+				botId,
+				guildId: g.guild_id,
+				action: "remove",
+			}),
+		onchanged,
+	);
 }
 </script>
 
