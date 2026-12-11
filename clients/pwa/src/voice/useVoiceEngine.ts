@@ -43,6 +43,8 @@ export function useVoiceEngine(options: VoiceEngineOptions) {
 	let disposed = false;
 	onScopeDispose(() => {
 		disposed = true;
+		// 画面ごとに作る AudioContext を閉じる（開いたままだと画面を開くたびに増える・#331）。
+		player.close();
 	});
 
 	/** 今読み上げに使う仕組み（どれも使えなければ undefined）。 */
