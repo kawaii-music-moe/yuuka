@@ -18,7 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.kawaiimusic.agentdesk.AppContainer
 import moe.kawaiimusic.agentdesk.data.SessionUser
 import moe.kawaiimusic.agentdesk.data.revokeCurrentDevice
@@ -36,13 +38,18 @@ private sealed interface Session {
 /** PWA の `App.vue`：セッション確認 → 未ログインならログイン、確認失敗なら再試行、ログイン済みならシェル。 */
 @Composable
 fun AppRoot(container: AppContainer) {
-    var session by remember { mutableStateOf<Session>(if (container.tokenStore.get() == null) Session.SignedOut else Session.Checking) }
+    // 保存済みトークンの有無は、確認中（Session.Checking）の間に IO で読む（Keystore での復号をメインスレッドで行わない）。
+    var session by remember { mutableStateOf<Session>(Session.Checking) }
     var attempt by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     LaunchedEffect(attempt) {
         if (session != Session.Checking) return@LaunchedEffect
+        if (withContext(Dispatchers.IO) { container.tokenStore.get() } == null) {
+            session = Session.SignedOut
+            return@LaunchedEffect
+        }
         session = try {
             // `getCurrentUser` は 401 のみ null に丸める。それ以外の失敗は再試行を出す（PWA issue #47 と同じ扱い）。
             val user = container.gateway.getCurrentUser()
