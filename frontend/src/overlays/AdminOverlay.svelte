@@ -28,6 +28,7 @@ import {
 import { ADMIN_SECTIONS } from "$lib/managementSections";
 import { currentUser } from "$lib/stores/session";
 import { pushToast, toastError } from "$lib/stores/toast";
+import AuditLogTable from "./admin/AuditLogTable.svelte";
 import AuditModal from "./admin/AuditModal.svelte";
 import { maskDiscordId } from "./admin/adminUtils";
 import InviteSection from "./admin/InviteSection.svelte";
@@ -563,34 +564,7 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 		<p class="description-text">
 			セキュリティ関連の操作履歴です。直近の数件を表示しています。全件の閲覧・絞り込みは「すべて表示」から行えます。
 		</p>
-		<div class="table-responsive">
-			<table class="expense-table admin-table-full">
-				<thead>
-					<tr>
-						<th class="admin-table-th">日時</th>
-						<th class="admin-table-th">ユーザー</th>
-						<th class="admin-table-th">Action</th>
-						<th class="admin-table-th">対象</th>
-						<th class="admin-table-th">詳細</th>
-					</tr>
-				</thead>
-				<tbody>
-					{#if auditPreview.length === 0}
-						<tr><td colspan="5" class="admin-empty">監査ログはありません。</td></tr>
-					{:else}
-						{#each auditPreview as log (log.id)}
-							<tr>
-								<td class="admin-table-td admin-audit-date">{log.created_at}</td>
-								<td class="admin-table-td admin-discord-id">{maskDiscordId(log.user_id)}</td>
-								<td class="admin-table-td admin-audit-action">{log.action}</td>
-								<td class="admin-table-td admin-audit-muted">{log.target || "—"}</td>
-								<td class="admin-table-td admin-audit-muted">{log.detail || "—"}</td>
-							</tr>
-						{/each}
-					{/if}
-				</tbody>
-			</table>
-		</div>
+		<AuditLogTable logs={auditPreview} />
 		<div class="admin-audit-more">
 			<Button variant="secondary" onclick={() => (auditOpen = true)}>
 				<Icon name="open_in_full" />すべて表示
@@ -626,9 +600,6 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 		color: var(--color-zinc-muted);
 	}
 	.admin-td-muted,
-	.admin-audit-muted {
-		color: var(--color-zinc-muted);
-	}
 	.admin-td-actions {
 		text-align: right;
 	}
@@ -655,18 +626,6 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 	}
 	.admin-inline-form :global(.admin-grow) {
 		flex-grow: 1;
-	}
-	.admin-audit-date,
-	.admin-audit-muted,
-	.admin-audit-action {
-		font-size: 0.78rem;
-	}
-	.admin-audit-date {
-		white-space: nowrap;
-		color: var(--color-zinc-muted);
-	}
-	.admin-audit-action {
-		font-family: var(--font-family-mono);
 	}
 	.admin-audit-more {
 		display: flex;

@@ -3,7 +3,7 @@
 
 import { botAttributeApi } from "$lib/api/services";
 import { confirmDialog, Select } from "$lib/components/ui";
-import { pushToast, toastError } from "$lib/stores/toast";
+import { pushToast } from "$lib/stores/toast";
 import type {
 	AssistantGuild,
 	AssistantMember,
@@ -13,6 +13,12 @@ import type {
 import { guildLabel, guildOptions } from "../config/configTypes";
 import AddButton from "./AddButton.svelte";
 import DeleteButton from "./DeleteButton.svelte";
+import {
+	ensureGuildSelected,
+	isDiscordId,
+	NO_GUILD_MESSAGE,
+	submitListChange,
+} from "./discordUtils";
 import OptionCombobox from "./OptionCombobox.svelte";
 
 interface Props {
@@ -30,13 +36,7 @@ let available = $state(true);
 
 // guilds が来たら既定の選択ギルドを合わせ、候補を読み込む。
 $effect(() => {
-	if (guilds.length === 0) {
-		selectedGuild = "";
-		return;
-	}
-	if (!guilds.some((g) => g.guild_id === selectedGuild)) {
-		selectedGuild = guilds[0].guild_id;
-	}
+	selectedGuild = ensureGuildSelected(guilds, selectedGuild);
 });
 
 // 選択ギルド変更でメンバー候補を取得（bot 未起動時は手入力に誘導）。
@@ -71,30 +71,29 @@ async function add() {
 	const guildId = selectedGuild;
 	const userId = memberInput.trim();
 	if (!guildId) {
-		pushToast("先に応答許可ギルドを追加してください。", "error");
+		pushToast(NO_GUILD_MESSAGE, "error");
 		return;
 	}
-	if (!/^\d{5,25}$/.test(userId)) {
+	if (!isDiscordId(userId)) {
 		pushToast(
 			"メンバーを候補から選ぶか、ユーザーID（数字）を入力してください。",
 			"error",
 		);
 		return;
 	}
-	try {
-		const res = await botAttributeApi.setMembers({
-			botId,
-			guildId,
-			userId,
-			action: "add",
-		});
-		if (res.success) {
+	await submitListChange(
+		() =>
+			botAttributeApi.setMembers({
+				botId,
+				guildId,
+				userId,
+				action: "add",
+			}),
+		() => {
 			memberInput = "";
 			onchanged();
-		} else pushToast(res.message ?? "操作に失敗しました。", "error");
-	} catch (err) {
-		toastError(err, "通信エラーが発生しました。");
-	}
+		},
+	);
 }
 
 async function remove(m: AssistantMember, shift: boolean) {
@@ -109,18 +108,16 @@ async function remove(m: AssistantMember, shift: boolean) {
 		});
 		if (!ok) return;
 	}
-	try {
-		const res = await botAttributeApi.setMembers({
-			botId,
-			guildId: m.guild_id,
-			userId: m.user_id,
-			action: "remove",
-		});
-		if (res.success) onchanged();
-		else pushToast(res.message ?? "操作に失敗しました。", "error");
-	} catch (err) {
-		toastError(err, "通信エラーが発生しました。");
-	}
+	await submitListChange(
+		() =>
+			botAttributeApi.setMembers({
+				botId,
+				guildId: m.guild_id,
+				userId: m.user_id,
+				action: "remove",
+			}),
+		onchanged,
+	);
 }
 </script>
 

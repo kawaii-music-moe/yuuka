@@ -3,7 +3,7 @@
 
 import { botAttributeApi } from "$lib/api/services";
 import { confirmDialog, Select } from "$lib/components/ui";
-import { pushToast, toastError } from "$lib/stores/toast";
+import { pushToast } from "$lib/stores/toast";
 import type {
 	AssistantGuild,
 	AssistantRole,
@@ -13,6 +13,12 @@ import type {
 import { guildLabel, guildOptions } from "../config/configTypes";
 import AddButton from "./AddButton.svelte";
 import DeleteButton from "./DeleteButton.svelte";
+import {
+	ensureGuildSelected,
+	isDiscordId,
+	NO_GUILD_MESSAGE,
+	submitListChange,
+} from "./discordUtils";
 import OptionCombobox from "./OptionCombobox.svelte";
 
 interface Props {
@@ -29,13 +35,7 @@ let roleOptions = $state<GuildOptionItem[]>([]);
 let available = $state(true);
 
 $effect(() => {
-	if (guilds.length === 0) {
-		selectedGuild = "";
-		return;
-	}
-	if (!guilds.some((g) => g.guild_id === selectedGuild)) {
-		selectedGuild = guilds[0].guild_id;
-	}
+	selectedGuild = ensureGuildSelected(guilds, selectedGuild);
 });
 
 $effect(() => {
@@ -71,31 +71,30 @@ async function add() {
 	const roleId = selectedRole;
 	const roleName = roleOptions.find((r) => r.id === roleId)?.name;
 	if (!guildId) {
-		pushToast("先に応答許可ギルドを追加してください。", "error");
+		pushToast(NO_GUILD_MESSAGE, "error");
 		return;
 	}
-	if (!/^\d{5,25}$/.test(roleId)) {
+	if (!isDiscordId(roleId)) {
 		pushToast(
 			"ロールを候補から選択してください（Botが当該ギルドに参加・起動している必要があります）。",
 			"error",
 		);
 		return;
 	}
-	try {
-		const res = await botAttributeApi.setRoles({
-			botId,
-			guildId,
-			roleId,
-			roleName,
-			action: "add",
-		});
-		if (res.success) {
+	await submitListChange(
+		() =>
+			botAttributeApi.setRoles({
+				botId,
+				guildId,
+				roleId,
+				roleName,
+				action: "add",
+			}),
+		() => {
 			selectedRole = "";
 			onchanged();
-		} else pushToast(res.message ?? "操作に失敗しました。", "error");
-	} catch (err) {
-		toastError(err, "通信エラーが発生しました。");
-	}
+		},
+	);
 }
 
 async function remove(r: AssistantRole, shift: boolean) {
@@ -107,18 +106,16 @@ async function remove(r: AssistantRole, shift: boolean) {
 		});
 		if (!ok) return;
 	}
-	try {
-		const res = await botAttributeApi.setRoles({
-			botId,
-			guildId: r.guild_id,
-			roleId: r.role_id,
-			action: "remove",
-		});
-		if (res.success) onchanged();
-		else pushToast(res.message ?? "操作に失敗しました。", "error");
-	} catch (err) {
-		toastError(err, "通信エラーが発生しました。");
-	}
+	await submitListChange(
+		() =>
+			botAttributeApi.setRoles({
+				botId,
+				guildId: r.guild_id,
+				roleId: r.role_id,
+				action: "remove",
+			}),
+		onchanged,
+	);
 }
 </script>
 

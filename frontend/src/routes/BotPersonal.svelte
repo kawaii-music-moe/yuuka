@@ -19,7 +19,9 @@ import {
 import { activeBot } from "$lib/stores/activeBot";
 import { pushToast, toastError } from "$lib/stores/toast";
 import HelpTip from "./delivery/HelpTip.svelte";
-import ContactModal from "./personal/ContactModal.svelte";
+import ContactModal, {
+	type ContactPayload,
+} from "./personal/ContactModal.svelte";
 
 // ── コンテキストノート ──
 let noteContent = $state("");
@@ -129,15 +131,7 @@ function openEditContact(c: ContactView) {
 	contactOpen = true;
 }
 
-async function saveContact(payload: {
-	id?: number;
-	name: string;
-	birthday: string;
-	relationship: string;
-	contactInfo: string;
-	notes: string;
-	tags: string[];
-}) {
+async function saveContact(payload: ContactPayload) {
 	try {
 		const res = await personalApi.saveContact(payload);
 		pushToast(res.message ?? "保存しました。", "success");
