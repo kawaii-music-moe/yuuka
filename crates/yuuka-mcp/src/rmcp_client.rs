@@ -67,7 +67,7 @@ use crate::provider::tools_to_cache_json;
 use crate::repo::{self, McpServerRecord};
 use crate::{
     ui_meta_from_meta, AuthorizationCallback, AuthorizationStart, McpClient, McpTool,
-    UI_EXTENSION_ID, UI_RESOURCE_MIME_TYPE,
+    ToolsRefreshState, UI_EXTENSION_ID, UI_RESOURCE_MIME_TYPE,
 };
 
 /// 1 リクエストのタイムアウト。`tools/call` では、進捗通知が途切れてからの待ち時間の上限。
@@ -359,6 +359,8 @@ pub struct RmcpClient {
     challenges: std::sync::Mutex<HashMap<i64, String>>,
     /// 認可 URL を発行してコールバックを待っているセッション。
     pending: PendingAuthorizations,
+    /// ツール一覧の再取得の状態（チャットのターンをまたいで共有する。issue #331 項目 1）。
+    tools_refresh: Arc<ToolsRefreshState>,
 }
 
 impl RmcpClient {
@@ -376,6 +378,7 @@ impl RmcpClient {
             connect_locks: std::sync::Mutex::new(HashMap::new()),
             challenges: std::sync::Mutex::new(HashMap::new()),
             pending: PendingAuthorizations::default(),
+            tools_refresh: Arc::default(),
         })
     }
 
@@ -806,10 +809,16 @@ impl McpClient for RmcpClient {
         self.challenges().contains_key(&server_id)
     }
 
+    fn tools_refresh_state(&self) -> Option<Arc<ToolsRefreshState>> {
+        Some(Arc::clone(&self.tools_refresh))
+    }
+
     async fn forget(&self, server_id: i64) {
         self.drop_connection(server_id).await;
         self.challenges().remove(&server_id);
         self.pending.forget_server(server_id).await;
+        // 認証情報の変更などで直っているかもしれないので、次のターンで取り直せるようにする。
+        self.tools_refresh.forget(server_id);
     }
 }
 
