@@ -31,6 +31,7 @@ import {
 	saveReadId,
 } from "@/utils/chatUnread";
 import { localDateKey } from "@/utils/format";
+import { frameThrottle } from "@/utils/frameThrottle";
 
 const messages = ref<ChatMessage[]>([]);
 const composer = ref<InstanceType<typeof ChatComposer>>();
@@ -85,6 +86,8 @@ function markRead() {
 	readId = next;
 	saveReadId(agentId, next);
 }
+// スクロールは 1 フレームに何度も届くので、全発言のレイアウトを読む markRead は 1 フレーム 1 回に間引く（#331）。
+const markReadOnScroll = frameThrottle(markRead);
 // 見ている間に届いた発言（応答・お知らせ）も、画面に出たら読んだことにする。
 watch(
 	() => messages.value.length,
@@ -172,6 +175,8 @@ async function load() {
 	);
 	if (!history) return;
 	messages.value = history;
+	// 置き換えで消えた送信中の発言の添付プレビューを解放する（サーバーの履歴は object URL を持たない）。
+	revokeLocalUrls();
 	// スレッドは読み込みが終わってから表示されるので、スクロールはその後にする。開いたときは一気に、
 	// 未読があればその先頭（画面の上端）へ、無ければ最新へ。
 	const unread = firstUnreadMessage(history, readId);
@@ -186,17 +191,25 @@ async function load() {
 			agentGateway.waitForChatReply(last.id, options),
 		).catch(() => undefined);
 }
+// 送信中の自分の発言に表示している添付の object URL。発言を表示している間は残し、履歴の読み直しで
+// messages を置き換えるとき・画面を離れるときに解放する（解放しないと元の File がページを閉じるまで残る・#331）。
+const localUrls = new Set<string>();
+function revokeLocalUrls(urls: Iterable<string> = localUrls) {
+	for (const url of [...urls]) {
+		URL.revokeObjectURL(url);
+		localUrls.delete(url);
+	}
+}
 async function send({ content, files }: { content: string; files: File[] }) {
 	if (sending.value) return;
 	error.value = "";
 	lastSent = { content, files };
 	// 送信中の自分の発言は、添付をこの端末のファイルのまま（object URL で）表示しておく。
-	const localFiles = files.map((file, index) => ({
-		id: `local-${index}`,
-		name: file.name,
-		mimeType: file.type,
-		url: URL.createObjectURL(file),
-	}));
+	const localFiles = files.map((file, index) => {
+		const url = URL.createObjectURL(file);
+		localUrls.add(url);
+		return { id: `local-${index}`, name: file.name, mimeType: file.type, url };
+	});
 	const local: ChatMessage = {
 		id: `local-${Date.now()}`,
 		role: "user",
@@ -218,9 +231,7 @@ async function send({ content, files }: { content: string; files: File[] }) {
 			[400, 409, 413, 429].includes(cause.status ?? 0)
 		) {
 			messages.value = messages.value.filter((message) => message !== local);
-			localFiles.forEach((file) => {
-				URL.revokeObjectURL(file.url);
-			});
+			revokeLocalUrls(localFiles.map((file) => file.url));
 			composer.value?.restore(content, files);
 			if (!(cause instanceof ApiError))
 				error.value = "添付ファイルを読み込めませんでした。";
@@ -263,14 +274,16 @@ onMounted(() => {
 onBeforeUnmount(() => {
 	pending?.abort();
 	clearTimeout(midnightTimer);
+	markReadOnScroll.cancel();
 	document.removeEventListener("visibilitychange", onVisibility);
+	revokeLocalUrls();
 });
 </script>
 <template>
   <section class="chat-page">
     <div class="chat-intro"><RouterLink to="/notes?from=chat" class="text-link">共有ノート</RouterLink></div>
     <PageState :loading="loading" :error="error"/>
-    <div v-if="!loading" ref="thread" class="thread" @scroll.passive="markRead">
+    <div v-if="!loading" ref="thread" class="thread" @scroll.passive="markReadOnScroll">
       <ChatMessageItem v-for="message in messages" :key="message.id" :message="message" :data-message-id="message.id" />
       <div v-if="sending" class="typing" role="status"><span></span><span></span><span></span> {{ typingLabel }}<em v-if="slow">（時間がかかっています。しばらくお待ちください）</em></div>
     </div>

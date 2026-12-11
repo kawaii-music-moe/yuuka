@@ -30,6 +30,12 @@ export class ChatReplySpeaker {
 		this.current?.stop();
 	}
 
+	/** 読み上げを止め、AudioContext を閉じる（チャット画面を離れるとき）。閉じた後は使わない。 */
+	close() {
+		this.stop();
+		this.player.close();
+	}
+
 	private async choose(): Promise<ReplySpeaker | undefined> {
 		const preferences = loadVoicePreferences();
 		const browser = BrowserSpeaker.available

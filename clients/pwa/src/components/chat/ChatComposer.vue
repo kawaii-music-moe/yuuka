@@ -140,8 +140,9 @@ async function startHandsFree() {
 		return;
 	error.value = "";
 	replySpeaker ??= new ChatReplySpeaker();
+	const speaker = replySpeaker;
 	dispatch({ type: "start" });
-	await replySpeaker.unlock();
+	await speaker.unlock();
 	try {
 		while (handsFree.value === "listening") {
 			const text = await listen();
@@ -169,7 +170,7 @@ async function startHandsFree() {
 				return;
 			}
 			dispatch({ type: "replied", speak: true });
-			await replySpeaker.speak(reply.content);
+			await speaker.speak(reply.content);
 			if (unmounted || phaseNow() !== "speaking") return;
 			dispatch({ type: "spoken" });
 		}
@@ -319,6 +320,9 @@ defineExpose({
 });
 onBeforeUnmount(() => {
 	stopHandsFree({ type: "leave" });
+	// ハンズフリーで作った AudioContext を閉じる（作り直すたびに増えないように・#331）。
+	replySpeaker?.close();
+	replySpeaker = undefined;
 	unmounted = true;
 	clearTimeout(pressTimer);
 	document.removeEventListener("visibilitychange", onVisibility);

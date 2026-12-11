@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import DOMPurify from "dompurify";
-import hljs from "highlight.js/lib/common";
 import MarkdownIt from "markdown-it";
 import footnote from "markdown-it-footnote";
 import taskLists from "markdown-it-task-lists";
 import { computed } from "vue";
+import { currentHighlighter } from "@/utils/highlighter";
+// テーマの CSS は小さく、言語なしのコードブロック（class="hljs"）の見た目にも効くので、常に読む。
 import "highlight.js/styles/github.css";
 
 const props = defineProps<{ source: string }>();
@@ -19,7 +20,10 @@ const markdown = new MarkdownIt({
 	linkify: true,
 	breaks: true,
 	highlight: (code: string, language: string) => {
-		if (language && hljs.getLanguage(language))
+		// highlight.js は言語付きのコードブロックが来たときに読み込む。読み込みが終わるまでは言語なしと
+		// 同じ表示にし、終わったら（rendered が依存しているので）描き直す。
+		const hljs = language ? currentHighlighter() : undefined;
+		if (hljs?.getLanguage(language))
 			return `<pre class="hljs"><code>${hljs.highlight(code, { language }).value}</code></pre>`;
 		return `<pre class="hljs"><code>${escapeHtml(code)}</code></pre>`;
 	},
