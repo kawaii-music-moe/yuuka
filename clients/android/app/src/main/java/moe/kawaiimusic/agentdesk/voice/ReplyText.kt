@@ -80,12 +80,20 @@ private val REPLACEMENTS: List<Pair<Regex, String>> = listOf(
     Regex("(\\*\\*|__|\\*|_|~~)(?=\\S)([\\s\\S]*?\\S)\\1") to "$2",
 )
 
+// 返答のたびに使うので、正規表現は一度だけコンパイルしておく。
+private val CRLF = Regex("\\r\\n?")
+private val SPACES = Regex("[ \\t]+")
+private val BLANK_LINES = Regex("\\n{2,}")
+
+/** 文の区切り（句点などの直後）。 */
+private val SENTENCE_END = Regex("(?<=[。．！？!?♪…\\n])")
+
 /** Markdown の記法を外して、読み上げる平文にする。 */
 fun speakableText(markdown: String): String {
-    var text = markdown.replace(Regex("\\r\\n?"), "\n")
+    var text = markdown.replace(CRLF, "\n")
     for ((pattern, replacement) in REPLACEMENTS) text = pattern.replace(text, replacement)
     text = filterEmojis(text)
-    return text.replace(Regex("[ \\t]+"), " ").replace(Regex("\\n{2,}"), "\n").trim()
+    return text.replace(SPACES, " ").replace(BLANK_LINES, "\n").trim()
 }
 
 private val COMMAS = listOf("、", "，", ",")
@@ -120,7 +128,7 @@ private fun splitFirst(sentence: String): List<String> {
 /** 読み上げる文の列。空なら読み上げるものが無い。 */
 fun speechSentences(markdown: String): List<String> {
     val raw = speakableText(markdown)
-        .split(Regex("(?<=[。．！？!?♪…\\n])"))
+        .split(SENTENCE_END)
         .map { it.replace("\n", " ").trim() }
         .filter { it.isNotEmpty() }
     val merged = mutableListOf<String>()

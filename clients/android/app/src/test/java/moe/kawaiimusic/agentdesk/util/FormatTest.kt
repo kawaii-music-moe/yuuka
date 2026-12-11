@@ -1,9 +1,12 @@
 package moe.kawaiimusic.agentdesk.util
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.time.ZoneId
 import java.time.YearMonth
+import java.time.ZonedDateTime
+import java.time.format.DateTimeParseException
 
 class FormatTest {
     private val tokyo = ZoneId.of("Asia/Tokyo")
@@ -19,6 +22,42 @@ class FormatTest {
         assertEquals("00:00", time("2026-09-23T15:00:00.000Z", tokyo))
         assertEquals("9/24(木)", shortDate("2026-09-23T15:00:00Z", tokyo))
         assertEquals("2026/9/24", fullDate("2026-09-24T10:00:00+09:00", tokyo))
+    }
+
+    private fun tokyoAt(day: Int, hour: Int, minute: Int = 0) = ZonedDateTime.of(2026, 9, day, hour, minute, 0, 0, tokyo)
+
+    @Test
+    fun parseDateOnlyAsUtcMidnight() {
+        // `new Date('2026-09-24')` と同じく UTC 0 時（JST 9 時）。
+        assertEquals(tokyoAt(24, 9), parseDateTime("2026-09-24", tokyo))
+    }
+
+    @Test
+    fun parseDateTimeWithOffset() {
+        assertEquals(tokyoAt(24, 10), parseDateTime("2026-09-24T10:00:00+09:00", tokyo))
+        assertEquals(tokyoAt(24, 10), parseDateTime("2026-09-23T20:00:00-05:00", tokyo))
+        assertEquals(tokyoAt(24, 0), parseDateTime("2026-09-23T15:00:00.000Z", tokyo))
+        assertEquals(tokyoAt(24, 0), parseDateTime("2026-09-23T15:00Z", tokyo))
+    }
+
+    @Test
+    fun parseLocalDateTimeInGivenZone() {
+        assertEquals(tokyoAt(24, 10, 30), parseDateTime("2026-09-24T10:30", tokyo))
+        assertEquals(tokyoAt(24, 10, 30), parseDateTime("2026-09-24T10:30:00", tokyo))
+    }
+
+    @Test
+    fun parseFallsBackToLeadingDate() {
+        // 形の崩れた入力は、従来どおり先頭 10 文字の日付（UTC 0 時）として読む。
+        assertEquals(tokyoAt(24, 9), parseDateTime("2026-09-24 10:00:00", tokyo))
+        assertEquals(tokyoAt(24, 9), parseDateTime("2026-09-24T25:00", tokyo))
+    }
+
+    @Test
+    fun parseRejectsInvalidValues() {
+        assertThrows(DateTimeParseException::class.java) { parseDateTime("", tokyo) }
+        assertThrows(DateTimeParseException::class.java) { parseDateTime("not a date", tokyo) }
+        assertThrows(DateTimeParseException::class.java) { parseDateTime("2026-13-45", tokyo) }
     }
 
     @Test
