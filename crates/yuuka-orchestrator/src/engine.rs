@@ -779,7 +779,9 @@ impl ChatEngine {
         ctx.conversation_attachments = msg.timeline_attachments.clone();
         // MCP 動的ツール: `mcp` 能力があるときだけ Bot の許可スコープで探索し、そのターン限りの provider として
         // snapshot へ層状に足す（Node `resolveMcpModule`: `caps.has("mcp")` ガード → getMcpFunctionModuleForBot）。
-        // 探索は DB + tools/list（ネットワーク）を伴うため FC ループ直前に一度だけ行う。取得失敗でも空 provider。
+        // 探索は FC ループ直前に一度だけ行う。古いツールキャッシュの再取得（tools/list）は裏に回すので、
+        // 応答しない MCP サーバーがあってもここで待たない（未取得のサーバーだけ短い上限付きで待つ）。
+        // 取得失敗でも空 provider。
         let mcp = if ctx.capabilities.has("mcp") {
             Some(McpProvider::discover(self.db.clone(), Arc::clone(&self.mcp_client), bid).await)
         } else {

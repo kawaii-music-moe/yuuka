@@ -22,6 +22,7 @@ async-trait.workspace = true
 jiff.workspace = true
 tokio.workspace = true               # 天気とニュースの取得を並行させる
 reqwest = { workspace = true }       # 定期報告の天気（Open-Meteo）/ RSS 取得
+encoding_rs = "0.8"                  # RSS 本文を上限付きで読んだ後、Content-Type の charset で文字列にする（reqwest の text() と同じ。lockfile 既存版）
 tracing.workspace = true             # RSS のリダイレクト拒否などを記録
 
 [dev-dependencies]
