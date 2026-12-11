@@ -1,6 +1,47 @@
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import { defineConfig, type Plugin } from "vite";
+
+// `public/sw.js` のキャッシュ名に埋め込むビルド ID の置き場所。
+const SW_BUILD_ID_PLACEHOLDER = "__YUUKA_BUILD_ID__";
+
+/**
+ * 本番ビルドで `dist/sw.js` の `__YUUKA_BUILD_ID__` を、このビルドの ID に置き換える（#331）。
+ *
+ * ID は出力ファイル名（Vite のハッシュ付き名）の一覧から作るので、資産の中身が変わったビルドでだけ
+ * 変わる。SW はこの ID をキャッシュ名に使い、activate で古いビルドのキャッシュを丸ごと消す。
+ * public ディレクトリのコピーはバンドルの書き出し前に済んでいるので、`writeBundle` で書き換える。
+ */
+function serviceWorkerBuildIdPlugin(): Plugin {
+	let outDir = "";
+	let buildId = "";
+	return {
+		name: "yuuka-sw-build-id",
+		apply: "build",
+		configResolved(config) {
+			outDir = resolve(config.root, config.build.outDir);
+		},
+		generateBundle(_options, bundle) {
+			const names = Object.keys(bundle).sort().join("\n");
+			buildId = createHash("sha256").update(names).digest("hex").slice(0, 12);
+		},
+		async writeBundle() {
+			const path = resolve(outDir, "sw.js");
+			const source = await readFile(path, "utf8");
+			if (!source.includes(SW_BUILD_ID_PLACEHOLDER))
+				throw new Error(
+					`${path} に ${SW_BUILD_ID_PLACEHOLDER} が見つからない（キャッシュ名にビルド ID を埋め込めない）`,
+				);
+			await writeFile(
+				path,
+				source.replaceAll(SW_BUILD_ID_PLACEHOLDER, buildId),
+			);
+		},
+	};
+}
 
 // 管理画面（共有ログイン）は `frontend`（Svelte + Vite）の dev server が配信する。
 // 旧 `src/public` 直下の静的ファイルを読む方式は撤去済みの admin UI を参照しており
@@ -51,7 +92,7 @@ function adminLoginRedirectPlugin(): Plugin {
 
 export default defineConfig({
 	base: "/",
-	plugins: [adminLoginRedirectPlugin(), vue()],
+	plugins: [adminLoginRedirectPlugin(), vue(), serviceWorkerBuildIdPlugin()],
 	resolve: {
 		alias: {
 			"@": fileURLToPath(new URL("./src", import.meta.url)),
