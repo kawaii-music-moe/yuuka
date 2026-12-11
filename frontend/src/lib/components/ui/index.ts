@@ -3,7 +3,6 @@
 
 export { default as Badge } from "./Badge.svelte";
 export { type ButtonVariant, default as Button } from "./Button.svelte";
-export { default as Card } from "./Card.svelte";
 export { default as CharCounter } from "./CharCounter.svelte";
 export { default as Checkbox } from "./Checkbox.svelte";
 export {
@@ -17,7 +16,6 @@ export { default as LazyView } from "./LazyView.svelte";
 export { default as MetaItem } from "./MetaItem.svelte";
 export { default as Modal } from "./Modal.svelte";
 export { default as PageTabs } from "./PageTabs.svelte";
-export { default as ProgressBar } from "./ProgressBar.svelte";
 export {
 	default as ScopeBadge,
 	type SettingsScope,

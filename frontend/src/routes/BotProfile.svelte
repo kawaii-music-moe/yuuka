@@ -21,13 +21,7 @@ let loaded = $state(false);
 let reloadNonce = $state(0);
 
 const botId = $derived($activeBot?.id ?? "");
-const canEdit = $derived(
-	isOwnerOrAdmin(
-		bot ?? undefined,
-		$currentUser?.discordId ?? "",
-		$currentUser?.role,
-	),
-);
+const canEdit = $derived(isOwnerOrAdmin(bot, $currentUser));
 
 $effect(() => {
 	const id = botId;
