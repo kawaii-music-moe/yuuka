@@ -63,7 +63,8 @@ class WatchChatViewModel(private val app: Application, val mode: ChatMode) : And
     /** 聞き取りを始めてほしい合図（画面が音声入力を開く）。 */
     val listenRequests: SharedFlow<Unit> = listen.asSharedFlow()
 
-    private val speaker = WatchSpeaker(app)
+    /** 読み上げ。TextToSpeech のバインドは重いので、会話モードで初めて要るときに作る（通知モードでは作らない）。 */
+    private var speaker: WatchSpeaker? = null
     private var pendingId: String? = null
     private var watchdog: Job? = null
     private var speaking: Job? = null
@@ -85,13 +86,15 @@ class WatchChatViewModel(private val app: Application, val mode: ChatMode) : And
     /** 読み上げを止める（聞き取りを始める前など）。 */
     fun stopSpeaking() {
         speaking?.cancel()
-        speaker.stop()
+        speaker?.stop()
         if (phase == Phase.Speaking) phase = Phase.Idle
     }
 
     fun submit(text: String) {
         stopSpeaking()
         forgetPending()
+        // 返事を待つ間にエンジンの初期化を済ませておく（最初の読み上げが遅れないように）。
+        if (mode == ChatMode.Conversation) speakerOrCreate()
         val id = UUID.randomUUID().toString()
         pendingId = id
         WatchBus.awaiting += id
@@ -140,7 +143,7 @@ class WatchChatViewModel(private val app: Application, val mode: ChatMode) : And
                 turns += Turn(fromUser = false, text = reply.text, speaker = reply.agentName)
                 phase = Phase.Speaking
                 speaking = viewModelScope.launch {
-                    speaker.speak(reply.speech)
+                    speakerOrCreate().speak(reply.speech)
                     phase = Phase.Idle
                     // 画面が見えているときだけ続けて聞き取る（腕を下ろして画面が消えたら会話を終える）。
                     if (autoListen && WatchBus.uiVisible) listen.tryEmit(Unit)
@@ -148,6 +151,9 @@ class WatchChatViewModel(private val app: Application, val mode: ChatMode) : And
             }
         }
     }
+
+    /** 読み上げを返す。まだ無ければ作る（TextToSpeech をバインドする）。 */
+    private fun speakerOrCreate(): WatchSpeaker = speaker ?: WatchSpeaker(app).also { speaker = it }
 
     private fun fail(requestId: String, message: String) {
         if (requestId != pendingId) return
@@ -165,7 +171,8 @@ class WatchChatViewModel(private val app: Application, val mode: ChatMode) : And
     override fun onCleared() {
         // 待っている返事は、届いたら通知で出す（WatchListenerService）。
         forgetPending()
-        speaker.shutdown()
+        speaker?.shutdown()
+        speaker = null
         super.onCleared()
     }
 
