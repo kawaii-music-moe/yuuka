@@ -59,6 +59,12 @@ async fn process_due_reports(ctx: &ServiceContext) -> Result<(), DbError> {
         }
         tracing::info!(user = %report.user_id, report = report.id, name = %report.settings.name,
             "📋 定期報告を配信します");
+        if report.bot_id == BotId::SYSTEM_DEFAULT {
+            // V48 で付け替えられなかった行（自分の Bot が無い・同名がある）。お知らせは案内役のチャット
+            // （PWA・Android では表示しない）に残るため、気付けるよう警告しておく。
+            tracing::warn!(user = %report.user_id, report = report.id, name = %report.settings.name,
+                "⚠️ 案内役の定期報告です。アプリのチャットには表示されないので、ふだん使う Bot へ付け替えてください");
+        }
         if let Err(e) = deliver(
             &ctx.db,
             ctx.notifier.as_ref(),

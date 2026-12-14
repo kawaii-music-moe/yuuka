@@ -485,4 +485,72 @@ mod tests {
             assert_eq!(count, 0, "CASCADE: {table}");
         }
     }
+
+    #[test]
+    fn v48_moves_system_bot_reports_to_the_users_usual_bot() {
+        // V47 まで進めた DB（V27 は外部キーを切って流す）に、案内役に残った定期報告を入れてから V48 を流す。
+        let mut conn = v26();
+        conn.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+        embedded::migrations::runner()
+            .set_target(refinery::Target::Version(27))
+            .run(&mut conn)
+            .unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        embedded::migrations::runner()
+            .set_target(refinery::Target::Version(47))
+            .run(&mut conn)
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (id, username, salt) VALUES ('u1','u1','s'), ('u2','u2','s'), ('u3','u3','s');
+             -- u1: 案内役の持ち主。古い Bot・最近話している Bot・話していない Bot を持つ。
+             -- u2: 会話の記録が無い Bot を 2 つ持つ。u3: 自分の Bot を持たない。
+             INSERT INTO bots (id, user_id, name, created_at) VALUES
+               ('system_default','u1','案内役','2026-01-01 00:00:00'),
+               ('old','u1','old','2026-01-02 00:00:00'),
+               ('busy','u1','busy','2026-06-01 00:00:00'),
+               ('quiet','u1','quiet','2026-07-01 00:00:00'),
+               ('u2-first','u2','a','2026-01-01 00:00:00'),
+               ('u2-second','u2','b','2026-02-01 00:00:00');
+             INSERT INTO message_logs (user_id, bot_id, role, content) VALUES
+               ('u1','busy','user','前'), ('u1','old','user','中'), ('u1','busy','user','後'),
+               ('u1','system_default','assistant','案内役の記録は数えない');
+             INSERT INTO periodic_reports (user_id, bot_id, name, schedule_cron) VALUES
+               ('u1','system_default','朝報','0 8 * * *'),
+               ('u1','system_default','日報','0 22 * * *'),
+               ('u1','busy','日報','0 21 * * *'),
+               ('u1','old','週報','0 21 * * 0'),
+               ('u2','system_default','朝報','0 7 * * *'),
+               ('u3','system_default','朝報','0 6 * * *');",
+        )
+        .unwrap();
+
+        run_migrations(&mut conn).unwrap();
+
+        let rows: Vec<(String, String, String)> = conn
+            .prepare(
+                "SELECT user_id, name, bot_id FROM periodic_reports ORDER BY user_id, name, bot_id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let row = |u: &str, n: &str, b: &str| (u.to_owned(), n.to_owned(), b.to_owned());
+        assert_eq!(
+            rows,
+            vec![
+                // 付け替え先に同じ名前があるものは残す（一意制約）。
+                row("u1", "日報", "busy"),
+                row("u1", "日報", "system_default"),
+                // 最も新しく話している Bot へ。案内役自身の記録は数えない。
+                row("u1", "朝報", "busy"),
+                // 案内役以外の行は触らない。
+                row("u1", "週報", "old"),
+                // 会話の記録が無ければ最も古く作った Bot へ。
+                row("u2", "朝報", "u2-first"),
+                // 自分の Bot が無ければそのまま。
+                row("u3", "朝報", "system_default"),
+            ]
+        );
+    }
 }
