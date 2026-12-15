@@ -11,12 +11,10 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -276,9 +274,10 @@ private fun MessageRow(
                 }
             }
             val shape = RoundedCornerShape(if (isAgent) 16.dp else 20.dp)
+            // 高さを IntrinsicSize で決めると、読み込み前の画像は高さ 0 で測られ、Coil が
+            // 表示サイズを決められずに読み込みを始めない（添付画像が出ない）。中身の高さに任せる。
             Row(
                 Modifier
-                    .height(IntrinsicSize.Min)
                     .clip(shape)
                     .background(if (isAgent) AgentColors.Surface2 else AgentColors.PrimarySoft),
             ) {
