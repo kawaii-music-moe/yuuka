@@ -1,0 +1,31 @@
+[package]
+name = "yuuka-mail"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "yuuka メールの受信・除外ルール・分類と要約・報告（issue #263 の最初の版・Gmail のみ）"
+
+[dependencies]
+yuuka-core.workspace = true
+yuuka-db.workspace = true
+yuuka-web.workspace = true
+yuuka-google.workspace = true        # Gmail の読み取り（トークン管理は予定・Drive と共用）
+axum.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+jiff.workspace = true
+tracing.workspace = true
+base64.workspace = true              # 本文（base64url）の復号
+encoding_rs = "0.8"                  # ISO-2022-JP などの本文を文字列にする（yuuka-briefing と同じ版）
+
+[dev-dependencies]
+yuuka-test-support.workspace = true
+tokio.workspace = true
+yuuka-web = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

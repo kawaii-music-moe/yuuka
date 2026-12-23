@@ -4581,6 +4581,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "yuuka-mail"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "encoding_rs",
+ "jiff",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "yuuka-core",
+ "yuuka-db",
+ "yuuka-google",
+ "yuuka-test-support",
+ "yuuka-web",
+]
+
+[[package]]
 name = "yuuka-mcp"
 version = "0.1.0"
 dependencies = [
@@ -4858,6 +4879,7 @@ dependencies = [
  "yuuka-gemini",
  "yuuka-google",
  "yuuka-integrated",
+ "yuuka-mail",
  "yuuka-mcp",
  "yuuka-orchestrator",
  "yuuka-persona",

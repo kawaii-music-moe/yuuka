@@ -39,6 +39,7 @@ yuuka-admin.workspace = true
 yuuka-settings.workspace = true
 yuuka-google.workspace = true
 yuuka-integrated.workspace = true
+yuuka-mail.workspace = true
 yuuka-mcp.workspace = true
 yuuka-auth.workspace = true
 yuuka-tools.workspace = true
