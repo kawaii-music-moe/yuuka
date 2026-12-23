@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, ZonedDateTime};
+use jiff::ZonedDateTime;
 use serde_json::Value;
-use yuuka_core::datetime::{db_to_local, local_to_db};
+use yuuka_core::datetime::{db_to_local, local_to_db, local_to_db_after};
 use yuuka_core::{cron_util, CrossUserAccess, DbError, EmbedPart, UserScope};
 use yuuka_google::gmail::{GmailError, GmailPort};
 use yuuka_web::Db;
@@ -218,7 +218,7 @@ impl MailPipeline {
                     account.id,
                     synced.history_id,
                     now_db,
-                    after(now, SYNC_INTERVAL_MINS),
+                    local_to_db_after(now, SYNC_INTERVAL_MINS),
                     synced.note,
                 )
                 .await
@@ -260,7 +260,7 @@ impl MailPipeline {
             status,
             error.to_string(),
             local_to_db(now),
-            after(now, wait),
+            local_to_db_after(now, wait),
         )
         .await
     }
@@ -400,7 +400,7 @@ impl MailPipeline {
         let next = usize::try_from(mail.attempts)
             .ok()
             .and_then(|done| RETRY_MINS.get(done))
-            .map(|mins| after(now, *mins));
+            .map(|mins| local_to_db_after(now, *mins));
         repo::record_failure(&self.db, scope, mail.id, error, next).await
     }
 
@@ -449,8 +449,8 @@ impl MailPipeline {
                 LlmReply::Text(text) => match analysis::parse_response(&text, &mail) {
                     Ok(result) => {
                         let policy = target.settings.urgent_enabled.then(|| UrgentPolicy {
-                            received_after: after(now, -URGENT_MAX_AGE_HOURS * 60),
-                            count_from: after(now, -60),
+                            received_after: local_to_db_after(now, -URGENT_MAX_AGE_HOURS * 60),
+                            count_from: local_to_db_after(now, -60),
                             max: URGENT_PER_HOUR,
                         });
                         repo::save_analysis(
@@ -468,7 +468,7 @@ impl MailPipeline {
                 LlmReply::NoKey => llm_ready = false,
                 LlmReply::Failed => {
                     llm_ready = false;
-                    self.pause_llm(&target.user_id, after(now, LLM_PAUSE_MINS));
+                    self.pause_llm(&target.user_id, local_to_db_after(now, LLM_PAUSE_MINS));
                     self.mail_failed(scope, &mail, "Gemini が応答しませんでした".to_owned(), now)
                         .await?;
                 }
@@ -532,7 +532,7 @@ impl MailPipeline {
             } else if delivery.attempts + 1 >= MAX_DELIVERY_ATTEMPTS {
                 DeliveryResult::Failed
             } else {
-                DeliveryResult::Retry(after(now, backoff(1, delivery.attempts)))
+                DeliveryResult::Retry(local_to_db_after(now, backoff(1, delivery.attempts)))
             };
             repo::finish_delivery(&self.db, delivery.id, result).await?;
         }
@@ -575,12 +575,4 @@ fn backoff(base: i64, failures: i64) -> i64 {
     let doublings = u32::try_from(failures.clamp(0, 10)).unwrap_or(0);
     base.saturating_mul(2i64.saturating_pow(doublings))
         .min(MAX_BACKOFF_MINS)
-}
-
-/// `now` の `mins` 分後（DB 保存形式）。
-fn after(now: &ZonedDateTime, mins: i64) -> String {
-    match now.checked_add(SignedDuration::from_mins(mins)) {
-        Ok(at) => local_to_db(&at),
-        Err(_) => local_to_db(now),
-    }
 }
