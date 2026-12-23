@@ -15,14 +15,17 @@ import androidx.core.content.ContextCompat
 /** 時計のアプリが出す通知。 */
 object WatchNotifications {
     /** 会話モードで、画面を閉じたあとに届いた返事・送れなかった知らせ。 */
-    const val CHANNEL_CHAT = "chat"
+    private const val CHANNEL_CHAT = "chat"
 
-    /** スマホで鳴っているアラーム（振動は [WatchAlarms] が行うので、チャンネル自体は控えめな振動）。 */
-    const val CHANNEL_ALARM = "alarm"
+    /** スマホで鳴っているアラーム（振動は [AlarmVibrator] が行うので、チャンネル自体は控えめな振動）。 */
+    private const val CHANNEL_ALARM = "alarm"
 
-    const val ID_ALARM = 1
+    private const val ID_ALARM = 1
     private const val ID_REPLY = 2
     private const val ID_ERROR = 3
+
+    /** 通知を出す PendingIntent の共通のフラグ。 */
+    const val PENDING_FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -40,25 +43,30 @@ object WatchNotifications {
         )
     }
 
-    /** 通知を出す PendingIntent の共通のフラグ。 */
-    const val PENDING_FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-
     /** 通知の実行時の許可（Wear OS 4 以降）をもらっているか。 */
     fun hasPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    private fun canPost(context: Context): Boolean =
-        hasPermission(context) && NotificationManagerCompat.from(context).areNotificationsEnabled()
-
+    /** 返事を待っていた画面が閉じられたあとに届いた返事。 */
     fun reply(context: Context, reply: WatchChatReply) {
-        post(context, ID_REPLY, chat(context, reply.agentName, reply.text))
+        post(context, ID_REPLY, chatNotification(context, reply.agentName, reply.text))
     }
 
-    fun chatError(context: Context, message: String) {
-        post(context, ID_ERROR, chat(context, "Yuuka", message))
+    /** 送れなかった・届かなかった知らせ（画面で伝えられないとき）。 */
+    fun error(context: Context, message: String) {
+        post(context, ID_ERROR, chatNotification(context, "Yuuka", message))
     }
 
-    private fun chat(context: Context, title: String, body: String): Notification =
+    /** 鳴っているアラーム。全画面で [AlarmActivity] を開き、通知のボタンからも止められるようにする。 */
+    fun alarm(context: Context, alarm: WatchAlarm) {
+        post(context, ID_ALARM, alarmNotification(context, alarm))
+    }
+
+    fun cancelAlarm(context: Context) {
+        NotificationManagerCompat.from(context).cancel(ID_ALARM)
+    }
+
+    private fun chatNotification(context: Context, title: String, body: String): Notification =
         NotificationCompat.Builder(context, CHANNEL_CHAT)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(title)
@@ -77,16 +85,32 @@ object WatchNotifications {
             )
             .build()
 
-    fun post(context: Context, id: Int, notification: Notification) {
+    private fun alarmNotification(context: Context, alarm: WatchAlarm): Notification =
+        NotificationCompat.Builder(context, CHANNEL_ALARM)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle(alarm.displayLabel)
+            .setContentText(alarm.time)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setFullScreenIntent(
+                PendingIntent.getActivity(context, 0, AlarmActivity.intent(context, alarm), PENDING_FLAGS),
+                true,
+            )
+            .addAction(0, "停止", AlarmActionReceiver.pending(context, AlarmAction.Dismiss))
+            .addAction(0, "スヌーズ", AlarmActionReceiver.pending(context, AlarmAction.Snooze))
+            .build()
+
+    private fun canPost(context: Context): Boolean =
+        hasPermission(context) && NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    private fun post(context: Context, id: Int, notification: Notification) {
         if (!canPost(context)) return
         ensureChannels(context)
         try {
             NotificationManagerCompat.from(context).notify(id, notification)
         } catch (_: SecurityException) {
         }
-    }
-
-    fun cancel(context: Context, id: Int) {
-        NotificationManagerCompat.from(context).cancel(id)
     }
 }

@@ -10,8 +10,16 @@ import java.util.Collections
 
 /** スマホから届いたチャットの知らせ。 */
 sealed interface ChatIncoming {
-    data class Status(val status: WatchChatStatus) : ChatIncoming
-    data class Reply(val reply: WatchChatReply) : ChatIncoming
+    /** どの指示への知らせか（[WatchChatRequest.requestId]）。 */
+    val requestId: String
+
+    data class Status(val status: WatchChatStatus) : ChatIncoming {
+        override val requestId: String get() = status.requestId
+    }
+
+    data class Reply(val reply: WatchChatReply) : ChatIncoming {
+        override val requestId: String get() = reply.requestId
+    }
 }
 
 /** 送れなかった知らせに出す文（スマホが理由を付けていなければ決まった文）。 */
@@ -30,15 +38,28 @@ object WatchBus {
     /** スマホのアプリの状態（問い合わせに返ってきたもの。まだなら null）。 */
     val phone: StateFlow<PhoneStatus?> = _phone.asStateFlow()
 
-    /** 画面が返事を待っている指示の `requestId`。ここに無い返事は（画面が閉じられたので）通知で出す。 */
-    val awaiting: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+    /** 画面が返事を待っている指示の `requestId`。 */
+    private val awaiting: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
     /** アプリの画面が見えているか（会話モードで、読み上げのあと続けて聞き取るかの判断に使う）。 */
     @Volatile
     var uiVisible = false
 
-    fun emit(incoming: ChatIncoming) {
+    /** 画面が `requestId` への知らせを待ち始めた。 */
+    fun startAwaiting(requestId: String) {
+        awaiting += requestId
+    }
+
+    /** 画面が待つのをやめた（受け取った・失敗した・閉じられた）。 */
+    fun stopAwaiting(requestId: String) {
+        awaiting -= requestId
+    }
+
+    /** 待っている画面へ渡す。待っている画面が無ければ（閉じられたので）渡さずに false。 */
+    fun deliver(incoming: ChatIncoming): Boolean {
+        if (incoming.requestId !in awaiting) return false
         chat.tryEmit(incoming)
+        return true
     }
 
     fun setPhone(status: PhoneStatus) {
