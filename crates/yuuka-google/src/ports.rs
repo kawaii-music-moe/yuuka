@@ -128,7 +128,7 @@ pub struct LinkedGoogleAccount {
     pub default_calendar_id: String,
 }
 
-/// Google カレンダーへ登録する予定。日時はローカル暦（`'YYYY-MM-DD HH:MM:SS'`・JST）。
+/// Google カレンダーへ登録する予定。日時はサーバーのローカル暦（`'YYYY-MM-DD HH:MM:SS'`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoogleEventInput {
     pub title: String,
@@ -138,7 +138,7 @@ pub struct GoogleEventInput {
     pub end_local: Option<String>,
 }
 
-/// Google カレンダーから読んだ予定。日時はローカル暦（`'YYYY-MM-DD HH:MM:SS'`・JST）へ換算済み。
+/// Google カレンダーから読んだ予定。日時はサーバーのローカル暦（`'YYYY-MM-DD HH:MM:SS'`）へ換算済み。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoogleEvent {
     pub id: String,

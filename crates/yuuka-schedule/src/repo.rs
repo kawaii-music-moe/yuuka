@@ -5,7 +5,7 @@
 //! [`WriterHandle`]（BEGIN IMMEDIATE）へ送る。参照実装は yuuka-todo。
 
 use rusqlite::{params, Row};
-use yuuka_core::datetime::input_to_db_jst;
+use yuuka_core::datetime::input_to_db_local;
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
 use yuuka_db::{
@@ -129,8 +129,10 @@ impl<'a> ScheduleRepo<'a> {
             .unwrap_or(DEFAULT_REMIND_BEFORE_MINUTES);
         // 一覧・リマインド・PWA カレンダーが前提にするローカル暦の保存形式へ揃える
         // （解釈できない値は呼び出し側の検証を通った前提でそのまま保存する）。
-        let start_at = input_to_db_jst(&input.start_at).unwrap_or(input.start_at);
-        let end_at = input.end_at.map(|end| input_to_db_jst(&end).unwrap_or(end));
+        let start_at = input_to_db_local(&input.start_at).unwrap_or(input.start_at);
+        let end_at = input
+            .end_at
+            .map(|end| input_to_db_local(&end).unwrap_or(end));
         let id = self
             .writer
             .transaction(move |tx| {
@@ -163,7 +165,7 @@ impl<'a> ScheduleRepo<'a> {
     ///
     /// 範囲より前に始まり範囲内まで続く（日付をまたぐ）予定も含める。終了がちょうど `from` の予定は含めない。
     ///
-    /// `to_exclusive_end` は「`to` の翌日 0 時」（呼び出し側で JST 日境界から組み立てる）。
+    /// `to_exclusive_end` は「`to` の翌日 0 時」（呼び出し側で ローカル暦の日境界から組み立てる）。
     /// [`Schedule`] の**フィールドに存在しない** `google_calendar_id`（クリーンビューが意図的に
     /// 隠す内部・Google 同期列）を PWA の `calendar`/`calendarName` 表示用に**別途**返す
     /// （[`ScheduleForClient`]・一般ダッシュボード向け `Schedule` の契約は変えない）。

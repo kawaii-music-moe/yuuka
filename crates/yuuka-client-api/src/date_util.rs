@@ -1,10 +1,9 @@
-//! JST 日境界のヘルパ（issue #43: PWA のカレンダー・家計は UTC 基準で 1 日ずれていた）。
+//! ローカル暦の日境界のヘルパ（issue #43: PWA のカレンダー・家計は UTC 基準で 1 日ずれていた）。
 //!
 //! PWA クライアント（PR #63・`localDateKey`/`localMonthKey`）はブラウザのローカル日付
-//! （`YYYY-MM-DD`/`YYYY-MM`）を送る。サーバー（本番デプロイは JST 固定・systemd ユニットの
-//! `TZ=Asia/Tokyo`）はそれを**そのままローカル暦日**として扱えばよく、UTC 変換は不要。
-//! SQLite 側の列（`expenses.date`・`schedules.start_at` 等）も同じくローカル暦文字列で保存されて
-//! いるため（他ドメインの `date('now','localtime')` 等と同じ規約）、文字列比較がそのまま JST の
+//! （`YYYY-MM-DD`/`YYYY-MM`）を送る。サーバーはそれを**そのままローカル暦日**として扱えばよく、
+//! UTC 変換は不要。SQLite 側の列（`expenses.date`・`schedules.start_at` 等）も同じくローカル暦文字列で
+//! 保存されているため（他ドメインの `date('now','localtime')` 等と同じ規約）、文字列比較がそのまま
 //! 日境界と一致する。
 //!
 //! 日時（時刻つき）の入出力変換は `yuuka_core::datetime`（`browser_local_to_db` / `db_to_utc_iso`）に
@@ -12,7 +11,7 @@
 
 use jiff::civil::Date;
 
-/// サーバーのローカル暦（本番は JST 固定）で `YYYY-MM-DD` を厳密パースする。
+/// ローカル暦日 `YYYY-MM-DD` を厳密パースする。
 ///
 /// 存在しない日付（例: `2026-02-30`）・書式違反は `None`（呼び出し側で 400 に倒す）。
 pub fn parse_local_date(s: &str) -> Option<Date> {

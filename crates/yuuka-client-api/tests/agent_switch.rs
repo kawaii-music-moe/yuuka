@@ -277,9 +277,23 @@ async fn calendar_event_can_be_added_from_the_pwa() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     assert_eq!(created["title"], "歯医者");
-    // ローカル暦（JST）09:30 は UTC 00:30。
-    assert_eq!(created["startsAt"], "2026-10-06T00:30:00.000Z");
-    assert_eq!(created["endsAt"], "2026-10-06T01:00:00.000Z");
+    // 入力はサーバーのローカル暦、出力は UTC（TZ=Asia/Tokyo なら 00:30Z と 01:00Z）。
+    let utc = |hour, minute| {
+        jiff::civil::date(2026, 10, 6)
+            .at(hour, minute, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap()
+            .timestamp()
+    };
+    let parsed = |key: &str| {
+        created[key]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+    };
+    assert_eq!(parsed("startsAt"), utc(9, 30));
+    assert_eq!(parsed("endsAt"), utc(10, 0));
 
     // 選択中エージェントの一覧にだけ出る。
     let (_, mine) = call(

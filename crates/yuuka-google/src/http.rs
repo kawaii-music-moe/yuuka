@@ -22,6 +22,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use jiff::tz::TimeZone;
+use yuuka_core::datetime::{db_to_zoned, local_to_db};
 use yuuka_crypto::SystemCrypto;
 use yuuka_web::Db;
 
@@ -446,10 +448,10 @@ impl CalendarPort for GoogleHttpClient {
     }
 }
 
-/// ローカル暦（`'YYYY-MM-DD HH:MM:SS'`・JST）を Google API の RFC 3339（`+09:00`）にする。
-fn local_to_rfc3339(local: &str) -> Option<String> {
-    let naive = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", local).ok()?;
-    Some(naive.strftime("%Y-%m-%dT%H:%M:%S+09:00").to_string())
+/// `tz` のローカル暦（`'YYYY-MM-DD HH:MM:SS'`）を Google API の RFC 3339（オフセット付き）にする。
+fn local_to_rfc3339(local: &str, tz: &TimeZone) -> Option<String> {
+    let zoned = db_to_zoned(local, tz.clone())?;
+    Some(zoned.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string())
 }
 
 /// 開始から 1 時間後のローカル暦（終了が省略された予定用・Node `createCalendarEvent` と同じ）。
@@ -464,17 +466,16 @@ fn one_hour_after(local: &str) -> Option<String> {
     )
 }
 
-/// Google の `start`/`end`（`dateTime` か終日の `date`）をローカル暦にする。終日予定の `end.date` は
+/// Google の `start`/`end`（`dateTime` か終日の `date`）を `tz` のローカル暦にする。終日予定の `end.date` は
 /// 翌日（排他的）なので、`exclusive_end` のときは前日の 23:59:59 にする。
-fn google_time_to_local(value: &serde_json::Value, exclusive_end: bool) -> Option<String> {
+fn google_time_to_local(
+    value: &serde_json::Value,
+    exclusive_end: bool,
+    tz: &TimeZone,
+) -> Option<String> {
     if let Some(dt) = value.get("dateTime").and_then(serde_json::Value::as_str) {
         let parsed: jiff::Timestamp = dt.parse().ok()?;
-        return Some(
-            yuuka_core::datetime::jst()
-                .to_datetime(parsed)
-                .strftime("%Y-%m-%d %H:%M:%S")
-                .to_string(),
-        );
+        return Some(local_to_db(&parsed.to_zoned_datetime(tz.clone())));
     }
     let date = value.get("date").and_then(serde_json::Value::as_str)?;
     let day = jiff::civil::Date::strptime("%Y-%m-%d", date).ok()?;
@@ -486,7 +487,7 @@ fn google_time_to_local(value: &serde_json::Value, exclusive_end: bool) -> Optio
 }
 
 /// events.list 応答の `items` を [`GoogleEvent`] にする（キャンセル済み・開始の無いものは除く）。
-fn parse_events(value: &serde_json::Value) -> Vec<GoogleEvent> {
+fn parse_events(value: &serde_json::Value, tz: &TimeZone) -> Vec<GoogleEvent> {
     let Some(items) = value.get("items").and_then(serde_json::Value::as_array) else {
         return Vec::new();
     };
@@ -495,10 +496,10 @@ fn parse_events(value: &serde_json::Value) -> Vec<GoogleEvent> {
         .filter(|item| item.get("status").and_then(serde_json::Value::as_str) != Some("cancelled"))
         .filter_map(|item| {
             let id = item.get("id").and_then(serde_json::Value::as_str)?;
-            let start_local = google_time_to_local(item.get("start")?, false)?;
+            let start_local = google_time_to_local(item.get("start")?, false, tz)?;
             let end_local = item
                 .get("end")
-                .and_then(|end| google_time_to_local(end, true));
+                .and_then(|end| google_time_to_local(end, true, tz));
             let text = |key: &str| {
                 item.get(key)
                     .and_then(serde_json::Value::as_str)
@@ -577,12 +578,13 @@ impl CalendarEventsPort for GoogleHttpClient {
         event: &GoogleEventInput,
     ) -> Result<String, GoogleError> {
         let invalid = || GoogleError::Upstream("invalid event datetime".to_owned());
-        let start = local_to_rfc3339(&event.start_local).ok_or_else(invalid)?;
+        let tz = TimeZone::system();
+        let start = local_to_rfc3339(&event.start_local, &tz).ok_or_else(invalid)?;
         let end_local = match &event.end_local {
             Some(end) => end.clone(),
             None => one_hour_after(&event.start_local).ok_or_else(invalid)?,
         };
-        let end = local_to_rfc3339(&end_local).ok_or_else(invalid)?;
+        let end = local_to_rfc3339(&end_local, &tz).ok_or_else(invalid)?;
         let body = serde_json::json!({
             "summary": event.title,
             "description": event.description.clone().unwrap_or_default(),
@@ -651,8 +653,9 @@ impl CalendarEventsPort for GoogleHttpClient {
         to_local: &str,
     ) -> Result<Vec<GoogleEvent>, GoogleError> {
         let invalid = || GoogleError::Upstream("invalid range datetime".to_owned());
-        let time_min = local_to_rfc3339(from_local).ok_or_else(invalid)?;
-        let time_max = local_to_rfc3339(to_local).ok_or_else(invalid)?;
+        let tz = TimeZone::system();
+        let time_min = local_to_rfc3339(from_local, &tz).ok_or_else(invalid)?;
+        let time_max = local_to_rfc3339(to_local, &tz).ok_or_else(invalid)?;
         let access = self.access_token_for_account(account_id).await?;
         let url = format!(
             "{CALENDARS_ENDPOINT}/{}/events",
@@ -687,7 +690,7 @@ impl CalendarEventsPort for GoogleHttpClient {
                 .json()
                 .await
                 .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-            events.extend(parse_events(&value));
+            events.extend(parse_events(&value, &tz));
             page_token = value
                 .get("nextPageToken")
                 .and_then(serde_json::Value::as_str)
@@ -704,36 +707,51 @@ impl CalendarEventsPort for GoogleHttpClient {
 mod tests {
     use std::time::Duration;
 
+    use jiff::tz::{Offset, TimeZone};
+
     use super::{
         cache_entry_is_fresh, encode_component, google_time_to_local, local_to_rfc3339,
         one_hour_after, parse_access_token, parse_calendar_list, parse_events, parse_profile,
         parse_tokens, CalendarSummary, GoogleProfile, CACHE_TTL, OAUTH_SCOPES,
     };
 
+    fn hours(h: i8) -> TimeZone {
+        TimeZone::fixed(Offset::constant(h))
+    }
+
     #[test]
     fn converts_between_local_time_and_google_time() {
+        let jst = hours(9);
         assert_eq!(
-            local_to_rfc3339("2026-10-06 09:30:00").as_deref(),
+            local_to_rfc3339("2026-10-06 09:30:00", &jst).as_deref(),
             Some("2026-10-06T09:30:00+09:00")
         );
-        assert_eq!(local_to_rfc3339("2026-10-06T09:30:00"), None);
+        assert_eq!(
+            local_to_rfc3339("2026-10-06 09:30:00", &hours(-5)).as_deref(),
+            Some("2026-10-06T09:30:00-05:00")
+        );
+        assert_eq!(local_to_rfc3339("2026-10-06T09:30:00", &jst), None);
         assert_eq!(
             one_hour_after("2026-10-06 23:30:00").as_deref(),
             Some("2026-10-07 00:30:00")
         );
         let dt = serde_json::json!({ "dateTime": "2026-10-06T01:00:00Z" });
         assert_eq!(
-            google_time_to_local(&dt, false).as_deref(),
+            google_time_to_local(&dt, false, &jst).as_deref(),
             Some("2026-10-06 10:00:00")
+        );
+        assert_eq!(
+            google_time_to_local(&dt, false, &hours(-5)).as_deref(),
+            Some("2026-10-05 20:00:00")
         );
         // 終日予定: 開始はその日の 0 時、終了（翌日・排他的）は前日の 23:59:59。
         let day = serde_json::json!({ "date": "2026-10-07" });
         assert_eq!(
-            google_time_to_local(&day, false).as_deref(),
+            google_time_to_local(&day, false, &jst).as_deref(),
             Some("2026-10-07 00:00:00")
         );
         assert_eq!(
-            google_time_to_local(&day, true).as_deref(),
+            google_time_to_local(&day, true, &jst).as_deref(),
             Some("2026-10-06 23:59:59")
         );
     }
@@ -747,7 +765,7 @@ mod tests {
             { "id": "b", "status": "cancelled", "start": { "dateTime": "2026-10-06T12:00:00+09:00" } },
             { "id": "c", "start": { "date": "2026-10-08" }, "end": { "date": "2026-10-09" } }
         ] });
-        let events = parse_events(&body);
+        let events = parse_events(&body, &hours(9));
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].id, "a");
         assert_eq!(events[0].title, "会議");

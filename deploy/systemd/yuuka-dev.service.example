@@ -13,6 +13,7 @@ Type=simple
 WorkingDirectory=%h/yuuka/deploy/dev/runtime
 # YUUKA_ENCRYPTION_SECRET（本番と別の値）を書いておく。
 EnvironmentFile=%h/yuuka/deploy/dev/runtime/.env
+# 日時の解釈に使うタイムゾーン（サーバー全体で 1 つ）。日本以外で動かすときは書き換える。
 Environment=TZ=Asia/Tokyo
 # dev 用の Discord Bot で応答する。定期ジョブ（リマインダー等）は本番だけで回す。
 Environment=YUUKA_RUST_DISCORD=1

@@ -726,7 +726,7 @@ async fn calendar_events(
     Query(q): Query<CalendarQuery>,
 ) -> Result<Json<Vec<CalendarEventView>>, ClientApiError> {
     // issue #43: from/to は PWA が送るローカル暦日（YYYY-MM-DD）。サーバーも同じ暦で境界を作る
-    // （UTC 変換は行わない・JST 前提のデプロイと SQLite localtime 列に一致させる）。
+    // （UTC 変換は行わない・SQLite の localtime 列に一致させる）。
     let today = jiff::ZonedDateTime::now().date();
     let from = match q.from.as_deref() {
         Some(s) => parse_local_date(s)
