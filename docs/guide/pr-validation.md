@@ -4,7 +4,11 @@
 
 `.github/workflows/ci.yml` は GitHub-hosted Ubuntu で PR の仮マージコミットを検証する。チェックアウトを PR の head に変更しない。検証した SHA は実行サマリーに記録する。追加コミット後は前の検証を取り消し、新しいコミットを再検証する。
 
-ドキュメントだけの PR も同じ検証を行う。パスによる workflow のスキップは行わない。検証は一つの `validate` ジョブで直列実行する。別 PR の実行は別の GitHub-hosted VM を使うため、開発ホストの共有メモリを消費しない。
+ドキュメントだけの PR でも `validate` と `pr-gate` は必ず動かす。workflow の `paths` やジョブの `if` によるスキップは行わない。`pr-gate` が記録されない、または `validate` が skipped になり、マージできなくなるため。
+
+develop への PR では、`validate` の中で変更に関係ないステップを省く。`scripts/ci-scope.sh` が仮マージコミットとベースブランチの差分から判定する。分類に無いパス、差分を取れない場合、push、main への PR では全部実行する。cargo-deny は依存関係を変えない PR では動かないので、新しく公開された脆弱性情報は develop への push の検証で見つかる。push の CI が失敗したら、速やかに直す。
+
+検証は一つの `validate` ジョブで直列実行する。別 PR の実行は別の GitHub-hosted VM を使うため、開発ホストの共有メモリを消費しない。
 
 `pr-gate` は `always()` と `needs: [validate]` により、上流の失敗・スキップ時にも判定する。`validate` の結果が `success` の場合だけ通す。実行全体が中断されてゲートが動かなかった場合も、成功は記録されない。タイムアウトやロック取得失敗を成功に変換しない。
 
@@ -39,6 +43,7 @@ CL のレビューは別の条件として必要。同じ GitHub アカウント
 - hosted CI は許可したイベント・ref・SHA の組み合わせだけ許可。self-hosted、PR head、SHA 不一致は拒否。
 - ロック競合で終了コード2、子プロセス失敗の終了コード維持、Rust 並列数の固定と上書き拒否。
 - workflow に書かれた実際のゲートを実行し、success 以外の failure / cancelled / skipped / 空値・未知値を拒否。
+- 変更ファイルごとに選ばれる検証が正しい。分類に無いパス・空の一覧・develop への PR 以外では全部選ばれる。
 
 GitHub でも試験 PR で確認する。
 
