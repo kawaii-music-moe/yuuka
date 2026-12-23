@@ -189,7 +189,7 @@ mod tests {
     fn at(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> ZonedDateTime {
         jiff::civil::date(y, mo, d)
             .at(h, mi, 0, 0)
-            .to_zoned_datetime(TimeZone::system())
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
             .expect("valid local time")
     }
 
