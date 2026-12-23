@@ -11,6 +11,7 @@
 //! | [`input_to_db_jst`] | 予定 `start_at` / `end_at`（LLM） | 同上 | JST 固定へ換算 |
 //! | [`browser_local_to_db`] | PWA の `datetime-local` | `YYYY-MM-DDTHH:MM[:SS]` のみ | 受理しない |
 //! | [`db_to_utc_iso`] | PWA 向けの出力 | DB 形式のみ | （出力は UTC `...Z`） |
+//! | [`db_to_local`] | 前回実行時刻など DB の値との比較（cron） | DB 形式のみ | （出力は [`ZonedDateTime`]） |
 //! | [`local_to_db`] | 実行時に求めた時刻（cron 次回発火など） | [`ZonedDateTime`] | — |
 //!
 //! 本番は `TZ=Asia/Tokyo` 固定なので「ローカル TZ」と「JST 固定」は同じ結果になる。JST 固定側は
@@ -41,6 +42,13 @@ pub fn jst() -> TimeZone {
 #[must_use]
 pub fn local_to_db(dt: &ZonedDateTime) -> String {
     dt.strftime(DB_FORMAT).to_string()
+}
+
+/// DB 保存形式をサーバーのローカル TZ の時刻として読む（[`local_to_db`] の逆）。壊れた値は `None`。
+#[must_use]
+pub fn db_to_local(value: &str) -> Option<ZonedDateTime> {
+    let naive = DateTime::strptime(DB_FORMAT, value).ok()?;
+    naive.to_zoned_datetime(TimeZone::system()).ok()
 }
 
 /// 入力の日時をローカル壁時計の [`DateTime`] に解く（オフセット付きは `tz` へ換算）。
@@ -232,5 +240,8 @@ mod tests {
             .to_zoned_datetime(TimeZone::system())
             .unwrap();
         assert_eq!(local_to_db(&dt), "2026-07-09 08:00:00");
+        assert_eq!(db_to_local("2026-07-09 08:00:00"), Some(dt));
+        assert_eq!(db_to_local("2026-07-09T08:00:00"), None);
+        assert_eq!(db_to_local("broken"), None);
     }
 }

@@ -16,7 +16,8 @@ use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use yuuka_google::bot_package::{self, BotPackageError};
-use yuuka_web::error::bad_request;
+use yuuka_web::error::{bad_request, not_found, status_json};
+use yuuka_web::response::ok_message;
 use yuuka_web::{ApiError, AppState, AuthenticatedUser};
 
 use crate::SettingsRuntime;
@@ -42,14 +43,6 @@ pub(crate) struct ImportInput {
     package: Value,
 }
 
-fn error_response(status: StatusCode, message: &str) -> Response {
-    (
-        status,
-        Json(json!({ "success": false, "message": message })),
-    )
-        .into_response()
-}
-
 /// 利用者向けのエラーは 400、DB・暗号の失敗は 500 にする。
 fn package_error(e: &BotPackageError) -> Response {
     match e {
@@ -59,7 +52,7 @@ fn package_error(e: &BotPackageError) -> Response {
         | BotPackageError::BadPackage(_) => bad_request(&e.to_string()),
         BotPackageError::Crypto | BotPackageError::Db(_) => {
             tracing::warn!(error = %e, "⚠️ [Backup] Bot バックアップの処理に失敗");
-            error_response(
+            status_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "バックアップの処理に失敗しました。",
             )
@@ -68,7 +61,7 @@ fn package_error(e: &BotPackageError) -> Response {
 }
 
 fn no_crypto() -> Response {
-    error_response(
+    status_json(
         StatusCode::INTERNAL_SERVER_ERROR,
         "サーバーの暗号鍵が設定されていないため、バックアップを扱えません。",
     )
@@ -95,11 +88,7 @@ pub(crate) async fn set_pin(
                 None,
             )
             .await;
-            Json(json!({
-                "success": true,
-                "message": "バックアップ用のPINコードを設定しました。これ以降に作るバックアップはこのPINコードで開けます。",
-            }))
-            .into_response()
+            ok_message("バックアップ用のPINコードを設定しました。これ以降に作るバックアップはこのPINコードで開けます。")
         }
         Err(e) => package_error(&e),
     }
@@ -131,12 +120,7 @@ pub(crate) async fn download(
     .await
     {
         Ok(Some(x)) => x,
-        Ok(None) => {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "Botが見つからないか、あなたが作成したBotではありません。",
-            )
-        }
+        Ok(None) => return not_found("Botが見つからないか、あなたが作成したBotではありません。"),
         Err(e) => return package_error(&BotPackageError::Db(e)),
     };
     let bytes = match bot_package::seal_bot_package(&export, &key) {

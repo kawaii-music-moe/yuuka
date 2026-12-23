@@ -24,7 +24,7 @@ use async_trait::async_trait;
 use rusqlite::Connection;
 use yuuka_core::DbError;
 use yuuka_crypto::SystemCrypto;
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
 
 use crate::bot_package;
@@ -249,16 +249,7 @@ impl GoogleBackupClient {
             .send()
             .await
             .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(GoogleError::Upstream(format!(
-                "drive upload status {}",
-                resp.status()
-            )));
-        }
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
+        let text = crate::http::success_text(resp, "drive upload").await?;
         Ok(parse_web_view_link(&text))
     }
 
@@ -438,15 +429,12 @@ pub fn exported_timeline_media(database: &[u8]) -> Result<Vec<(String, Vec<u8>)>
     tmp.write_all(database)
         .map_err(|e| DbError::Operation(e.to_string()))?;
     let conn = Connection::open(tmp.path()).map_err(map_sqlite)?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT filename,bytes FROM timeline_media_assets GROUP BY filename ORDER BY filename",
-        )
-        .map_err(map_sqlite)?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(map_sqlite)?;
-    let media: Vec<(String, Vec<u8>)> = rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)?;
+    let media: Vec<(String, Vec<u8>)> = query_all(
+        &conn,
+        "SELECT filename,bytes FROM timeline_media_assets GROUP BY filename ORDER BY filename",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     if media.iter().any(|(name, _)| {
         name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..")
     }) {
@@ -465,20 +453,15 @@ pub(crate) fn embed_legacy_media(
     if !table_has_column(dest, "timeline_media_assets", "bytes").map_err(map_sqlite)? {
         return Ok(());
     }
-    let mut stmt = dest.prepare("SELECT r.id,r.media_path,r.user_id,r.bot_id FROM timeline_records r \
-        WHERE r.media_path IS NOT NULL AND NOT EXISTS(SELECT 1 FROM timeline_media_assets a WHERE a.record_id=r.id)").map_err(map_sqlite)?;
-    let rows = stmt
-        .query_map([], |r| {
+    let rows = query_all(dest, "SELECT r.id,r.media_path,r.user_id,r.bot_id FROM timeline_records r \
+        WHERE r.media_path IS NOT NULL AND NOT EXISTS(SELECT 1 FROM timeline_media_assets a WHERE a.record_id=r.id)", [], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
             ))
-        })
-        .map_err(map_sqlite)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(map_sqlite)?;
+        })?;
     for (id, filename, uid, bid) in rows {
         if filename.is_empty()
             || filename.contains('/')
@@ -844,7 +827,8 @@ pub async fn read_backup_config(db: &Db, user_id: &str) -> Result<Option<BackupC
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT backup_enabled, backup_interval_hours, backup_generations, \
                         backup_folder_id, backup_last_run_at \
                  FROM users WHERE id = ?1",
@@ -859,8 +843,6 @@ pub async fn read_backup_config(db: &Db, user_id: &str) -> Result<Option<BackupC
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -883,8 +865,6 @@ pub async fn touch_backup_last_run(db: &Db, user_id: &str) -> Result<(), DbError
         })
         .await
 }
-
-use rusqlite::OptionalExtension as _;
 
 #[cfg(test)]
 mod tests {

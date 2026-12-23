@@ -17,6 +17,8 @@ pub mod receipt_image;
 pub mod scope;
 pub mod secrets;
 pub mod telemetry;
+/// 文字列の切り詰め・桁区切り・寛容な整数解釈の共通ヘルパー。
+pub mod text;
 pub mod time;
 pub mod tool;
 /// ツール実装で共通の引数読み取り・結果整形ヘルパー。

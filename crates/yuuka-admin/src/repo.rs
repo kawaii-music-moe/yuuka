@@ -8,7 +8,7 @@ use rusqlite::params;
 pub use yuuka_auth::users::{bot_ids_owned_by, delete_user};
 use yuuka_core::DbError;
 use yuuka_crypto::Encrypted;
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
 
 use crate::dto::{AdminBotView, AdminStats, AdminUserView, AuditLogView};
@@ -47,16 +47,12 @@ pub async fn get_system_setting(db: &Db, key: &str) -> Result<Option<String>, Db
     let key = key.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT value FROM system_settings WHERE key = ?1")
-                .map_err(map_sqlite)?;
-            let mut rows = stmt
-                .query_map(params![key], |row| row.get::<_, String>(0))
-                .map_err(map_sqlite)?;
-            match rows.next() {
-                Some(v) => Ok(Some(v.map_err(map_sqlite)?)),
-                None => Ok(None),
-            }
+            query_opt(
+                conn,
+                "SELECT value FROM system_settings WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
         })
         .await
 }
@@ -88,14 +84,12 @@ pub async fn set_system_setting(db: &Db, key: &str, value: &str) -> Result<(), D
 pub async fn list_all_users(db: &Db) -> Result<Vec<AdminUserView>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, username, role, created_at, updated_at \
+            query_all(
+                conn,
+                "SELECT id, username, role, created_at, updated_at \
                      FROM users ORDER BY created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map([], |row| {
+                [],
+                |row| {
                     Ok(AdminUserView {
                         discord_id: row.get(0)?,
                         username: row.get(1)?,
@@ -103,13 +97,8 @@ pub async fn list_all_users(db: &Db) -> Result<Vec<AdminUserView>, DbError> {
                         created_at: row.get(3)?,
                         updated_at: row.get(4)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
@@ -127,14 +116,12 @@ pub async fn update_user_role(db: &Db, discord_id: &str, role: &str) -> Result<b
     let role = role.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE users SET role = ?1, updated_at = datetime('now', 'localtime') \
+            execute_changed(
+                tx,
+                "UPDATE users SET role = ?1, updated_at = datetime('now', 'localtime') \
                      WHERE id = ?2",
-                    params![role, discord_id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![role, discord_id],
+            )
         })
         .await
 }
@@ -163,7 +150,6 @@ pub async fn list_audit_logs(
                 })
             };
             const COLS: &str = "id, user_id, action, target, detail, created_at";
-            let mut out = Vec::new();
             match action {
                 Some(prefix) => {
                     let like = format!("{prefix}%");
@@ -171,28 +157,15 @@ pub async fn list_audit_logs(
                         "SELECT {COLS} FROM audit_logs WHERE action LIKE ?1 \
                          ORDER BY id DESC LIMIT ?2 OFFSET ?3"
                     );
-                    let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                    let rows = stmt
-                        .query_map(params![like, limit, offset], map_row)
-                        .map_err(map_sqlite)?;
-                    for row in rows {
-                        out.push(row.map_err(map_sqlite)?);
-                    }
+                    query_all(conn, &sql, params![like, limit, offset], map_row)
                 }
                 None => {
                     let sql = format!(
                         "SELECT {COLS} FROM audit_logs ORDER BY id DESC LIMIT ?1 OFFSET ?2"
                     );
-                    let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                    let rows = stmt
-                        .query_map(params![limit, offset], map_row)
-                        .map_err(map_sqlite)?;
-                    for row in rows {
-                        out.push(row.map_err(map_sqlite)?);
-                    }
+                    query_all(conn, &sql, params![limit, offset], map_row)
                 }
             }
-            Ok(out)
         })
         .await
 }
@@ -231,19 +204,17 @@ pub async fn count_audit_logs(db: &Db, action: Option<&str>) -> Result<i64, DbEr
 pub async fn list_all_bots(db: &Db) -> Result<Vec<AdminBotView>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT b.id, b.name, b.user_id, \
+            query_all(
+                conn,
+                "SELECT b.id, b.name, b.user_id, \
                             COALESCE(u.username, '不明') AS owner_username, \
                             b.discord_username, b.discord_avatar_url, b.suspended, \
                             (b.discord_token_encrypted IS NOT NULL) AS has_custom_token, \
                             b.created_at, b.updated_at \
                      FROM bots b LEFT JOIN users u ON u.id = b.user_id \
                      ORDER BY b.created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map([], |row| {
+                [],
+                |row| {
                     Ok(AdminBotView {
                         id: row.get(0)?,
                         name: row.get(1)?,
@@ -258,13 +229,8 @@ pub async fn list_all_bots(db: &Db) -> Result<Vec<AdminBotView>, DbError> {
                         created_at: row.get(8)?,
                         updated_at: row.get(9)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
@@ -289,13 +255,11 @@ async fn set_suspended(db: &Db, bot_id: &str, suspended: i64) -> Result<bool, Db
     let bot_id = bot_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE bots SET suspended = ?1 WHERE id = ?2",
-                    params![suspended, bot_id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            execute_changed(
+                tx,
+                "UPDATE bots SET suspended = ?1 WHERE id = ?2",
+                params![suspended, bot_id],
+            )
         })
         .await
 }

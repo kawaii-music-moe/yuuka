@@ -6,10 +6,10 @@
 //!
 //! [`SystemCrypto`]: yuuka_crypto::SystemCrypto
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde::Serialize;
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all, query_exists, query_opt};
 use yuuka_web::Db;
 
 /// UI に返す安全なアカウントビュー（トークン列を除く・Node `UserGoogleAccountSafe`）。
@@ -81,7 +81,8 @@ pub async fn get_primary_account(
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT id, calendar_id FROM user_google_accounts WHERE user_id = ?1 \
                  ORDER BY is_primary DESC, id ASC LIMIT 1",
                 params![user_id],
@@ -92,8 +93,6 @@ pub async fn get_primary_account(
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -111,7 +110,8 @@ pub async fn get_primary_account_tokens(
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT id, refresh_token_encrypted, refresh_token_iv, refresh_token_tag \
                  FROM user_google_accounts WHERE user_id = ?1 \
                  ORDER BY is_primary DESC, id ASC LIMIT 1",
@@ -125,8 +125,6 @@ pub async fn get_primary_account_tokens(
                     ))
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -142,7 +140,8 @@ pub async fn get_account_tokens(
 ) -> Result<Option<(String, String, String, String)>, DbError> {
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT user_id, refresh_token_encrypted, refresh_token_iv, refresh_token_tag \
                  FROM user_google_accounts WHERE id = ?1",
                 params![account_id],
@@ -155,8 +154,6 @@ pub async fn get_account_tokens(
                     ))
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -187,14 +184,12 @@ pub async fn list_accounts_safe(db: &Db, user_id: &str) -> Result<Vec<GoogleAcco
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, email, calendar_id, calendars, is_primary, display_name, picture_url \
+            query_all(
+                conn,
+                "SELECT id, email, calendar_id, calendars, is_primary, display_name, picture_url \
                      FROM user_google_accounts WHERE user_id = ?1 ORDER BY is_primary DESC, id ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id], |r| {
+                params![user_id],
+                |r| {
                     let calendars: String = r.get(3)?;
                     Ok(GoogleAccountSafe {
                         id: r.get(0)?,
@@ -205,13 +200,8 @@ pub async fn list_accounts_safe(db: &Db, user_id: &str) -> Result<Vec<GoogleAcco
                         display_name: r.get(5)?,
                         picture_url: r.get(6)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
@@ -223,7 +213,8 @@ pub async fn list_accounts_safe(db: &Db, user_id: &str) -> Result<Vec<GoogleAcco
 pub async fn get_account(db: &Db, account_id: i64) -> Result<Option<AccountOwner>, DbError> {
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT id, user_id, email, calendar_id, is_primary \
                  FROM user_google_accounts WHERE id = ?1",
                 params![account_id],
@@ -237,8 +228,6 @@ pub async fn get_account(db: &Db, account_id: i64) -> Result<Option<AccountOwner
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -264,27 +253,21 @@ pub async fn add_or_update_account(
     let user_id = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let has_any: bool = tx
-                .query_row(
-                    "SELECT 1 FROM user_google_accounts WHERE user_id = ?1 LIMIT 1",
-                    params![user_id],
-                    |_| Ok(()),
-                )
-                .optional()
-                .map_err(map_sqlite)?
-                .is_some();
+            let has_any: bool = query_exists(
+                tx,
+                "SELECT 1 FROM user_google_accounts WHERE user_id = ?1 LIMIT 1",
+                params![user_id],
+            )?;
             let is_primary = i64::from(!has_any);
 
             // email が非 NULL のときのみ既存行を探す（Node: email NULL は常に新規）。
             let existing_id: Option<i64> = match &email {
-                Some(e) => tx
-                    .query_row(
-                        "SELECT id FROM user_google_accounts WHERE user_id = ?1 AND email = ?2",
-                        params![user_id, e],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .optional()
-                    .map_err(map_sqlite)?,
+                Some(e) => query_opt(
+                    tx,
+                    "SELECT id FROM user_google_accounts WHERE user_id = ?1 AND email = ?2",
+                    params![user_id, e],
+                    |r| r.get::<_, i64>(0),
+                )?,
                 None => None,
             };
 
@@ -323,14 +306,12 @@ pub async fn set_primary(db: &Db, user_id: &str, account_id: i64) -> Result<bool
     let user_id = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let owner: Option<String> = tx
-                .query_row(
-                    "SELECT user_id FROM user_google_accounts WHERE id = ?1",
-                    params![account_id],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let owner: Option<String> = query_opt(
+                tx,
+                "SELECT user_id FROM user_google_accounts WHERE id = ?1",
+                params![account_id],
+                |r| r.get::<_, String>(0),
+            )?;
             if owner.as_deref() != Some(user_id.as_str()) {
                 return Ok(false);
             }
@@ -404,14 +385,12 @@ pub async fn delete_account(db: &Db, user_id: &str, account_id: i64) -> Result<b
     let user_id = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let acct: Option<(String, i64)> = tx
-                .query_row(
-                    "SELECT user_id, is_primary FROM user_google_accounts WHERE id = ?1",
-                    params![account_id],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let acct: Option<(String, i64)> = query_opt(
+                tx,
+                "SELECT user_id, is_primary FROM user_google_accounts WHERE id = ?1",
+                params![account_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )?;
             let Some((owner, is_primary)) = acct else {
                 return Ok(false);
             };
@@ -424,14 +403,12 @@ pub async fn delete_account(db: &Db, user_id: &str, account_id: i64) -> Result<b
             )
             .map_err(map_sqlite)?;
             if is_primary == 1 {
-                let next: Option<i64> = tx
-                    .query_row(
-                        "SELECT id FROM user_google_accounts WHERE user_id = ?1 ORDER BY id ASC LIMIT 1",
-                        params![user_id],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .optional()
-                    .map_err(map_sqlite)?;
+                let next: Option<i64> = query_opt(
+                    tx,
+                    "SELECT id FROM user_google_accounts WHERE user_id = ?1 ORDER BY id ASC LIMIT 1",
+                    params![user_id],
+                    |r| r.get::<_, i64>(0),
+                )?;
                 if let Some(next_id) = next {
                     tx.execute(
                         "UPDATE user_google_accounts SET is_primary = 1 WHERE id = ?1",
@@ -453,14 +430,12 @@ pub async fn get_bot_google_mode(db: &Db, bot_id: &str) -> Result<BotGoogleMode,
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let row: Option<Option<i64>> = conn
-                .query_row(
-                    "SELECT google_account_id FROM bot_google_account WHERE bot_id = ?1",
-                    params![bot_id],
-                    |r| r.get::<_, Option<i64>>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let row: Option<Option<i64>> = query_opt(
+                conn,
+                "SELECT google_account_id FROM bot_google_account WHERE bot_id = ?1",
+                params![bot_id],
+                |r| r.get::<_, Option<i64>>(0),
+            )?;
             Ok(match row {
                 None => BotGoogleMode::Primary,
                 Some(None) => BotGoogleMode::None,
@@ -555,23 +530,20 @@ pub struct ExplicitBotAccount {
 pub async fn list_explicit_bot_accounts(db: &Db) -> Result<Vec<ExplicitBotAccount>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT b.bot_id, a.id, a.user_id FROM bot_google_account b \
+            query_all(
+                conn,
+                "SELECT b.bot_id, a.id, a.user_id FROM bot_google_account b \
                      JOIN user_google_accounts a ON a.id = b.google_account_id \
                      ORDER BY b.bot_id",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map([], |r| {
+                [],
+                |r| {
                     Ok(ExplicitBotAccount {
                         bot_id: r.get(0)?,
                         account_id: r.get(1)?,
                         user_id: r.get(2)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                },
+            )
         })
         .await
 }

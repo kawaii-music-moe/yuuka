@@ -18,11 +18,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use yuuka_core::cron_util;
+use yuuka_core::text::group_thousands;
 use yuuka_core::tool::FunctionDeclaration;
 use yuuka_core::tool_args::{
     arg_i64_trunc as arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of,
 };
-use yuuka_core::{DbError, Tool, ToolContext, ToolError, ToolName, ToolOutcome};
+use yuuka_core::{DbError, Tool, ToolContext, ToolError, ToolName, ToolOutcome, UserScope};
 use yuuka_web::Db;
 
 use crate::dto::{ExpenseUpdate, NewExpense, NewPlannedPayment, PlannedPayment};
@@ -133,17 +134,8 @@ fn category_list() -> String {
 
 /// `¥` + 3 桁区切り（Node `formatCurrency` 相当・LLM 向け案内文用）。
 fn format_yen(n: i64) -> String {
-    let neg = n < 0;
-    let digits = n.unsigned_abs().to_string();
-    let len = digits.len();
-    let mut grouped = String::with_capacity(len + len / 3);
-    for (i, ch) in digits.chars().enumerate() {
-        if i != 0 && (len - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(ch);
-    }
-    format!("{}¥{grouped}", if neg { "-" } else { "" })
+    let sign = if n < 0 { "-" } else { "" };
+    format!("{sign}¥{}", group_thousands(n.unsigned_abs()))
 }
 
 /// `asOptionalInt`（number のみ・trunc・Node は文字列を受けない）。年月・金額に使う。
@@ -161,6 +153,30 @@ async fn resolve_year_month(repo: &ExpenseRepo<'_>, args: &Value) -> Result<(i64
 }
 
 // ─── 共通ヘルパ（todo/tools.rs と同一規約） ──────────────────────────────────────
+
+/// 未消込（pending）の支払い予定を取り出す。見つからない・処理済みのときは、そのまま返す失敗応答を
+/// `Err` に入れる。`reason` は処理済みの状態名（消込済み / キャンセル済み）から断る理由の文を組む。
+async fn pending_plan(
+    repo: &ExpenseRepo<'_>,
+    scope: &UserScope,
+    plan_id: i64,
+    reason: impl FnOnce(&str) -> String + Send,
+) -> Result<Result<PlannedPayment, ToolOutcome>, ToolError> {
+    let Some(plan) = repo.get_plan(scope, plan_id).await.map_err(exec_err)? else {
+        return Ok(Err(fail_payload(format!(
+            "支払い予定 #{plan_id} が見つかりません。"
+        ))));
+    };
+    let state = match plan.status.as_str() {
+        "pending" => return Ok(Ok(plan)),
+        "settled" => "消込済み",
+        _ => "キャンセル済み",
+    };
+    Ok(Err(fail_payload(format!(
+        "支払い予定 #{plan_id} は{}",
+        reason(state)
+    ))))
+}
 
 /// 支払い予定 1 件の案内行（Node `planLine`）。一覧と addExpense の消込候補で共用する。
 fn plan_line(p: &PlannedPayment) -> String {
@@ -1170,21 +1186,12 @@ impl Tool for SettlePlannedPaymentTool {
         };
         let scope = scope_of(ctx);
         let repo = ExpenseRepo::new(&self.db);
-        let Some(plan) = repo.get_plan(&scope, plan_id).await.map_err(exec_err)? else {
-            return Ok(fail_payload(format!(
-                "支払い予定 #{plan_id} が見つかりません。"
-            )));
+        let plan = match pending_plan(&repo, &scope, plan_id, |state| format!("既に{state}です。"))
+            .await?
+        {
+            Ok(plan) => plan,
+            Err(rejected) => return Ok(rejected),
         };
-        if plan.status != "pending" {
-            let state = if plan.status == "settled" {
-                "消込済み"
-            } else {
-                "キャンセル済み"
-            };
-            return Ok(fail_payload(format!(
-                "支払い予定 #{plan_id} は既に{state}です。"
-            )));
-        }
 
         // expense_id 指定: 記帳済みの支出と紐付けて消込 + 紐付き ToDo 自動完了 + 紐付きリマインド停止
         // （新規記帳しない・R14）。
@@ -1296,21 +1303,12 @@ impl Tool for CancelPlannedPaymentTool {
         };
         let scope = scope_of(ctx);
         let repo = ExpenseRepo::new(&self.db);
-        let Some(plan) = repo.get_plan(&scope, plan_id).await.map_err(exec_err)? else {
-            return Ok(fail_payload(format!(
-                "支払い予定 #{plan_id} が見つかりません。"
-            )));
+        let plan = match pending_plan(&repo, &scope, plan_id, |state| format!("既に{state}です。"))
+            .await?
+        {
+            Ok(plan) => plan,
+            Err(rejected) => return Ok(rejected),
         };
-        if plan.status != "pending" {
-            let state = if plan.status == "settled" {
-                "消込済み"
-            } else {
-                "キャンセル済み"
-            };
-            return Ok(fail_payload(format!(
-                "支払い予定 #{plan_id} は既に{state}です。"
-            )));
-        }
         // 紐付く期日前リマインドは repo が同じトランザクションで止める（R15）。
         let Some(cancelled) = repo.cancel_plan(&scope, plan_id).await.map_err(exec_err)? else {
             return Ok(fail_payload(format!(
@@ -1441,21 +1439,14 @@ impl Tool for LinkPlannedPaymentTodoTool {
         };
         let scope = scope_of(ctx);
         let repo = ExpenseRepo::new(&self.db);
-        let Some(plan) = repo.get_plan(&scope, plan_id).await.map_err(exec_err)? else {
-            return Ok(fail_payload(format!(
-                "支払い予定 #{plan_id} が見つかりません。"
-            )));
+        let plan = match pending_plan(&repo, &scope, plan_id, |state| {
+            format!("{state}のためToDoを生成できません。")
+        })
+        .await?
+        {
+            Ok(plan) => plan,
+            Err(rejected) => return Ok(rejected),
         };
-        if plan.status != "pending" {
-            let state = if plan.status == "settled" {
-                "消込済み"
-            } else {
-                "キャンセル済み"
-            };
-            return Ok(fail_payload(format!(
-                "支払い予定 #{plan_id} は{state}のためToDoを生成できません。"
-            )));
-        }
         if let Some(tid) = plan.linked_todo_id {
             return Ok(fail_payload(format!(
                 "支払い予定 #{plan_id} には既にToDo (#{tid}) が紐付いています。"
@@ -1529,21 +1520,14 @@ impl Tool for LinkPlannedPaymentReminderTool {
         };
         let scope = scope_of(ctx);
         let repo = ExpenseRepo::new(&self.db);
-        let Some(plan) = repo.get_plan(&scope, plan_id).await.map_err(exec_err)? else {
-            return Ok(fail_payload(format!(
-                "支払い予定 #{plan_id} が見つかりません。"
-            )));
+        let plan = match pending_plan(&repo, &scope, plan_id, |state| {
+            format!("{state}のためリマインドを設定できません。")
+        })
+        .await?
+        {
+            Ok(plan) => plan,
+            Err(rejected) => return Ok(rejected),
         };
-        if plan.status != "pending" {
-            let state = if plan.status == "settled" {
-                "消込済み"
-            } else {
-                "キャンセル済み"
-            };
-            return Ok(fail_payload(format!(
-                "支払い予定 #{plan_id} は{state}のためリマインドを設定できません。"
-            )));
-        }
         if let Some(rid) = plan.linked_reminder_id {
             return Ok(fail_payload(format!(
                 "支払い予定 #{plan_id} には既にリマインド (#{rid}) が紐付いています。"
@@ -1598,9 +1582,9 @@ impl Tool for LinkPlannedPaymentReminderTool {
 #[cfg(test)]
 mod tests {
 
-    use yuuka_test_support::TestDb;
+    use yuuka_test_support::{find_tool as find, TestDb};
 
-    use yuuka_core::{BotId, UserId, UserScope};
+    use yuuka_core::{BotId, UserId};
 
     use super::*;
 
@@ -1691,13 +1675,6 @@ mod tests {
 
     fn ctx() -> ToolContext {
         ToolContext::new(BotId::system_default(), UserId::new("userA"))
-    }
-
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
     }
 
     #[tokio::test]

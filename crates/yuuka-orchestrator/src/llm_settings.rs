@@ -1,7 +1,7 @@
 //! Bot-specific generation settings; deployment defaults apply until explicitly saved.
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_opt};
 use yuuka_gemini::LlmSettings;
 use yuuka_web::Db;
 
@@ -10,7 +10,8 @@ pub async fn get(db: &Db, bot_id: &str) -> Result<LlmSettings, DbError> {
     let row = db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT llm_provider, llm_model FROM bots WHERE id = ?1",
                 params![id],
                 |r| {
@@ -20,8 +21,6 @@ pub async fn get(db: &Db, bot_id: &str) -> Result<LlmSettings, DbError> {
                     ))
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await?;
     let defaults = LlmSettings::default();

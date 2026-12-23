@@ -651,7 +651,7 @@ fn fill_error_message(
 #[cfg(test)]
 mod tests {
 
-    use yuuka_test_support::TestDb;
+    use yuuka_test_support::{find_tool as find, TestDb};
 
     use rusqlite::{params, Connection};
     use yuuka_core::{BotId, UserId};
@@ -708,13 +708,6 @@ mod tests {
 
     fn ctx(user: &str) -> ToolContext {
         ToolContext::new(BotId::system_default(), UserId::new(user))
-    }
-
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
     }
 
     #[tokio::test]

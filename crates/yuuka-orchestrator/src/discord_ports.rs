@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use secrecy::SecretString;
 use yuuka_core::{BotId, DbError, DiscordUserId, GuildId, UserId};
 use yuuka_crypto::SystemCrypto;
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_opt};
 use yuuka_discord::{
     BotDirectory, BotRecord, DecisionOutcome, DmMessageRef, MemberDecision, MembershipService,
     PersonaRecord, RateDecision, RateExceeded, RateLimiter, ShareRecord, SubmitOutcome,
@@ -130,14 +130,12 @@ impl BotDirectory for DbBotDirectory {
             .db
             .read
             .read(move |conn| {
-                let linked: Option<String> = conn
-                    .query_row(
-                        "SELECT id FROM users WHERE discord_id = ?1",
-                        params![raw],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(map_sqlite)?;
+                let linked: Option<String> = query_opt(
+                    conn,
+                    "SELECT id FROM users WHERE discord_id = ?1",
+                    params![raw],
+                    |r| r.get(0),
+                )?;
                 if let Some(id) = linked {
                     return Ok(id);
                 }
@@ -172,13 +170,12 @@ impl BotDirectory for DbBotDirectory {
             .db
             .read
             .read(move |conn| {
-                conn.query_row(
+                query_opt(
+                    conn,
                     "SELECT discord_id FROM users WHERE id = ?1",
                     params![uid],
                     |r| r.get::<_, Option<String>>(0),
                 )
-                .optional()
-                .map_err(map_sqlite)
             })
             .await;
         match found {
@@ -220,16 +217,28 @@ impl BotDirectory for DbBotDirectory {
         channel_id: &str,
     ) -> bool {
         or_default(
-            bot_repo::is_channel_enabled(&self.db, bot_id.as_str(), guild_id.as_str(), channel_id)
-                .await,
+            bot_repo::is_channel_listed(
+                &self.db,
+                bot_repo::ChannelList::Enabled,
+                bot_id.as_str(),
+                guild_id.as_str(),
+                channel_id,
+            )
+            .await,
             "is_channel_enabled",
         )
     }
 
     async fn is_channel_muted(&self, bot_id: &BotId, guild_id: &GuildId, channel_id: &str) -> bool {
         or_default(
-            bot_repo::is_channel_muted(&self.db, bot_id.as_str(), guild_id.as_str(), channel_id)
-                .await,
+            bot_repo::is_channel_listed(
+                &self.db,
+                bot_repo::ChannelList::Muted,
+                bot_id.as_str(),
+                guild_id.as_str(),
+                channel_id,
+            )
+            .await,
             "is_channel_muted",
         )
     }
@@ -441,13 +450,12 @@ impl InMemoryRateLimiter {
             .db
             .read
             .read(move |conn| {
-                conn.query_row(
+                query_opt(
+                    conn,
                     "SELECT value FROM system_settings WHERE key = ?1",
                     params![key],
                     |row| row.get::<_, String>(0),
                 )
-                .optional()
-                .map_err(map_sqlite)
             })
             .await;
         match r {

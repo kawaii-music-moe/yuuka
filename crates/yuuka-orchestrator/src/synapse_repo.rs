@@ -8,7 +8,7 @@
 
 use rusqlite::params;
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all};
 use yuuka_web::Db;
 
 /// 候補として入れるときの `status`。
@@ -245,17 +245,15 @@ pub async fn count_created_today(db: &Db, scope: &ScopeKey) -> Result<i64, DbErr
 pub async fn list_candidate_scopes(db: &Db) -> Result<Vec<CandidateScope>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT user_id, bot_id, guild_id, count(*), \
+            query_all(
+                conn,
+                "SELECT user_id, bot_id, guild_id, count(*), \
                        max(CAST(strftime('%s','now') AS INTEGER) \
                            - CAST(strftime('%s', created_at, 'utc') AS INTEGER)) \
                      FROM synapses WHERE status = 'candidate' \
                      GROUP BY user_id, bot_id, guild_id",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map([], |r| {
+                [],
+                |r| {
                     Ok(CandidateScope {
                         scope: ScopeKey {
                             user_id: r.get(0)?,
@@ -265,9 +263,8 @@ pub async fn list_candidate_scopes(db: &Db) -> Result<Vec<CandidateScope>, DbErr
                         count: r.get(3)?,
                         oldest_age_secs: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
                     })
-                })
-                .map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                },
+            )
         })
         .await
 }
@@ -289,27 +286,24 @@ pub async fn list_candidates(
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, content, topic_id, \
+            query_all(
+                conn,
+                "SELECT id, content, topic_id, \
                        CAST(strftime('%s','now') AS INTEGER) \
                          - CAST(strftime('%s', created_at, 'utc') AS INTEGER) \
                      FROM synapses \
                      WHERE user_id = ?1 AND bot_id = ?2 AND guild_id IS ?3 AND status = 'candidate' \
                      ORDER BY id ASC LIMIT ?4",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid, bid, gid, limit], |r| {
+                params![uid, bid, gid, limit],
+                |r| {
                     Ok(Candidate {
                         id: r.get(0)?,
                         content: r.get(1)?,
                         topic_id: r.get(2)?,
                         age_secs: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
                     })
-                })
-                .map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                },
+            )
         })
         .await
 }
@@ -344,20 +338,17 @@ pub async fn select_forgettable(
 ) -> Result<Vec<i64>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id FROM synapses \
+            query_all(
+                conn,
+                "SELECT id FROM synapses \
                      WHERE status = 'kept' AND strength < ?1 \
                        AND created_at < datetime('now', 'localtime', '-' || ?2 || ' days') \
                        AND (last_useful_at IS NULL OR last_useful_at < datetime('now', 'localtime', \
                             '-' || (CASE durability WHEN 'long' THEN 365 WHEN 'short' THEN 14 ELSE 90 END) \
                             || ' days'))",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![threshold, min_age_days], |r| r.get::<_, i64>(0))
-                .map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                params![threshold, min_age_days],
+                |r| r.get::<_, i64>(0),
+            )
         })
         .await
 }
@@ -369,14 +360,12 @@ pub async fn select_forgettable(
 pub async fn kept_scope_counts(db: &Db) -> Result<Vec<(ScopeKey, i64)>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT user_id, bot_id, guild_id, count(*) FROM synapses \
+            query_all(
+                conn,
+                "SELECT user_id, bot_id, guild_id, count(*) FROM synapses \
                      WHERE status = 'kept' GROUP BY user_id, bot_id, guild_id",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map([], |r| {
+                [],
+                |r| {
                     Ok((
                         ScopeKey {
                             user_id: r.get(0)?,
@@ -385,9 +374,8 @@ pub async fn kept_scope_counts(db: &Db) -> Result<Vec<(ScopeKey, i64)>, DbError>
                         },
                         r.get::<_, i64>(3)?,
                     ))
-                })
-                .map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                },
+            )
         })
         .await
 }
@@ -405,17 +393,14 @@ pub async fn select_over_cap(db: &Db, scope: &ScopeKey, cap: usize) -> Result<Ve
     let cap = i64::try_from(cap).unwrap_or(i64::MAX);
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id FROM synapses \
+            query_all(
+                conn,
+                "SELECT id FROM synapses \
                      WHERE user_id = ?1 AND bot_id = ?2 AND guild_id IS ?3 AND status = 'kept' \
                      ORDER BY strength DESC, id DESC LIMIT -1 OFFSET ?4",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid, bid, gid, cap], |r| r.get::<_, i64>(0))
-                .map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                params![uid, bid, gid, cap],
+                |r| r.get::<_, i64>(0),
+            )
         })
         .await
 }
@@ -461,17 +446,16 @@ pub async fn list_kept(db: &Db, user_id: &str, bot_id: &str) -> Result<Vec<Memor
     let (uid, bid) = (user_id.to_owned(), bot_id.to_owned());
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(&format!(
+            query_all(
+                conn,
+                &format!(
                     "SELECT {MEMORY_ROW_COLUMNS} FROM synapses \
                      WHERE user_id = ?1 AND bot_id = ?2 AND status = 'kept' \
                      ORDER BY strength DESC, id DESC"
-                ))
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid, bid], map_memory_row)
-                .map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                ),
+                params![uid, bid],
+                map_memory_row,
+            )
         })
         .await
 }
@@ -497,18 +481,17 @@ pub async fn find_kept_by_content(
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(&format!(
+            query_all(
+                conn,
+                &format!(
                     "SELECT {MEMORY_ROW_COLUMNS} FROM synapses \
                      WHERE user_id = ?1 AND bot_id = ?2 AND status = 'kept' \
                        AND content LIKE ?3 ESCAPE '\\' \
                      ORDER BY strength DESC, id DESC LIMIT ?4"
-                ))
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid, bid, pattern, limit], map_memory_row)
-                .map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                ),
+                params![uid, bid, pattern, limit],
+                map_memory_row,
+            )
         })
         .await
 }
@@ -546,14 +529,12 @@ pub async fn delete_kept_owned(
     let (uid, bid) = (user_id.to_owned(), bot_id.to_owned());
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "DELETE FROM synapses \
+            execute_changed(
+                tx,
+                "DELETE FROM synapses \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3 AND status = 'kept'",
-                    params![id, uid, bid],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![id, uid, bid],
+            )
         })
         .await
 }

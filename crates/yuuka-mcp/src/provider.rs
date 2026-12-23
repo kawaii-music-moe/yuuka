@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use yuuka_core::text::truncate_chars;
 use yuuka_core::tool::{FunctionDeclaration, ToolExposure};
 use yuuka_core::{BotId, ToolContext, ToolError, ToolName, ToolOutcome, ToolProvider};
 use yuuka_web::Db;
@@ -72,7 +73,7 @@ pub fn mcp_function_name(server_id: i64, tool_name: &str) -> String {
         })
         .collect();
     let name = format!("{MCP_PREFIX}{server_id}_{sanitized}");
-    truncate_chars(&name, MAX_FUNCTION_NAME_LENGTH)
+    truncate_chars(&name, MAX_FUNCTION_NAME_LENGTH).to_owned()
 }
 
 /// 名前衝突時に決定的な短ハッシュを付与して 63 文字以内で一意化する（Node `disambiguateFunctionName`）。
@@ -95,18 +96,13 @@ fn disambiguate_function_name(server_id: i64, tool_name: &str, used: &HashSet<St
     candidate
 }
 
-/// 文字数（char 単位・Node `slice` パリティ）で切り詰める。
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    s.chars().take(max_chars).collect()
-}
-
 /// `sha1(serverId:toolName)` の先頭 6 桁 hex（Node `createHash("sha1")...digest("hex").slice(0,6)`）。
 fn short_hash(server_id: i64, tool_name: &str) -> String {
     use sha1::{Digest, Sha1};
     let digest = Sha1::digest(format!("{server_id}:{tool_name}").as_bytes());
     // hex 文字列の先頭 6 桁（= 3 バイト分）。
     let hex = hex::encode(digest);
-    truncate_chars(&hex, 6)
+    truncate_chars(&hex, 6).to_owned()
 }
 
 /// dispatch 表の 1 エントリ（Function 名 → 所有サーバー + ツール名）。
@@ -581,7 +577,7 @@ fn build_description(server: &McpServerRecord, tool_description: Option<&str>) -
         ""
     };
     let text = format!("[MCP拡張: {}] {base} {confirm_note}", server.name);
-    truncate_chars(text.trim(), 1000)
+    truncate_chars(text.trim(), 1000).to_owned()
 }
 
 /// MCP `inputSchema` を FC ループの `parametersJsonSchema`（フル JSON Schema）へ正規化する。

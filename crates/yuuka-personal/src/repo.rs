@@ -4,11 +4,12 @@
 //! 「user_id/bot_id 無しクエリ」を型で不能化する。読みは [`ReadPool`]、書きは
 //! [`WriterHandle`]（BEGIN IMMEDIATE）へ送る。
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Row};
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
-use yuuka_db::scope_keys;
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{
+    execute_changed, map_sqlite, query_all, query_opt, scope_keys, ReadPool, WriterHandle,
+};
 use yuuka_web::Db;
 
 use crate::dto::{ClipboardEntry, Contact, ContextNote, NewContact};
@@ -50,15 +51,7 @@ impl<'a> ContactRepo<'a> {
                     "SELECT {CONTACT_COLUMNS} FROM contacts \
                      WHERE user_id = ?1 AND bot_id = ?2 ORDER BY name ASC, id ASC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], row_to_contact)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid], row_to_contact)
             })
             .await
     }
@@ -87,15 +80,7 @@ impl<'a> ContactRepo<'a> {
                             OR notes LIKE ?3 ESCAPE '\\' OR tags LIKE ?3 ESCAPE '\\') \
                      ORDER BY name ASC, id ASC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, like], row_to_contact)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid, like], row_to_contact)
             })
             .await
     }
@@ -112,14 +97,7 @@ impl<'a> ContactRepo<'a> {
                     "SELECT {CONTACT_COLUMNS} FROM contacts \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, uid, bid], row_to_contact)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, uid, bid], row_to_contact)
             })
             .await
     }
@@ -179,26 +157,24 @@ impl<'a> ContactRepo<'a> {
             .transaction(move |tx| {
                 let tags_json =
                     serde_json::to_string(&input.tags).unwrap_or_else(|_| "[]".to_owned());
-                let n = tx
-                    .execute(
-                        "UPDATE contacts SET \
+                execute_changed(
+                    tx,
+                    "UPDATE contacts SET \
                            name = ?1, birthday = ?2, relationship = ?3, contact_info = ?4, \
                            notes = ?5, tags = ?6, updated_at = datetime('now', 'localtime') \
                          WHERE id = ?7 AND user_id = ?8 AND bot_id = ?9",
-                        params![
-                            input.name,
-                            input.birthday,
-                            input.relationship,
-                            input.contact_info,
-                            input.notes,
-                            tags_json,
-                            id,
-                            uid,
-                            bid,
-                        ],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![
+                        input.name,
+                        input.birthday,
+                        input.relationship,
+                        input.contact_info,
+                        input.notes,
+                        tags_json,
+                        id,
+                        uid,
+                        bid,
+                    ],
+                )
             })
             .await?;
         if changed {
@@ -216,13 +192,11 @@ impl<'a> ContactRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM contacts WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(
+                    tx,
+                    "DELETE FROM contacts WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
+                    params![id, uid, bid],
+                )
             })
             .await
     }
@@ -302,14 +276,7 @@ impl<'a> ClipboardRepo<'a> {
                     "SELECT {CLIPBOARD_COLUMNS} FROM clipboard_entries \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, uid, bid], row_to_clipboard)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, uid, bid], row_to_clipboard)
             })
             .await
     }
@@ -331,15 +298,7 @@ impl<'a> ClipboardRepo<'a> {
                        AND (expires_at IS NULL OR expires_at > datetime('now', 'localtime')) \
                      ORDER BY created_at DESC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], row_to_clipboard)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid], row_to_clipboard)
             })
             .await
     }
@@ -352,13 +311,11 @@ impl<'a> ClipboardRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM clipboard_entries WHERE user_id = ?1 AND bot_id = ?2 AND id = ?3",
-                        params![uid, bid, id],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(
+                    tx,
+                    "DELETE FROM clipboard_entries WHERE user_id = ?1 AND bot_id = ?2 AND id = ?3",
+                    params![uid, bid, id],
+                )
             })
             .await
     }
@@ -393,19 +350,13 @@ impl<'a> ContextNoteRepo<'a> {
             .read(move |conn| {
                 let sql = "SELECT content, updated_at FROM context_notes \
                      WHERE user_id = ?1 AND bot_id = ?2";
-                let mut stmt = conn.prepare(sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![uid, bid], |row| {
-                        Ok((
-                            row.get::<_, String>("content")?,
-                            row.get::<_, Option<String>>("updated_at")?,
-                        ))
-                    })
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => row.map_err(map_sqlite),
-                    None => Ok((String::new(), None)),
-                }
+                let note = query_opt(conn, sql, params![uid, bid], |row| {
+                    Ok((
+                        row.get::<_, String>("content")?,
+                        row.get::<_, Option<String>>("updated_at")?,
+                    ))
+                })?;
+                Ok(note.unwrap_or_default())
             })
             .await
     }
@@ -418,7 +369,8 @@ impl<'a> ContextNoteRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.read
             .read(move |conn| {
-                conn.query_row(
+                query_opt(
+                    conn,
                     "SELECT title, content, updated_at FROM context_notes \
                      WHERE user_id = ?1 AND bot_id = ?2",
                     params![uid, bid],
@@ -430,8 +382,6 @@ impl<'a> ContextNoteRepo<'a> {
                         })
                     },
                 )
-                .optional()
-                .map_err(map_sqlite)
             })
             .await
     }

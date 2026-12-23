@@ -7,8 +7,9 @@
 use rusqlite::{params, Row};
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
-use yuuka_db::scope_keys;
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{
+    execute_changed, map_sqlite, query_all, query_opt, scope_keys, ReadPool, WriterHandle,
+};
 use yuuka_web::Db;
 
 use crate::dto::{NewPlaybook, NewSchedule, Playbook, PlaybookRun, PlaybookSchedule};
@@ -56,42 +57,26 @@ impl<'a> PlaybookRepo<'a> {
     ) -> Result<Vec<Playbook>, DbError> {
         let (uid, bid) = scope_keys(scope);
         self.read
-            .read(move |conn| {
-                let mut out = Vec::new();
-                match query {
-                    Some(q) if !q.is_empty() => {
-                        let like = format!("%{q}%");
-                        let sql = format!(
-                            "SELECT {PLAYBOOK_COLUMNS} FROM playbooks \
+            .read(move |conn| match query {
+                Some(q) if !q.is_empty() => {
+                    let like = format!("%{q}%");
+                    let sql = format!(
+                        "SELECT {PLAYBOOK_COLUMNS} FROM playbooks \
                              WHERE user_id = ?1 AND bot_id = ?2 AND ( \
                                name LIKE ?3 OR title LIKE ?3 OR description LIKE ?3 \
                                OR steps LIKE ?3 OR keywords LIKE ?3 ) \
                              ORDER BY updated_at DESC, name ASC"
-                        );
-                        let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                        let rows = stmt
-                            .query_map(params![uid, bid, like], row_to_playbook)
-                            .map_err(map_sqlite)?;
-                        for row in rows {
-                            out.push(row.map_err(map_sqlite)?);
-                        }
-                    }
-                    _ => {
-                        let sql = format!(
-                            "SELECT {PLAYBOOK_COLUMNS} FROM playbooks \
+                    );
+                    query_all(conn, &sql, params![uid, bid, like], row_to_playbook)
+                }
+                _ => {
+                    let sql = format!(
+                        "SELECT {PLAYBOOK_COLUMNS} FROM playbooks \
                              WHERE user_id = ?1 AND bot_id = ?2 \
                              ORDER BY updated_at DESC, name ASC"
-                        );
-                        let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                        let rows = stmt
-                            .query_map(params![uid, bid], row_to_playbook)
-                            .map_err(map_sqlite)?;
-                        for row in rows {
-                            out.push(row.map_err(map_sqlite)?);
-                        }
-                    }
+                    );
+                    query_all(conn, &sql, params![uid, bid], row_to_playbook)
                 }
-                Ok(out)
             })
             .await
     }
@@ -108,14 +93,7 @@ impl<'a> PlaybookRepo<'a> {
                     "SELECT {PLAYBOOK_COLUMNS} FROM playbooks \
                      WHERE user_id = ?1 AND bot_id = ?2 AND name = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![uid, bid, name], row_to_playbook)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![uid, bid, name], row_to_playbook)
             })
             .await
     }
@@ -177,13 +155,11 @@ impl<'a> PlaybookRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM playbooks WHERE user_id = ?1 AND bot_id = ?2 AND name = ?3",
-                        params![uid, bid, name],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(
+                    tx,
+                    "DELETE FROM playbooks WHERE user_id = ?1 AND bot_id = ?2 AND name = ?3",
+                    params![uid, bid, name],
+                )
             })
             .await
     }
@@ -210,15 +186,7 @@ impl<'a> PlaybookRepo<'a> {
                     "SELECT {SCHEDULE_COLUMNS} FROM playbook_schedules \
                      WHERE user_id = ?1 ORDER BY created_at DESC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid], row_to_schedule)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid], row_to_schedule)
             })
             .await
     }
@@ -280,14 +248,7 @@ impl<'a> PlaybookRepo<'a> {
                     "SELECT {SCHEDULE_COLUMNS} FROM playbook_schedules \
                      WHERE user_id = ?1 AND playbook_name = ?2"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![get_uid, name_for_get], row_to_schedule)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![get_uid, name_for_get], row_to_schedule)
             })
             .await
     }
@@ -309,15 +270,13 @@ impl<'a> PlaybookRepo<'a> {
         let uid = scope.user_id().as_str().to_owned();
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "UPDATE playbook_schedules \
+                execute_changed(
+                    tx,
+                    "UPDATE playbook_schedules \
                          SET enabled = ?1, updated_at = datetime('now', 'localtime') \
                          WHERE id = ?2 AND user_id = ?3",
-                        params![i64::from(enabled), id, uid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![i64::from(enabled), id, uid],
+                )
             })
             .await
     }
@@ -333,13 +292,11 @@ impl<'a> PlaybookRepo<'a> {
         let uid = scope.user_id().as_str().to_owned();
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM playbook_schedules WHERE id = ?1 AND user_id = ?2",
-                        params![id, uid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(
+                    tx,
+                    "DELETE FROM playbook_schedules WHERE id = ?1 AND user_id = ?2",
+                    params![id, uid],
+                )
             })
             .await
     }
@@ -357,39 +314,33 @@ impl<'a> PlaybookRepo<'a> {
     ) -> Result<Vec<PlaybookRun>, DbError> {
         let (uid, bid) = scope_keys(scope);
         self.read
-            .read(move |conn| {
-                let mut out = Vec::new();
-                match schedule_id {
-                    Some(sid) => {
-                        let sql = format!(
-                            "SELECT {RUN_COLUMNS} FROM playbook_runs \
+            .read(move |conn| match schedule_id {
+                Some(sid) => {
+                    let sql = format!(
+                        "SELECT {RUN_COLUMNS} FROM playbook_runs \
                              WHERE user_id = ?1 AND bot_id = ?2 AND schedule_id = ?3 \
                              ORDER BY started_at DESC LIMIT ?4"
-                        );
-                        let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                        let rows = stmt
-                            .query_map(params![uid, bid, sid, RUNS_DEFAULT_LIMIT], row_to_run)
-                            .map_err(map_sqlite)?;
-                        for row in rows {
-                            out.push(row.map_err(map_sqlite)?);
-                        }
-                    }
-                    None => {
-                        let sql = format!(
-                            "SELECT {RUN_COLUMNS} FROM playbook_runs \
+                    );
+                    query_all(
+                        conn,
+                        &sql,
+                        params![uid, bid, sid, RUNS_DEFAULT_LIMIT],
+                        row_to_run,
+                    )
+                }
+                None => {
+                    let sql = format!(
+                        "SELECT {RUN_COLUMNS} FROM playbook_runs \
                              WHERE user_id = ?1 AND bot_id = ?2 \
                              ORDER BY started_at DESC LIMIT ?3"
-                        );
-                        let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                        let rows = stmt
-                            .query_map(params![uid, bid, RUNS_DEFAULT_LIMIT], row_to_run)
-                            .map_err(map_sqlite)?;
-                        for row in rows {
-                            out.push(row.map_err(map_sqlite)?);
-                        }
-                    }
+                    );
+                    query_all(
+                        conn,
+                        &sql,
+                        params![uid, bid, RUNS_DEFAULT_LIMIT],
+                        row_to_run,
+                    )
                 }
-                Ok(out)
             })
             .await
     }

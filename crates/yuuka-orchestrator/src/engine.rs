@@ -641,6 +641,23 @@ impl ChatEngine {
         }
     }
 
+    /// ターンで使う Gemini キーを復号する（`what` は失敗理由に出すキーの呼び名）。
+    fn decrypt_turn_key(
+        &self,
+        what: &str,
+        encrypted: &str,
+        iv: &str,
+        tag: &str,
+    ) -> Result<SecretString, TurnFailure> {
+        let crypto = self.crypto.as_ref().ok_or_else(|| {
+            llm_fail("encryption unavailable (YUUKA_ENCRYPTION_SECRET)".to_owned())
+        })?;
+        crypto
+            .decrypt_text(encrypted, iv, tag)
+            .map(SecretString::from)
+            .map_err(|e| llm_fail(format!("{what} decrypt: {e}")))
+    }
+
     /// [`Self::secretary_turn_for_source`] の本体（失敗を LLM/非 LLM に分類して返す）。
     #[allow(clippy::too_many_arguments)]
     async fn secretary_turn_impl(
@@ -751,15 +768,10 @@ impl ChatEngine {
         let Some(cfg) = user::user_gemini(&self.db, uid).await.map_err(db_fail)? else {
             return Ok(TurnReply::text(NO_KEY_MESSAGE));
         };
-        let crypto = self.crypto.as_ref().ok_or_else(|| {
-            llm_fail("encryption unavailable (YUUKA_ENCRYPTION_SECRET)".to_owned())
-        })?;
-        let plaintext = crypto
-            .decrypt_text(&cfg.encrypted, &cfg.iv, &cfg.tag)
-            .map_err(|e| llm_fail(format!("gemini key decrypt: {e}")))?;
+        let key = self.decrypt_turn_key("gemini key", &cfg.encrypted, &cfg.iv, &cfg.tag)?;
         let backend = self
             .factory
-            .build(&cfg.model, SecretString::from(plaintext))
+            .build(&cfg.model, key)
             .map_err(|e| llm_fail(e.to_string()))?;
 
         // 5. 能力ゲート: この Bot の能力集合を解決（Node `resolveBotCapabilities`・DB 未登録は秘書相当）。
@@ -832,35 +844,17 @@ impl ChatEngine {
             Err(e) => {
                 // Node `processMessage` catch: レート/サーバーエラーは分類済み ⚠️ を通常応答で返す
                 // （履歴には保存しない）。その他の上流エラーは LLM 関連＝固定文フォールバックへ。
-                if let Some(msg) = classify_gemini_error(
+                return loop_error_reply(
                     &e,
                     SECRETARY_RATE_LIMIT_MESSAGE,
                     SECRETARY_SERVER_ERROR_MESSAGE,
-                ) {
-                    return Ok(TurnReply::text(msg));
-                }
-                return Err(llm_fail(e.to_string()));
+                );
             }
         };
 
         // 6. 応答テキスト（空なら fallback）。7. アシスタント応答を必ず保存（空でも fallback を保存）。
-        //    モデルが Embed を ```json ブロックとして本文に埋めた場合は実 Embed へ復元し、本文からは除去する
-        //    （復元後テキストを保存＝履歴にも生 JSON を残さず、再発の学習を断つ）。
-        let base_text = if result.text.trim().is_empty() {
-            FALLBACK_TEXT.to_owned()
-        } else {
-            result.text.clone()
-        };
-        let (reply_text, recovered) = embed_recover::recover_embeds_from_text(&base_text);
-        // #36: 返信が Embed JSON ブロックだけだった場合、復元後に reply_text が空文字化しうる。
-        // 「空でも fallback を保存」という不変条件を復元後にも適用し直す（そのまま保存すると、
-        // 次ターンで Gemini へ空の text パートが渡り 400 を招きうる）。source（Discord/Pwa）に
-        // 関わらず適用する（PWA チャット送信・issue #41 も同じ不変条件を守る）。
-        let reply_text = if reply_text.trim().is_empty() {
-            FALLBACK_TEXT.to_owned()
-        } else {
-            reply_text
-        };
+        //    source（Discord/Pwa）に関わらず同じ整形をする（PWA チャット送信・issue #41 も同じ不変条件）。
+        let (reply_text, recovered) = finalize_reply_text(&result.text);
 
         // embeds/files はここで確定させ、保存（次段）と戻り値（TurnReply）の両方へ同じ値を使う
         // （issue #41 PR #75 レビュー・P2: 従来は保存の**後**に組み立てていたため、PWA 経由の保存が
@@ -1138,18 +1132,18 @@ impl ChatEngine {
                 GuildScope::Dm => TurnReply::text(BOT_NO_KEY_MESSAGE),
             });
         };
-        let crypto = self.crypto.as_ref().ok_or_else(|| {
-            llm_fail("encryption unavailable (YUUKA_ENCRYPTION_SECRET)".to_owned())
-        })?;
-        let plaintext = crypto
-            .decrypt_text(&triplet.encrypted, &triplet.iv, &triplet.tag)
-            .map_err(|e| llm_fail(format!("bot gemini key decrypt: {e}")))?;
+        let key = self.decrypt_turn_key(
+            "bot gemini key",
+            &triplet.encrypted,
+            &triplet.iv,
+            &triplet.tag,
+        )?;
         let llm = crate::llm_settings::get(&self.db, bid)
             .await
             .map_err(db_fail)?;
         let backend = self
             .factory
-            .build(&llm.model, SecretString::from(plaintext))
+            .build(&llm.model, key)
             .map_err(|e| llm_fail(e.to_string()))?;
 
         // 5. FC ループ（ギルドは ctx.guild_id を通す・リッチ返信は常時有効・汎用モードのツールカタログ）。
@@ -1195,33 +1189,16 @@ impl ChatEngine {
             Err(e) => {
                 // Node `guildErrorResult`: レート/サーバーエラーは分類済み ⚠️ を通常応答で返す（履歴非保存）。
                 // その他の上流エラーは LLM 関連＝固定文フォールバックへ。
-                if let Some(msg) = classify_gemini_error(
+                return loop_error_reply(
                     &e,
                     GENERIC_RATE_LIMIT_MESSAGE,
                     GENERIC_SERVER_ERROR_MESSAGE,
-                ) {
-                    return Ok(TurnReply::text(msg));
-                }
-                return Err(llm_fail(e.to_string()));
+                );
             }
         };
 
         // 6. 応答テキスト（空は fallback）+ アシスタント応答を永続化。
-        //    Embed を ```json ブロックとして本文へ埋めた場合は実 Embed へ復元し、本文からは除去する
-        //    （復元後テキストを保存＝履歴にも生 JSON を残さない）。
-        let base_text = if result.text.trim().is_empty() {
-            FALLBACK_TEXT.to_owned()
-        } else {
-            result.text.clone()
-        };
-        let (reply_text, recovered) = embed_recover::recover_embeds_from_text(&base_text);
-        // #36: Embed JSON ブロックだけの返信は復元後に空文字化しうる。「空でも fallback を保存」
-        // という不変条件を復元後にも適用し直す（次ターンで Gemini へ空の text パートが渡るのを防ぐ）。
-        let reply_text = if reply_text.trim().is_empty() {
-            FALLBACK_TEXT.to_owned()
-        } else {
-            reply_text
-        };
+        let (reply_text, recovered) = finalize_reply_text(&result.text);
         let message_id = message_log::add_linked_assistant_reply(
             &self.db,
             uid,
@@ -1548,6 +1525,37 @@ fn db_fail(e: DbError) -> TurnFailure {
 /// LLM 関連の失敗（固定文フォールバック対象）を組む。
 fn llm_fail(msg: String) -> TurnFailure {
     TurnFailure::Llm(TurnError::Failed(msg))
+}
+
+/// FC ループの失敗を応答へ変換する。レート/サーバーエラーは分類済み ⚠️ を通常応答で返し（呼び出し側は
+/// 履歴に保存しない）、その他の上流エラーは LLM 関連の失敗＝固定文フォールバックへ回す。
+fn loop_error_reply(
+    e: &GeminiError,
+    rate_msg: &'static str,
+    server_msg: &'static str,
+) -> Result<TurnReply, TurnFailure> {
+    match classify_gemini_error(e, rate_msg, server_msg) {
+        Some(msg) => Ok(TurnReply::text(msg)),
+        None => Err(llm_fail(e.to_string())),
+    }
+}
+
+/// モデルの最終テキストを、保存・送信する本文と復元した Embed に分ける。
+///
+/// モデルが Embed を ```json ブロックとして本文に埋めた場合は実 Embed へ復元し、本文からは除去する
+/// （復元後テキストを保存＝履歴にも生 JSON を残さず、再発の学習を断つ）。本文が空なら [`FALLBACK_TEXT`]。
+/// Embed だけの返信は復元後に空文字化しうるため、復元後にも適用し直す（#36: 空のまま保存すると、
+/// 次ターンで Gemini へ空の text パートが渡り 400 を招きうる）。
+fn finalize_reply_text(text: &str) -> (String, Vec<RichEmbed>) {
+    let or_fallback = |s: &str| {
+        if s.trim().is_empty() {
+            FALLBACK_TEXT.to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
+    let (reply_text, recovered) = embed_recover::recover_embeds_from_text(&or_fallback(text));
+    (or_fallback(&reply_text), recovered)
 }
 
 /// FC ループの Gemini エラーを Node パリティで分類する。Node は数値 `status` のみで判定する

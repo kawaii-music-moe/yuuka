@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use yuuka_core::text::group_thousands;
 use yuuka_core::tool::FunctionDeclaration;
 use yuuka_core::tool_args::{
     arg_f64, arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of,
@@ -28,7 +29,7 @@ use yuuka_web::{Db, DomainError};
 
 use crate::dto::{NewContact, CONTEXT_NOTE_MAX_LENGTH};
 use crate::repo::{ClipboardRepo, ContactRepo};
-use crate::service::{content_length, format_thousands, is_valid_birthday, ContextNoteService};
+use crate::service::{content_length, is_valid_birthday, ContextNoteService};
 
 /// このドメインが公開する Native ツール一式を作る。
 ///
@@ -572,12 +573,12 @@ impl Tool for SetContextNoteTool {
             description: format!(
                 "メモ帳（コンテキストノート）の全文を書き換える（全置換）。{}文字まで。\
                  誤って消さないため、先に getContextNote で今の中身を読み、書き換え後の全文をユーザーに見せて承認を得てから呼ぶ。",
-                format_thousands(CONTEXT_NOTE_MAX_LENGTH)
+                group_thousands(CONTEXT_NOTE_MAX_LENGTH)
             ),
             parameters_json_schema: json!({
                 "type": "object",
                 "properties": {
-                    "content": { "type": "string", "description": format!("書き換え後のメモ帳の全文（{}文字まで・改行区切りの箇条書き推奨）", format_thousands(CONTEXT_NOTE_MAX_LENGTH)) }
+                    "content": { "type": "string", "description": format!("書き換え後のメモ帳の全文（{}文字まで・改行区切りの箇条書き推奨）", group_thousands(CONTEXT_NOTE_MAX_LENGTH)) }
                 },
                 "required": ["content"]
             }),
@@ -656,8 +657,8 @@ impl Tool for AppendContextNoteTool {
             Err(DomainError::Invalid(_)) => {
                 return Ok(fail_payload(format!(
                     "コンテキストノートの上限（{}文字）を超えるため追記できません。不要な項目を整理してから追記してください（現在: {}文字）",
-                    format_thousands(CONTEXT_NOTE_MAX_LENGTH),
-                    format_thousands(content_length(&current)),
+                    group_thousands(CONTEXT_NOTE_MAX_LENGTH),
+                    group_thousands(content_length(&current)),
                 )));
             }
             Err(e) => return Err(exec_err(e)),
@@ -674,7 +675,7 @@ impl Tool for AppendContextNoteTool {
 #[cfg(test)]
 mod tests {
 
-    use yuuka_test_support::TestDb;
+    use yuuka_test_support::{find_tool as find, TestDb};
 
     use rusqlite::Connection;
     use yuuka_core::{BotId, UserId};
@@ -704,13 +705,6 @@ mod tests {
 
     fn ctx() -> ToolContext {
         ToolContext::new(BotId::system_default(), UserId::new("userA"))
-    }
-
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
     }
 
     #[tokio::test]

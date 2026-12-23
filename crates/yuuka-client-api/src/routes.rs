@@ -37,6 +37,7 @@ use serde::Deserialize;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 use yuuka_core::datetime::{browser_local_to_db, db_to_utc_iso};
+use yuuka_core::time::now_iso_millis;
 use yuuka_core::{BotId, UserId, UserScope};
 use yuuka_discord::{
     rate_limit_message, BotStatus, IncomingChat, InlineMedia, RateLimiter, RichEmbed, StatusSink,
@@ -429,12 +430,8 @@ async fn status(_user: AuthenticatedUser) -> Json<StatusView> {
     Json(StatusView {
         status: "ok",
         service: "yuuka",
-        checked_at: now_iso(),
+        checked_at: now_iso_millis(),
     })
-}
-
-fn now_iso() -> String {
-    yuuka_core::time::now_iso_millis()
 }
 
 // ─── settings ────────────────────────────────────────────────────────────────
@@ -630,7 +627,7 @@ async fn note_get(
             id: "shared-note",
             title: DEFAULT_NOTE_TITLE.to_owned(),
             body: String::new(),
-            updated_at: now_iso(),
+            updated_at: now_iso_millis(),
         })),
     }
 }

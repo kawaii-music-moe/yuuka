@@ -11,23 +11,24 @@
 //! warn ログのみで応答は成功のまま（DB 上の申請は Web 管理から拾える・Node も同方針）。既定 [`routes`] は
 //! [`NullMemberDmSender`]（no-op・テスト / Discord 無し構成用）。
 
-use yuuka_web::error::{server_error, status_json};
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use yuuka_discord::{DecidedRequest, DmMessageRef, MemberDecision, MemberDmSender};
+use yuuka_web::error::{bad_request, server_error, status_json};
+use yuuka_web::response::{json_ok, ok_message};
 use yuuka_web::{AppState, AuthenticatedUser, Db};
 
 use crate::bot_repo::{self, DecideDeny, MemberRequestRow, SubmitDeny};
-use crate::route_util::{is_snowflake, ok_message};
+use crate::route_util::is_snowflake;
+use yuuka_core::text::parse_int_prefix;
 
 /// Discord 未配線時の既定 DM sender（no-op・常に未送信）。
 pub struct NullMemberDmSender;
@@ -92,10 +93,7 @@ async fn submit(
         .unwrap_or("");
     let note = body.get("note").and_then(Value::as_str).map(str::to_owned);
     if bot_id.is_empty() || !is_snowflake(guild_id) {
-        return status_json(
-            StatusCode::BAD_REQUEST,
-            "botId とギルドID（数字）が必要です。",
-        );
+        return bad_request("botId とギルドID（数字）が必要です。");
     }
 
     // Web からの申請には Discord の表示名が無い（決定済み embed は ID で示す）。
@@ -175,11 +173,7 @@ async fn list_mine(user: AuthenticatedUser, State(db): State<Db>) -> Response {
         };
         out.push(member_request_json(&r, &bot_name));
     }
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "requests": out })),
-    )
-        .into_response()
+    json_ok(json!({ "success": true, "requests": out }))
 }
 
 // ─── GET /api/bots/member-requests（オーナー向け一覧） ───────────────────────
@@ -234,11 +228,7 @@ async fn list_for_owner(
             .unwrap_or("")
             .cmp(a["created_at"].as_str().unwrap_or(""))
     });
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "requests": out })),
-    )
-        .into_response()
+    json_ok(json!({ "success": true, "requests": out }))
 }
 
 // ─── POST /api/bots/member-requests/{id}/decide（承認/却下） ─────────────────
@@ -251,8 +241,8 @@ async fn decide(
     Json(body): Json<Value>,
 ) -> Response {
     let actor = user.0.user_id;
-    let Some(id) = parse_int(&id_str) else {
-        return status_json(StatusCode::BAD_REQUEST, "申請IDが不正です。");
+    let Some(id) = parse_int_prefix(&id_str) else {
+        return bad_request("申請IDが不正です。");
     };
     let decision = match (
         body.get("decision").and_then(Value::as_str),
@@ -260,12 +250,7 @@ async fn decide(
     ) {
         (Some("approved"), _) | (_, Some("approve")) => MemberDecision::Approved,
         (Some("rejected"), _) | (_, Some("reject")) => MemberDecision::Rejected,
-        _ => {
-            return status_json(
-                StatusCode::BAD_REQUEST,
-                "decision（approved/rejected）が必要です。",
-            )
-        }
+        _ => return bad_request("decision（approved/rejected）が必要です。"),
     };
 
     // 監査 target 用に決定前の申請内容を控える（Node は existing を先に引く）。
@@ -313,19 +298,6 @@ async fn decide(
 }
 
 // ─── ヘルパ ──────────────────────────────────────────────────────────────────
-
-/// `parseInt(s, 10)` の簡約（trim 後・先頭符号 + 連続 10 進数字）。
-fn parse_int(s: &str) -> Option<i64> {
-    let mut buf = String::new();
-    for (i, c) in s.trim().char_indices() {
-        if (i == 0 && matches!(c, '+' | '-')) || c.is_ascii_digit() {
-            buf.push(c);
-        } else {
-            break;
-        }
-    }
-    buf.parse::<i64>().ok()
-}
 
 /// 申請行 + bot_name を JSON へ（Node `{ ...r, bot_name }`・全列 verbatim）。
 fn member_request_json(r: &MemberRequestRow, bot_name: &str) -> Value {
@@ -831,7 +803,5 @@ mod tests {
         assert!(is_snowflake("123456"));
         assert!(!is_snowflake("12"));
         assert!(!is_snowflake("12a456"));
-        assert_eq!(parse_int("42"), Some(42));
-        assert_eq!(parse_int("abc"), None);
     }
 }

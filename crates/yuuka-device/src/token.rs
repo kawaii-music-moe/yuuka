@@ -5,9 +5,9 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use sha2::{Digest, Sha256};
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_opt};
 use yuuka_web::Db;
 
 /// 端末のクライアント種別（`desktop_tokens.client`）。
@@ -28,14 +28,13 @@ pub async fn android_device_id(db: &Db, user_id: &str, raw_token: &str) -> Optio
         let (hash, uid) = (hash.clone(), uid.clone());
         db.read
             .read(move |conn| {
-                conn.query_row(
+                query_opt(
+                    conn,
                     "SELECT id, client FROM desktop_tokens \
                      WHERE token_hash = ?1 AND user_id = ?2 AND revoked = 0",
                     params![hash, uid],
                     |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
                 )
-                .optional()
-                .map_err(map_sqlite)
             })
             .await
     };

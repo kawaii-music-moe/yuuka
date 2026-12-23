@@ -5,11 +5,12 @@
 //! [`WriterHandle`]（BEGIN IMMEDIATE）へ送る。対象表は `timeline_records`。
 
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params, params_from_iter, OptionalExtension, Row};
+use rusqlite::{params, params_from_iter, Row};
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
-use yuuka_db::scope_keys;
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{
+    execute_changed, map_sqlite, query_all, query_opt, scope_keys, ReadPool, WriterHandle,
+};
 use yuuka_web::Db;
 
 use crate::dto::{
@@ -72,15 +73,7 @@ impl<'a> TimelineRepo<'a> {
                      WHERE user_id = ?1 AND bot_id = ?2 AND date = COALESCE(?3, date('now')) \
                      ORDER BY recorded_at ASC, id ASC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, date], row_to_record)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid, date], row_to_record)
             })
             .await
     }
@@ -97,14 +90,7 @@ impl<'a> TimelineRepo<'a> {
                     "SELECT {RECORD_COLUMNS} FROM timeline_records \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, uid, bid], row_to_record)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, uid, bid], row_to_record)
             })
             .await
     }
@@ -313,11 +299,13 @@ impl<'a> TimelineRepo<'a> {
         self.writer.transaction(move |tx| {
             let mut records = Vec::new();
             for m in media {
-                let existing: Option<i64> = tx.query_row(
+                let existing: Option<i64> = query_opt(
+                    tx,
                     "SELECT record_id FROM timeline_media_assets WHERE user_id=?1 AND bot_id=?2 \
                      AND source_message_id=?3 AND source_attachment_id=?4 AND save_key=?5",
-                    params![uid, bid, m.source_message_id, m.attachment_id, m.save_key], |r| r.get(0)
-                ).optional().map_err(map_sqlite)?;
+                    params![uid, bid, m.source_message_id, m.attachment_id, m.save_key],
+                    |r| r.get(0),
+                )?;
                 let id = if let Some(id) = existing { id } else {
                     let filename = crate::media::generate_filename(&input.date, crate::media::mime_to_ext(&m.mime_type)).map_err(DbError::Operation)?;
                     tx.execute(
@@ -348,11 +336,13 @@ impl<'a> TimelineRepo<'a> {
     ) -> Result<Option<(String, Option<Vec<u8>>)>, DbError> {
         let uid = user_id.to_owned();
         let filename = filename.to_owned();
-        self.read.read(move |conn| conn.query_row(
+        self.read.read(move |conn| query_opt(
+            conn,
             "SELECT r.bot_id, a.bytes FROM timeline_records r LEFT JOIN timeline_media_assets a ON a.record_id=r.id \
              WHERE r.user_id=?1 AND r.media_path=?2 LIMIT 1",
-            params![uid,filename], |r| Ok((r.get(0)?, r.get(1)?))
-        ).optional().map_err(map_sqlite)).await
+            params![uid,filename],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )).await
     }
 
     /// 記録を削除する（削除できたら `true`。Node `deleteTimelineRecord`）。
@@ -374,10 +364,12 @@ impl<'a> TimelineRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let path: Option<String> = tx.query_row(
+                let path: Option<String> = query_opt(
+                    tx,
                     "SELECT media_path FROM timeline_records WHERE id=?1 AND user_id=?2 AND bot_id=?3",
-                    params![id,uid,bid], |r| r.get(0)
-                ).optional().map_err(map_sqlite)?.flatten();
+                    params![id,uid,bid],
+                    |r| r.get(0),
+                )?.flatten();
                 let n = tx
                     .execute(
                         "DELETE FROM timeline_records WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
@@ -427,15 +419,7 @@ impl<'a> TimelineRepo<'a> {
                        CASE WHEN start_time IS NULL THEN 1 ELSE 0 END, \
                        start_time ASC, position ASC, id ASC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, date], row_to_plan)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid, date], row_to_plan)
             })
             .await
     }
@@ -493,14 +477,7 @@ impl<'a> TimelineRepo<'a> {
                     "SELECT {PLAN_COLUMNS} FROM day_plan_blocks \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, uid, bid], row_to_plan)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, uid, bid], row_to_plan)
             })
             .await
     }
@@ -639,10 +616,7 @@ impl<'a> TimelineRepo<'a> {
                 vals.push(SqlValue::Integer(id));
                 vals.push(SqlValue::Text(uid));
                 vals.push(SqlValue::Text(bid));
-                let n = tx
-                    .execute(&sql, params_from_iter(vals.iter()))
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(tx, &sql, params_from_iter(vals.iter()))
             })
             .await?;
         if changed {
@@ -660,13 +634,11 @@ impl<'a> TimelineRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM day_plan_blocks WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(
+                    tx,
+                    "DELETE FROM day_plan_blocks WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
+                    params![id, uid, bid],
+                )
             })
             .await
     }

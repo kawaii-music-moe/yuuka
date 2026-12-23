@@ -10,8 +10,6 @@
 //! フラグ・許可付与・Google 割当・floor 進行）は常に完全に働く**。start/restart は `set_bot_stopped(false)`
 //! を先に反映してから `start`（Null は `false`）→ 502 を返す。
 
-use yuuka_web::error::{conflict, forbidden, not_found};
-
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -20,6 +18,9 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde_json::{json, Value};
 use yuuka_core::BotId;
+use yuuka_db::context_floor;
+use yuuka_web::error::{conflict, forbidden, not_found};
+use yuuka_web::response::{json_ok, ok_message};
 use yuuka_web::{resolve_scope, ApiError, AppState, AuthenticatedUser};
 
 use crate::repo::{self, js_int};
@@ -125,30 +126,7 @@ pub(crate) async fn bots_start(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
-    let user_id = &user.0.user_id;
-    let db = &state.db;
-    let bot_id = body_bot_id(&body);
-    let bot = repo::get_bot(db, &bot_id).await?;
-    if let Some(resp) = owner_guard(bot.as_ref(), user_id, &bot_id) {
-        return Ok(resp);
-    }
-    if let Some(resp) = suspended_and_token_guards(db, bot.as_ref(), &bot_id).await? {
-        return Ok(resp);
-    }
-    // 希望状態=起動。stopped を解除する（DB 効果は常に働く）。
-    repo::set_bot_stopped(db, &bot_id, false).await?;
-    let ok = rt.lifecycle.start(&bot_id).await;
-    yuuka_auth::audit::add_audit_log(db, user_id, "bot.owner_start", Some(&bot_id), None).await;
-    let status = rt.lifecycle.run_status(&bot_id);
-    Ok(lifecycle_response(
-        ok,
-        if ok {
-            "起動しました。"
-        } else {
-            "起動に失敗しました（トークンを確認してください）。"
-        },
-        status,
-    ))
+    launch_bot(&user, &rt, &state, &body, false).await
 }
 
 // ─── Bot 停止 ──────────────────────────────────────────────────────────────────
@@ -185,31 +163,7 @@ pub(crate) async fn bots_restart(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
-    let user_id = &user.0.user_id;
-    let db = &state.db;
-    let bot_id = body_bot_id(&body);
-    let bot = repo::get_bot(db, &bot_id).await?;
-    if let Some(resp) = owner_guard(bot.as_ref(), user_id, &bot_id) {
-        return Ok(resp);
-    }
-    if let Some(resp) = suspended_and_token_guards(db, bot.as_ref(), &bot_id).await? {
-        return Ok(resp);
-    }
-    // 再起動は起動状態で終わるため、希望状態=起動として stopped を解除する。
-    repo::set_bot_stopped(db, &bot_id, false).await?;
-    rt.lifecycle.stop(&bot_id).await;
-    let ok = rt.lifecycle.start(&bot_id).await;
-    yuuka_auth::audit::add_audit_log(db, user_id, "bot.owner_restart", Some(&bot_id), None).await;
-    let status = rt.lifecycle.run_status(&bot_id);
-    Ok(lifecycle_response(
-        ok,
-        if ok {
-            "再起動しました。"
-        } else {
-            "再起動に失敗しました（トークンを確認してください）。"
-        },
-        status,
-    ))
+    launch_bot(&user, &rt, &state, &body, true).await
 }
 
 // ─── 会話履歴クリア ────────────────────────────────────────────────────────────
@@ -231,17 +185,13 @@ pub(crate) async fn bots_clear_history(
     // 汎用モード Bot は会話が owner DM コンテキスト（別キー）に保存されるため、そちらをクリアする。
     let caps = repo::parse_capabilities(bot.as_ref().and_then(|b| b.capabilities.as_deref()));
     let floor_key = if repo::is_guild_assistant(&caps) {
-        repo::bot_dm_context_floor_key(user_id, &bot_id)
+        context_floor::bot_dm_key(user_id, &bot_id)
     } else {
-        repo::context_floor_key(user_id, &bot_id)
+        context_floor::secretary_key(user_id, &bot_id)
     };
     repo::clear_context_floor(db, user_id, &bot_id, floor_key).await?;
     yuuka_auth::audit::add_audit_log(db, user_id, "conversation.clear", Some(&bot_id), None).await;
-    Ok(json_ok(json!({
-        "success": true,
-        "message":
-            "会話履歴をクリアしました（次のメッセージから新しい会話になります。永続ログは保持されます）。",
-    })))
+    Ok(ok_message("会話履歴をクリアしました（次のメッセージから新しい会話になります。永続ログは保持されます）。"))
 }
 
 // ─── 利用許可トグル: MCP ───────────────────────────────────────────────────────
@@ -523,6 +473,43 @@ pub(crate) async fn google_account_calendars_list(
 
 // ─── ガード・ユーティリティ ────────────────────────────────────────────────────
 
+/// 起動・再起動の共通処理（`restart` なら先に止める）。
+async fn launch_bot(
+    user: &AuthenticatedUser,
+    rt: &IntegratedRuntime,
+    state: &AppState,
+    body: &Value,
+    restart: bool,
+) -> Result<Response, ApiError> {
+    let user_id = &user.0.user_id;
+    let db = &state.db;
+    let bot_id = body_bot_id(body);
+    let bot = repo::get_bot(db, &bot_id).await?;
+    if let Some(resp) = owner_guard(bot.as_ref(), user_id, &bot_id) {
+        return Ok(resp);
+    }
+    if let Some(resp) = suspended_and_token_guards(db, bot.as_ref(), &bot_id).await? {
+        return Ok(resp);
+    }
+    // どちらも起動状態で終わるため、希望状態=起動として stopped を解除する（DB 効果は常に働く）。
+    repo::set_bot_stopped(db, &bot_id, false).await?;
+    let (verb, action) = if restart {
+        rt.lifecycle.stop(&bot_id).await;
+        ("再起動", "bot.owner_restart")
+    } else {
+        ("起動", "bot.owner_start")
+    };
+    let ok = rt.lifecycle.start(&bot_id).await;
+    yuuka_auth::audit::add_audit_log(db, user_id, action, Some(&bot_id), None).await;
+    let status = rt.lifecycle.run_status(&bot_id);
+    let message = if ok {
+        format!("{verb}しました。")
+    } else {
+        format!("{verb}に失敗しました（トークンを確認してください）。")
+    };
+    Ok(lifecycle_response(ok, &message, status))
+}
+
 /// body の `botId` を取り出す（Node `typeof x === "string" ? x : ""`）。
 fn body_bot_id(body: &Value) -> String {
     body.get("botId")
@@ -614,8 +601,4 @@ fn bool_response(ok: bool, body: Value) -> Response {
         StatusCode::FORBIDDEN
     };
     (code, Json(body)).into_response()
-}
-
-fn json_ok(body: Value) -> Response {
-    (StatusCode::OK, Json(body)).into_response()
 }

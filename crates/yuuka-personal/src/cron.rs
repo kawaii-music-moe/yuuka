@@ -6,7 +6,7 @@
 
 use rusqlite::{params, Row};
 use yuuka_core::{CrossUserAccess, DbError};
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all};
 
 use crate::repo::ContactRepo;
 
@@ -41,15 +41,7 @@ impl ContactRepo<'_> {
                 let sql = "SELECT id, user_id, bot_id, name, birthday, relationship FROM contacts \
                      WHERE birthday IS NOT NULL AND substr(birthday, -5) = ?1 \
                      AND (birthday_reminded_year IS NULL OR birthday_reminded_year < ?2)";
-                let mut stmt = conn.prepare(sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![month_day, current_year], row_to_birthday)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, sql, params![month_day, current_year], row_to_birthday)
             })
             .await
     }

@@ -8,19 +8,21 @@
 //! （現在のセッションを失効→新規発行）。
 
 use yuuka_gemini::settings::is_likely_gemini_key;
-use yuuka_web::error::{bad_request, conflict, not_found};
 
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::header::SET_COOKIE;
-use axum::http::{HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::HeaderValue;
+use axum::response::Response;
 use axum::{Extension, Json};
 use serde_json::{json, Value};
 use yuuka_auth::{build_session_cookie, SessionCookieToken};
 use yuuka_core::WebError;
+use yuuka_db::query_opt;
 use yuuka_types::SessionUser;
+use yuuka_web::error::{bad_request, conflict, not_found};
+use yuuka_web::response::{json_ok, ok_message};
 use yuuka_web::{ApiError, AppState, AuthenticatedUser};
 
 use crate::dto::{BackupInput, GeminiInput, ProfileInput};
@@ -165,22 +167,20 @@ pub(crate) async fn gemini_get(
     user: AuthenticatedUser,
     State(state): State<AppState>,
 ) -> Result<Response, ApiError> {
-    use rusqlite::OptionalExtension;
     let uid = user.0.user_id;
     // API キーは本体を返さず、登録済みか（hasApiKey）だけを返す。
     let (model, has_api_key) = state
         .db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT gemini_model, \
                  COALESCE(gemini_api_key_encrypted, '') != '' \
                  FROM users WHERE id = ?1",
                 rusqlite::params![uid],
                 |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, bool>(1)?)),
             )
-            .optional()
-            .map_err(yuuka_db::map_sqlite)
         })
         .await?
         .unwrap_or((None, false));
@@ -315,18 +315,10 @@ async fn reissue_cookie(
     Ok(build_session_cookie(state.config.https, &token, max_age))
 }
 
-pub(crate) fn json_ok(body: Value) -> Response {
-    (StatusCode::OK, Json(body)).into_response()
-}
-
 fn json_with_cookie(body: Value, cookie: HeaderValue) -> Response {
     let mut resp = json_ok(body);
     resp.headers_mut().insert(SET_COOKIE, cookie);
     resp
-}
-
-fn ok_message(message: &str) -> Response {
-    json_ok(json!({ "success": true, "message": message }))
 }
 
 /// JS `Number(x) || fallback` 相当（0/NaN/非数は fallback）。`intervalHours`/`generations` 用。

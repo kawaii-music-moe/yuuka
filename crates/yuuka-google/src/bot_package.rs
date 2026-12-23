@@ -20,7 +20,7 @@ use yuuka_crypto::{
     decrypt_bytes_with_key, derive_user_key, encrypt_bytes_with_key, generate_user_salt,
     SystemCrypto,
 };
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all, query_exists, query_opt};
 use yuuka_web::Db;
 
 use crate::backup::{
@@ -141,14 +141,11 @@ pub async fn has_backup_pin(db: &Db, user_id: &str) -> Result<bool, DbError> {
     let uid = user_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_exists(
+                conn,
                 "SELECT 1 FROM user_backup_keys WHERE user_id = ?1",
                 params![uid],
-                |_| Ok(()),
             )
-            .optional()
-            .map(|r| r.is_some())
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -166,7 +163,8 @@ pub async fn load_backup_key(
     let row = db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT salt, key_encrypted, key_iv, key_tag FROM user_backup_keys \
                  WHERE user_id = ?1",
                 params![uid],
@@ -179,8 +177,6 @@ pub async fn load_backup_key(
                     ))
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await?;
     let Some((salt, enc, iv, tag)) = row else {
@@ -202,13 +198,12 @@ pub async fn list_owned_bots(db: &Db, user_id: &str) -> Result<Vec<(String, Stri
     let uid = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT id, name FROM bots WHERE user_id = ?1 ORDER BY created_at, id")
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid], |r| Ok((r.get(0)?, r.get(1)?)))
-                .map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+            query_all(
+                conn,
+                "SELECT id, name FROM bots WHERE user_id = ?1 ORDER BY created_at, id",
+                params![uid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
         })
         .await
 }
@@ -275,14 +270,12 @@ pub async fn export_bot_database(
     let media_dir = media_dir.to_path_buf();
     db.read
         .read(move |conn| {
-            let name: Option<String> = conn
-                .query_row(
-                    "SELECT name FROM bots WHERE id = ?1 AND user_id = ?2",
-                    params![bid, uid],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let name: Option<String> = query_opt(
+                conn,
+                "SELECT name FROM bots WHERE id = ?1 AND user_id = ?2",
+                params![bid, uid],
+                |r| r.get(0),
+            )?;
             let Some(bot_name) = name else {
                 return Ok(None);
             };

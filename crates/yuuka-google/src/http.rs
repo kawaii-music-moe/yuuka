@@ -175,16 +175,7 @@ impl GoogleHttpClient {
             .send()
             .await
             .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(GoogleError::Upstream(format!(
-                "calendarList status {}",
-                resp.status()
-            )));
-        }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
+        let body = success_text(resp, "calendarList").await?;
         Ok(parse_calendar_list(&body))
     }
 
@@ -245,18 +236,28 @@ pub(crate) async fn exchange_refresh_token(
         .send()
         .await
         .map_err(|e| GoogleError::Upstream(e.to_string()))?;
+    let body = success_text(resp, "token refresh").await?;
+    parse_access_token(&body)
+        .ok_or_else(|| GoogleError::Upstream("no access_token in refresh response".to_owned()))
+}
+
+/// 2xx 応答の本文を取り出す（`what` は失敗理由に出す呼び出し名）。
+///
+/// # Errors
+/// 非 2xx / 本文の読み取り失敗時 [`GoogleError::Upstream`]。
+pub(crate) async fn success_text(
+    resp: reqwest::Response,
+    what: &str,
+) -> Result<String, GoogleError> {
     if !resp.status().is_success() {
         return Err(GoogleError::Upstream(format!(
-            "token refresh status {}",
+            "{what} status {}",
             resp.status()
         )));
     }
-    let body = resp
-        .text()
+    resp.text()
         .await
-        .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-    parse_access_token(&body)
-        .ok_or_else(|| GoogleError::Upstream("no access_token in refresh response".to_owned()))
+        .map_err(|e| GoogleError::Upstream(e.to_string()))
 }
 
 /// トークン応答 JSON から `access_token` を抜く（`None` = 不在/非文字列）。
@@ -365,16 +366,7 @@ impl GoogleOAuthPort for GoogleHttpClient {
             .send()
             .await
             .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(GoogleError::Upstream(format!(
-                "token exchange status {}",
-                resp.status()
-            )));
-        }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
+        let body = success_text(resp, "token exchange").await?;
         parse_tokens(&body)
             .ok_or_else(|| GoogleError::Upstream("malformed token response".to_owned()))
     }

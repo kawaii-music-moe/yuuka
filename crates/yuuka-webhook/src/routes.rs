@@ -6,8 +6,6 @@
 //! [`WebhookProcessor`] シーム越しに委譲する（本番は [`crate::RealWebhookProcessor`]・未配線時は既定
 //! [`NullWebhookProcessor`]＝no-op）。
 
-use yuuka_web::error::{bad_request, server_error, status_json};
-
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -21,7 +19,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use yuuka_core::tool_args::arg_str;
 use yuuka_crypto::SystemCrypto;
+use yuuka_web::error::{bad_request, not_found, server_error, status_json};
+use yuuka_web::response::{json_ok, ok_message};
 use yuuka_web::{resolve_scope, AppState, AuthenticatedUser};
 
 use crate::repo::{self, EncryptedSecret, EndpointCreate, EndpointPatch, WebhookEndpoint};
@@ -117,7 +118,7 @@ async fn receive(
     }
     let endpoint = match repo::get_endpoint_by_token(&state.db, &token).await {
         Ok(Some(e)) => e,
-        Ok(None) => return status_json(StatusCode::NOT_FOUND, "not found"),
+        Ok(None) => return not_found("not found"),
         Err(_) => return server_error(),
     };
     if !endpoint.enabled {
@@ -133,11 +134,7 @@ async fn receive(
     tokio::spawn(async move {
         processor.process(endpoint, body.to_vec(), signature).await;
     });
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "message": "accepted" })),
-    )
-        .into_response()
+    ok_message("accepted")
 }
 
 // ─── GET /api/webhooks（一覧・auth:user・選択中 Bot） ─────────────────────────────
@@ -164,11 +161,7 @@ async fn list(
         };
     let base = state.config.base_url.as_deref();
     let views: Vec<Value> = endpoints.iter().map(|e| endpoint_view(e, base)).collect();
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "endpoints": views })),
-    )
-        .into_response()
+    json_ok(json!({ "success": true, "endpoints": views }))
 }
 
 // ─── POST /api/webhooks/create（作成・auth:user・選択中 Bot へ帰属） ─────────────
@@ -209,9 +202,9 @@ async fn create(
         name,
         secret: Some(enc),
         notify_target_type: target_type(&body),
-        notify_target_id: opt_trimmed(&body, "notifyTargetId"),
-        template: string_or_null(&body, "template"),
-        filter_keyword: string_or_null(&body, "filterKeyword"),
+        notify_target_id: arg_str(&body, "notifyTargetId"),
+        template: arg_str(&body, "template"),
+        filter_keyword: arg_str(&body, "filterKeyword"),
         create_todo: bool_field(&body, "createTodo"),
         create_reminder: bool_field(&body, "createReminder"),
     };
@@ -223,15 +216,11 @@ async fn create(
             Err(_) => return server_error(),
         };
     let base = state.config.base_url.as_deref();
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "endpoint": endpoint_view(&endpoint, base),
-            "message": format!("Webhookエンドポイント「{}」を作成しました。発行されたURLを外部サービスに登録してください。", endpoint.name),
-        })),
-    )
-        .into_response()
+    json_ok(json!({
+        "success": true,
+        "endpoint": endpoint_view(&endpoint, base),
+        "message": format!("Webhookエンドポイント「{}」を作成しました。発行されたURLを外部サービスに登録してください。", endpoint.name),
+    }))
 }
 
 // ─── POST /api/webhooks/update（更新・auth:user） ────────────────────────────
@@ -268,13 +257,11 @@ async fn update(
         notify_target_type: body.get("notifyTargetType").map(|_| target_type(&body)),
         notify_target_id: body
             .get("notifyTargetId")
-            .map(|_| opt_trimmed(&body, "notifyTargetId")),
-        template: body
-            .get("template")
-            .map(|_| string_or_null(&body, "template")),
+            .map(|_| arg_str(&body, "notifyTargetId")),
+        template: body.get("template").map(|_| arg_str(&body, "template")),
         filter_keyword: body
             .get("filterKeyword")
-            .map(|_| string_or_null(&body, "filterKeyword")),
+            .map(|_| arg_str(&body, "filterKeyword")),
         create_todo: body
             .get("createTodo")
             .map(|_| bool_field(&body, "createTodo")),
@@ -321,14 +308,10 @@ async fn delete(
         Ok(v) => v,
         Err(_) => return server_error(),
     };
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": ok,
-            "message": if ok { "Webhookエンドポイントを削除しました。" } else { "エンドポイントが見つかりません。" },
-        })),
-    )
-        .into_response()
+    json_ok(json!({
+        "success": ok,
+        "message": if ok { "Webhookエンドポイントを削除しました。" } else { "エンドポイントが見つかりません。" },
+    }))
 }
 
 // ─── GET /api/webhooks/deliveries（受信履歴・auth:user・選択中 Bot） ─────────────
@@ -378,11 +361,7 @@ async fn deliveries(
             })
         })
         .collect();
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "deliveries": views })),
-    )
-        .into_response()
+    json_ok(json!({ "success": true, "deliveries": views }))
 }
 
 // ─── ヘルパ ──────────────────────────────────────────────────────────────────
@@ -448,24 +427,6 @@ fn str_field(body: &Value, key: &str) -> String {
 
 fn present_string(body: &Value, key: &str) -> Option<String> {
     body.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-/// `typeof x === "string" && x.trim() ? x.trim() : null`。
-fn opt_trimmed(body: &Value, key: &str) -> Option<String> {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// `typeof x === "string" ? x.trim() || null : null`（template/filterKeyword）。
-fn string_or_null(body: &Value, key: &str) -> Option<String> {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 fn bool_field(body: &Value, key: &str) -> bool {

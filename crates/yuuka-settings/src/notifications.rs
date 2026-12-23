@@ -8,10 +8,9 @@ use axum::Json;
 use rusqlite::{params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all};
+use yuuka_web::response::json_ok;
 use yuuka_web::{ApiError, AppState, AuthenticatedUser};
-
-use crate::routes::json_ok;
 
 /// 一度に返す件数の上限。
 const MAX_LIMIT: u32 = 200;
@@ -46,14 +45,12 @@ pub(crate) async fn list(
         .db
         .read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, bot_id, content, created_at, read_at FROM web_notifications \
+            let items = query_all(
+                conn,
+                "SELECT id, bot_id, content, created_at, read_at FROM web_notifications \
                      WHERE user_id = ?1 ORDER BY id DESC LIMIT ?2",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid, limit], |r| {
+                params![uid, limit],
+                |r| {
                     Ok(WebNotification {
                         id: r.get(0)?,
                         bot_id: r.get(1)?,
@@ -61,9 +58,8 @@ pub(crate) async fn list(
                         created_at: r.get(3)?,
                         read_at: r.get(4)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let items = rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)?;
+                },
+            )?;
             let unread: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM web_notifications WHERE user_id = ?1 AND read_at IS NULL",

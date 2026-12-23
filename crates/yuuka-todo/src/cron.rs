@@ -8,7 +8,7 @@
 
 use rusqlite::{params, Row};
 use yuuka_core::{CrossUserAccess, DbError};
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all};
 
 use crate::repo::TodoRepo;
 
@@ -52,15 +52,7 @@ impl TodoRepo<'_> {
                      WHERE status = 'open' AND due_reminded = 0 AND due_date IS NOT NULL \
                      AND datetime(due_date) <= datetime('now', 'localtime', ?1) \
                      ORDER BY datetime(due_date) ASC";
-                let mut stmt = conn.prepare(sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![window], row_to_due)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, sql, params![window], row_to_due)
             })
             .await
     }
@@ -99,13 +91,7 @@ impl TodoRepo<'_> {
                      WHERE repeat_rule IS NOT NULL AND parent_id IS NULL AND due_date IS NOT NULL \
                      AND datetime(due_date) <= datetime('now', 'localtime') \
                      ORDER BY datetime(due_date) ASC";
-                let mut stmt = conn.prepare(sql).map_err(map_sqlite)?;
-                let rows = stmt.query_map([], row_to_routine).map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, sql, [], row_to_routine)
             })
             .await
     }
@@ -124,15 +110,13 @@ impl TodoRepo<'_> {
     ) -> Result<bool, DbError> {
         self.writer
             .execute(move |conn| {
-                let n = conn
-                    .execute(
-                        "UPDATE todos SET due_date = ?1, status = 'open', progress = 0, \
+                execute_changed(
+                    conn,
+                    "UPDATE todos SET due_date = ?1, status = 'open', progress = 0, \
                          due_reminded = 0, repeat_count = ?2, \
                          updated_at = datetime('now', 'localtime') WHERE id = ?3",
-                        params![next_due, next_count, id],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![next_due, next_count, id],
+                )
             })
             .await
     }

@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use yuuka_core::text::ellipsize_chars;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -366,7 +367,7 @@ impl DeviceHub {
                 device,
                 DeviceEvent::Notification {
                     title: title.to_owned(),
-                    body: truncate_chars(body.trim(), 2000),
+                    body: ellipsize_chars(body.trim(), 2000),
                     bot_id: bot_id.to_owned(),
                 },
             );
@@ -382,7 +383,7 @@ impl DeviceHub {
             user_id,
             DeviceEvent::ChatReply {
                 bot_id: bot_id.to_owned(),
-                preview: truncate_chars(text.trim(), 300),
+                preview: ellipsize_chars(text.trim(), 300),
             },
         );
     }
@@ -532,16 +533,6 @@ impl DeviceHub {
             .remove(id)
             .is_some_and(|p| p.tx.send(result).is_ok())
     }
-}
-
-/// 先頭から `max` 文字（超えたら末尾に「…」）。
-fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_owned();
-    }
-    let mut out: String = s.chars().take(max).collect();
-    out.push('…');
-    out
 }
 
 fn random_hex(len: usize) -> String {
@@ -788,12 +779,6 @@ mod tests {
         let slot = &st.slots["u"];
         assert_eq!(slot.events.len(), MAX_EVENTS);
         assert_eq!(slot.events.front().unwrap().seq, 11);
-    }
-
-    #[test]
-    fn long_text_is_truncated() {
-        assert_eq!(truncate_chars("あいうえお", 3), "あいう…");
-        assert_eq!(truncate_chars("あい", 3), "あい");
     }
 
     #[tokio::test]

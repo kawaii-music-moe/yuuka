@@ -8,7 +8,7 @@
 use rusqlite::{params, OptionalExtension};
 use yuuka_core::DbError;
 use yuuka_core::{BotId, CapabilitySet, UserId};
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_exists, query_opt};
 use yuuka_discord::{
     BotRecord, DecidedRequest, DmMessageRef, MemberDecision, PersonaRecord, ShareRecord,
 };
@@ -127,13 +127,12 @@ pub async fn get_bot(db: &Db, bot_id: &str) -> Result<Option<BotRow>, DbError> {
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 &format!("{BOT_SELECT} WHERE id = ?1"),
                 params![bot_id],
                 map_bot_row,
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -145,15 +144,12 @@ pub async fn get_bot(db: &Db, bot_id: &str) -> Result<Option<BotRow>, DbError> {
 pub async fn list_all_bots(db: &Db) -> Result<Vec<BotRow>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(&format!("{BOT_SELECT} ORDER BY created_at ASC"))
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map([], map_bot_row)
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
-            Ok(rows)
+            query_all(
+                conn,
+                &format!("{BOT_SELECT} ORDER BY created_at ASC"),
+                [],
+                map_bot_row,
+            )
         })
         .await
 }
@@ -166,20 +162,15 @@ pub async fn list_bot_ids_for_user(db: &Db, user_id: &str) -> Result<Vec<String>
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT DISTINCT b.id FROM bots b \
+            query_all(
+                conn,
+                "SELECT DISTINCT b.id FROM bots b \
                      LEFT JOIN bot_shares s ON s.bot_id = b.id AND s.shared_user_id = ?1 AND s.status = 'active' \
                      WHERE b.user_id = ?1 OR b.id = 'system_default' OR s.id IS NOT NULL \
                      ORDER BY b.created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id], |r| r.get::<_, String>(0))
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
-            Ok(rows)
+                params![user_id],
+                |r| r.get::<_, String>(0),
+            )
         })
         .await
 }
@@ -256,13 +247,12 @@ pub async fn get_bot_detail(db: &Db, bot_id: &str) -> Result<Option<BotDetail>, 
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 &format!("{BOT_DETAIL_SELECT} WHERE id = ?1"),
                 params![bot_id],
                 map_bot_detail,
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -290,15 +280,7 @@ pub async fn list_bots_for_user(db: &Db, user_id: &str) -> Result<Vec<BotDetail>
                     AND s.status = 'active' \
                  WHERE (b.user_id = ?1 OR s.id IS NOT NULL) AND b.id != 'system_default' \
                  ORDER BY (b.user_id = ?1) DESC, b.created_at ASC";
-            let mut stmt = conn.prepare(sql).map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id], map_bot_detail)
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            query_all(conn, sql, params![user_id], map_bot_detail)
         })
         .await
 }
@@ -339,10 +321,7 @@ pub async fn delete_bot(db: &Db, bot_id: &str) -> Result<bool, DbError> {
     let bot_id = bot_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute("DELETE FROM bots WHERE id = ?1", params![bot_id])
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            execute_changed(tx, "DELETE FROM bots WHERE id = ?1", params![bot_id])
         })
         .await
 }
@@ -366,16 +345,14 @@ pub async fn update_bot_profile(
     );
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE bots SET name = ?1, \
+            execute_changed(
+                tx,
+                "UPDATE bots SET name = ?1, \
                         name_linked_to_discord = COALESCE(?4, name_linked_to_discord), \
                         discord_avatar_url = COALESCE(?2, discord_avatar_url), \
                         updated_at = datetime('now','localtime') WHERE id = ?3",
-                    params![nm, avatar, bid, name_linked_to_discord],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![nm, avatar, bid, name_linked_to_discord],
+            )
         })
         .await
 }
@@ -447,15 +424,13 @@ pub async fn bot_discord_token(db: &Db, bot_id: &str) -> Result<Option<Encrypted
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let row = conn
-                .query_row(
-                    "SELECT discord_token_encrypted, discord_token_iv, discord_token_tag \
+            let row = query_opt(
+                conn,
+                "SELECT discord_token_encrypted, discord_token_iv, discord_token_tag \
                      FROM bots WHERE id = ?1",
-                    params![bot_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+                params![bot_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
             Ok(row.and_then(read_triplet))
         })
         .await
@@ -469,15 +444,13 @@ pub async fn bot_gemini(db: &Db, bot_id: &str) -> Result<Option<EncryptedTriplet
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let row = conn
-                .query_row(
-                    "SELECT gemini_api_key_encrypted, gemini_api_key_iv, gemini_api_key_tag \
+            let row = query_opt(
+                conn,
+                "SELECT gemini_api_key_encrypted, gemini_api_key_iv, gemini_api_key_tag \
                      FROM bots WHERE id = ?1",
-                    params![bot_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+                params![bot_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
             Ok(row.and_then(read_triplet))
         })
         .await
@@ -543,13 +516,12 @@ pub async fn get_user_modules(
     let (b, u) = (bot_id.to_owned(), user_id.to_owned());
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT enabled_modules FROM bot_user_modules WHERE bot_id = ?1 AND user_id = ?2",
                 params![b, u],
                 |r| r.get::<_, String>(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -671,66 +643,29 @@ pub async fn is_guild_allowed(db: &Db, bot_id: &str, guild_id: &str) -> Result<b
     .await
 }
 
-/// 有効化チャンネルか（メンション不要で応答するチャンネル・Rust 新機能）。
-///
-/// 登録された `(bot_id, guild_id, channel_id)` では、Bot はメンション/返信が無くても応答する。
-/// DM や未登録チャンネルでは false（＝従来どおりメンション必須）。
+/// `(guild_id, channel_id)` が `list` に登録されているか。DM や未登録チャンネルでは false。
 ///
 /// # Errors
 /// 読み取り失敗時 [`DbError`]。
-pub async fn is_channel_enabled(
+pub async fn is_channel_listed(
     db: &Db,
+    list: ChannelList,
     bot_id: &str,
     guild_id: &str,
     channel_id: &str,
 ) -> Result<bool, DbError> {
-    let (bot_id, guild_id, channel_id) = (
+    let (b, g, c) = (
         bot_id.to_owned(),
         guild_id.to_owned(),
         channel_id.to_owned(),
     );
     db.read
         .read(move |conn| {
-            conn.query_row(
-                "SELECT 1 FROM bot_channels WHERE bot_id = ?1 AND guild_id = ?2 AND channel_id = ?3",
-                params![bot_id, guild_id, channel_id],
-                |_| Ok(()),
-            )
-            .optional()
-            .map(|o| o.is_some())
-            .map_err(map_sqlite)
-        })
-        .await
-}
-
-/// 発言禁止チャンネルか（メンション/返信があっても応答しない・Rust 新機能）。
-///
-/// 登録された `(bot_id, guild_id, channel_id)` では、Bot はメンションや返信があっても応答しない。
-/// DM や未登録チャンネルでは false（＝通常判定へ）。
-///
-/// # Errors
-/// 読み取り失敗時 [`DbError`]。
-pub async fn is_channel_muted(
-    db: &Db,
-    bot_id: &str,
-    guild_id: &str,
-    channel_id: &str,
-) -> Result<bool, DbError> {
-    let (bot_id, guild_id, channel_id) = (
-        bot_id.to_owned(),
-        guild_id.to_owned(),
-        channel_id.to_owned(),
-    );
-    db.read
-        .read(move |conn| {
-            conn.query_row(
-                "SELECT 1 FROM bot_muted_channels WHERE bot_id = ?1 AND guild_id = ?2 AND channel_id = ?3",
-                params![bot_id, guild_id, channel_id],
-                |_| Ok(()),
-            )
-            .optional()
-            .map(|o| o.is_some())
-            .map_err(map_sqlite)
+            let sql = format!(
+                "SELECT 1 FROM {} WHERE bot_id = ?1 AND guild_id = ?2 AND channel_id = ?3",
+                list.table()
+            );
+            query_exists(conn, &sql, params![b, g, c])
         })
         .await
 }
@@ -748,14 +683,11 @@ pub async fn is_bot_member(
     let (bot_id, guild_id, user_id) = (bot_id.to_owned(), guild_id.to_owned(), user_id.to_owned());
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_exists(
+                conn,
                 "SELECT 1 FROM bot_members WHERE bot_id = ?1 AND guild_id = ?2 AND user_id = ?3",
                 params![bot_id, guild_id, user_id],
-                |_| Ok(()),
             )
-            .optional()
-            .map(|o| o.is_some())
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -789,10 +721,7 @@ pub async fn is_any_role_allowed(
             for r in &role_ids {
                 binds.push(r);
             }
-            conn.query_row(&sql, binds.as_slice(), |_| Ok(()))
-                .optional()
-                .map(|o| o.is_some())
-                .map_err(map_sqlite)
+            query_exists(conn, &sql, binds.as_slice())
         })
         .await
 }
@@ -836,13 +765,11 @@ pub async fn add_allowed_guild(db: &Db, bot_id: &str, guild_id: &str) -> Result<
     let (b, g) = (bot_id.to_owned(), guild_id.to_owned());
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "INSERT OR IGNORE INTO bot_guilds (bot_id, guild_id) VALUES (?1, ?2)",
-                    params![b, g],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            execute_changed(
+                tx,
+                "INSERT OR IGNORE INTO bot_guilds (bot_id, guild_id) VALUES (?1, ?2)",
+                params![b, g],
+            )
         })
         .await
 }
@@ -855,13 +782,11 @@ pub async fn remove_allowed_guild(db: &Db, bot_id: &str, guild_id: &str) -> Resu
     let (b, g) = (bot_id.to_owned(), guild_id.to_owned());
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "DELETE FROM bot_guilds WHERE bot_id = ?1 AND guild_id = ?2",
-                    params![b, g],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            execute_changed(
+                tx,
+                "DELETE FROM bot_guilds WHERE bot_id = ?1 AND guild_id = ?2",
+                params![b, g],
+            )
         })
         .await
 }
@@ -874,33 +799,44 @@ pub async fn list_allowed_guilds(db: &Db, bot_id: &str) -> Result<Vec<BotGuildRo
     let b = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT bot_id, guild_id, created_at FROM bot_guilds \
+            query_all(
+                conn,
+                "SELECT bot_id, guild_id, created_at FROM bot_guilds \
                      WHERE bot_id = ?1 ORDER BY created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![b], |r| {
+                params![b],
+                |r| {
                     Ok(BotGuildRow {
                         bot_id: r.get(0)?,
                         guild_id: r.get(1)?,
                         created_at: r.get(2)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
 
-// ─── 有効化チャンネル管理（メンション不要で応答・Rust 新機能） ────────────────────
+// ─── チャンネル単位の応答設定（有効化 / 発言禁止・Rust 新機能） ────────────────────
 
-/// `bot_channels` 1 行（メンション不要で応答する有効化チャンネル）。
+/// チャンネル単位の応答設定の一覧。表の形は同じで、意味だけが違う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelList {
+    /// 有効化チャンネル（メンション/返信が無くても応答する）。
+    Enabled,
+    /// 発言禁止チャンネル（メンション/返信があっても応答しない）。
+    Muted,
+}
+
+impl ChannelList {
+    const fn table(self) -> &'static str {
+        match self {
+            Self::Enabled => "bot_channels",
+            Self::Muted => "bot_muted_channels",
+        }
+    }
+}
+
+/// [`ChannelList`] の 1 行。
 #[derive(Debug, Clone)]
 pub struct BotChannelRow {
     pub bot_id: String,
@@ -910,12 +846,13 @@ pub struct BotChannelRow {
     pub created_at: String,
 }
 
-/// 有効化チャンネルを追加（INSERT OR IGNORE）。追加できたら `true`。
+/// チャンネルを `list` へ追加（INSERT OR IGNORE）。追加できたら `true`。
 ///
 /// # Errors
 /// 書き込み失敗時 [`DbError`]。
-pub async fn add_enabled_channel(
+pub async fn add_channel(
     db: &Db,
+    list: ChannelList,
     bot_id: &str,
     guild_id: &str,
     channel_id: &str,
@@ -929,24 +866,23 @@ pub async fn add_enabled_channel(
     );
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "INSERT OR IGNORE INTO bot_channels (bot_id, guild_id, channel_id, added_by) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![b, g, c, by],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            let sql = format!(
+                "INSERT OR IGNORE INTO {} (bot_id, guild_id, channel_id, added_by) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                list.table()
+            );
+            execute_changed(tx, &sql, params![b, g, c, by])
         })
         .await
 }
 
-/// 有効化チャンネルを削除。削除できたら `true`。
+/// チャンネルを `list` から削除。削除できたら `true`。
 ///
 /// # Errors
 /// 書き込み失敗時 [`DbError`]。
-pub async fn remove_enabled_channel(
+pub async fn remove_channel(
     db: &Db,
+    list: ChannelList,
     bot_id: &str,
     guild_id: &str,
     channel_id: &str,
@@ -958,155 +894,41 @@ pub async fn remove_enabled_channel(
     );
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "DELETE FROM bot_channels WHERE bot_id = ?1 AND guild_id = ?2 AND channel_id = ?3",
-                    params![b, g, c],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            let sql = format!(
+                "DELETE FROM {} WHERE bot_id = ?1 AND guild_id = ?2 AND channel_id = ?3",
+                list.table()
+            );
+            execute_changed(tx, &sql, params![b, g, c])
         })
         .await
 }
 
-/// 有効化チャンネル一覧（created_at ASC）。
+/// `list` のチャンネル一覧（created_at ASC）。
 ///
 /// # Errors
 /// 読み取り失敗時 [`DbError`]。
-pub async fn list_enabled_channels(db: &Db, bot_id: &str) -> Result<Vec<BotChannelRow>, DbError> {
+pub async fn list_channels(
+    db: &Db,
+    list: ChannelList,
+    bot_id: &str,
+) -> Result<Vec<BotChannelRow>, DbError> {
     let b = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT bot_id, guild_id, channel_id, added_by, created_at FROM bot_channels \
-                     WHERE bot_id = ?1 ORDER BY created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![b], |r| {
-                    Ok(BotChannelRow {
-                        bot_id: r.get(0)?,
-                        guild_id: r.get(1)?,
-                        channel_id: r.get(2)?,
-                        added_by: r.get(3)?,
-                        created_at: r.get(4)?,
-                    })
+            let sql = format!(
+                "SELECT bot_id, guild_id, channel_id, added_by, created_at FROM {} \
+                 WHERE bot_id = ?1 ORDER BY created_at ASC",
+                list.table()
+            );
+            query_all(conn, &sql, params![b], |r| {
+                Ok(BotChannelRow {
+                    bot_id: r.get(0)?,
+                    guild_id: r.get(1)?,
+                    channel_id: r.get(2)?,
+                    added_by: r.get(3)?,
+                    created_at: r.get(4)?,
                 })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
-        })
-        .await
-}
-
-// ─── 発言禁止チャンネル管理（メンション/返信があっても応答しない・Rust 新機能） ──────
-
-/// `bot_muted_channels` 1 行（発言禁止チャンネル）。
-#[derive(Debug, Clone)]
-pub struct BotMutedChannelRow {
-    pub bot_id: String,
-    pub guild_id: String,
-    pub channel_id: String,
-    pub added_by: String,
-    pub created_at: String,
-}
-
-/// 発言禁止チャンネルを追加（INSERT OR IGNORE）。追加できたら `true`。
-///
-/// # Errors
-/// 書き込み失敗時 [`DbError`]。
-pub async fn add_muted_channel(
-    db: &Db,
-    bot_id: &str,
-    guild_id: &str,
-    channel_id: &str,
-    added_by: &str,
-) -> Result<bool, DbError> {
-    let (b, g, c, by) = (
-        bot_id.to_owned(),
-        guild_id.to_owned(),
-        channel_id.to_owned(),
-        added_by.to_owned(),
-    );
-    db.writer
-        .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "INSERT OR IGNORE INTO bot_muted_channels (bot_id, guild_id, channel_id, added_by) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![b, g, c, by],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
-        })
-        .await
-}
-
-/// 発言禁止チャンネルを削除。削除できたら `true`。
-///
-/// # Errors
-/// 書き込み失敗時 [`DbError`]。
-pub async fn remove_muted_channel(
-    db: &Db,
-    bot_id: &str,
-    guild_id: &str,
-    channel_id: &str,
-) -> Result<bool, DbError> {
-    let (b, g, c) = (
-        bot_id.to_owned(),
-        guild_id.to_owned(),
-        channel_id.to_owned(),
-    );
-    db.writer
-        .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "DELETE FROM bot_muted_channels WHERE bot_id = ?1 AND guild_id = ?2 AND channel_id = ?3",
-                    params![b, g, c],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
-        })
-        .await
-}
-
-/// 発言禁止チャンネル一覧（created_at ASC）。
-///
-/// # Errors
-/// 読み取り失敗時 [`DbError`]。
-pub async fn list_muted_channels(
-    db: &Db,
-    bot_id: &str,
-) -> Result<Vec<BotMutedChannelRow>, DbError> {
-    let b = bot_id.to_owned();
-    db.read
-        .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT bot_id, guild_id, channel_id, added_by, created_at FROM bot_muted_channels \
-                     WHERE bot_id = ?1 ORDER BY created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![b], |r| {
-                    Ok(BotMutedChannelRow {
-                        bot_id: r.get(0)?,
-                        guild_id: r.get(1)?,
-                        channel_id: r.get(2)?,
-                        added_by: r.get(3)?,
-                        created_at: r.get(4)?,
-                    })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            })
         })
         .await
 }
@@ -1130,14 +952,12 @@ pub async fn add_bot_member(
     );
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "INSERT OR IGNORE INTO bot_members (bot_id, guild_id, user_id, added_by) \
+            execute_changed(
+                tx,
+                "INSERT OR IGNORE INTO bot_members (bot_id, guild_id, user_id, added_by) \
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![b, g, u, by],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![b, g, u, by],
+            )
         })
         .await
 }
@@ -1155,13 +975,11 @@ pub async fn remove_bot_member(
     let (b, g, u) = (bot_id.to_owned(), guild_id.to_owned(), user_id.to_owned());
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "DELETE FROM bot_members WHERE bot_id = ?1 AND guild_id = ?2 AND user_id = ?3",
-                    params![b, g, u],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            execute_changed(
+                tx,
+                "DELETE FROM bot_members WHERE bot_id = ?1 AND guild_id = ?2 AND user_id = ?3",
+                params![b, g, u],
+            )
         })
         .await
 }
@@ -1174,14 +992,12 @@ pub async fn list_bot_members(db: &Db, bot_id: &str) -> Result<Vec<BotMemberRow>
     let b = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT bot_id, guild_id, user_id, added_by, created_at FROM bot_members \
+            query_all(
+                conn,
+                "SELECT bot_id, guild_id, user_id, added_by, created_at FROM bot_members \
                      WHERE bot_id = ?1 ORDER BY created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![b], |r| {
+                params![b],
+                |r| {
                     Ok(BotMemberRow {
                         bot_id: r.get(0)?,
                         guild_id: r.get(1)?,
@@ -1189,13 +1005,8 @@ pub async fn list_bot_members(db: &Db, bot_id: &str) -> Result<Vec<BotMemberRow>
                         added_by: r.get(3)?,
                         created_at: r.get(4)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
@@ -1221,14 +1032,12 @@ pub async fn add_allowed_role(
     );
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "INSERT OR IGNORE INTO bot_roles (bot_id, guild_id, role_id, role_name, added_by) \
+            execute_changed(
+                tx,
+                "INSERT OR IGNORE INTO bot_roles (bot_id, guild_id, role_id, role_name, added_by) \
                      VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![b, g, r, name, by],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![b, g, r, name, by],
+            )
         })
         .await
 }
@@ -1246,13 +1055,11 @@ pub async fn remove_allowed_role(
     let (b, g, r) = (bot_id.to_owned(), guild_id.to_owned(), role_id.to_owned());
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "DELETE FROM bot_roles WHERE bot_id = ?1 AND guild_id = ?2 AND role_id = ?3",
-                    params![b, g, r],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            execute_changed(
+                tx,
+                "DELETE FROM bot_roles WHERE bot_id = ?1 AND guild_id = ?2 AND role_id = ?3",
+                params![b, g, r],
+            )
         })
         .await
 }
@@ -1265,14 +1072,12 @@ pub async fn list_allowed_roles(db: &Db, bot_id: &str) -> Result<Vec<BotRoleRow>
     let b = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT bot_id, guild_id, role_id, role_name, added_by, created_at \
+            query_all(
+                conn,
+                "SELECT bot_id, guild_id, role_id, role_name, added_by, created_at \
                      FROM bot_roles WHERE bot_id = ?1 ORDER BY created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![b], |r| {
+                params![b],
+                |r| {
                     Ok(BotRoleRow {
                         bot_id: r.get(0)?,
                         guild_id: r.get(1)?,
@@ -1281,13 +1086,8 @@ pub async fn list_allowed_roles(db: &Db, bot_id: &str) -> Result<Vec<BotRoleRow>
                         added_by: r.get(4)?,
                         created_at: r.get(5)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
@@ -1302,15 +1102,13 @@ pub async fn bot_guild_note(db: &Db, bot_id: &str, guild_id: &str) -> Result<Str
     let (bot_id, guild_id) = (bot_id.to_owned(), guild_id.to_owned());
     db.read
         .read(move |conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT content FROM bot_guild_notes WHERE bot_id = ?1 AND guild_id = ?2",
-                    params![bot_id, guild_id],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?
-                .unwrap_or_default())
+            Ok(query_opt(
+                conn,
+                "SELECT content FROM bot_guild_notes WHERE bot_id = ?1 AND guild_id = ?2",
+                params![bot_id, guild_id],
+                |r| r.get::<_, String>(0),
+            )?
+            .unwrap_or_default())
         })
         .await
 }
@@ -1349,15 +1147,13 @@ pub async fn bot_user_note(db: &Db, bot_id: &str, user_id: &str) -> Result<Strin
     let (bot_id, user_id) = (bot_id.to_owned(), user_id.to_owned());
     db.read
         .read(move |conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT content FROM bot_context_notes WHERE bot_id = ?1 AND user_id = ?2",
-                    params![bot_id, user_id],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?
-                .unwrap_or_default())
+            Ok(query_opt(
+                conn,
+                "SELECT content FROM bot_context_notes WHERE bot_id = ?1 AND user_id = ?2",
+                params![bot_id, user_id],
+                |r| r.get::<_, String>(0),
+            )?
+            .unwrap_or_default())
         })
         .await
 }
@@ -1384,13 +1180,12 @@ pub async fn config_owner_for_bot(db: &Db, speaker_user_id: &str, bot_id: &str) 
 pub async fn persona_prompt_by_id(db: &Db, persona_id: i64) -> Result<Option<String>, DbError> {
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT prompt FROM personas WHERE id = ?1",
                 params![persona_id],
                 |r| r.get::<_, String>(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -1478,14 +1273,12 @@ pub async fn submit_member_request(
     db.writer
         .transaction(move |tx| {
             // Bot 存在 + system_default 除外 + owner 判定。owner/name は承認 DM（Node sendMemberRequestDM）にも使う。
-            let bot: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT user_id, name FROM bots WHERE id = ?1",
-                    params![bot_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let bot: Option<(String, String)> = query_opt(
+                tx,
+                "SELECT user_id, name FROM bots WHERE id = ?1",
+                params![bot_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
             let Some((owner, bot_name)) = bot.filter(|_| bot_id != "system_default") else {
                 return Ok(deny_submit(
                     SubmitDeny::BotNotFound,
@@ -1499,15 +1292,11 @@ pub async fn submit_member_request(
                 ));
             }
             // 既にメンバー。
-            let is_member = tx
-                .query_row(
-                    "SELECT 1 FROM bot_members WHERE bot_id = ?1 AND guild_id = ?2 AND user_id = ?3",
-                    params![bot_id, guild_id, applicant],
-                    |_| Ok(()),
-                )
-                .optional()
-                .map_err(map_sqlite)?
-                .is_some();
+            let is_member = query_exists(
+                tx,
+                "SELECT 1 FROM bot_members WHERE bot_id = ?1 AND guild_id = ?2 AND user_id = ?3",
+                params![bot_id, guild_id, applicant],
+            )?;
             if is_member {
                 return Ok(deny_submit(
                     SubmitDeny::AlreadyMember,
@@ -1515,15 +1304,13 @@ pub async fn submit_member_request(
                 ));
             }
             // 既存申請（pending は二重申請不可・却下/承認済みは pending へ戻す）。
-            let existing: Option<(i64, String)> = tx
-                .query_row(
-                    "SELECT id, status FROM bot_member_requests \
+            let existing: Option<(i64, String)> = query_opt(
+                tx,
+                "SELECT id, status FROM bot_member_requests \
                      WHERE bot_id = ?1 AND guild_id = ?2 AND user_id = ?3",
-                    params![bot_id, guild_id, applicant],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+                params![bot_id, guild_id, applicant],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
             let trimmed_note = note
                 .as_deref()
                 .map(str::trim)
@@ -1604,58 +1391,50 @@ pub async fn decide_member_request(
     let actor = actor.to_owned();
     db.writer
         .transaction(move |tx| {
-            let req = tx
-                .query_row(
-                    "SELECT bot_id, guild_id, user_id, status, note, applicant_label, guild_label, \
+            let req = query_opt(
+                tx,
+                "SELECT bot_id, guild_id, user_id, status, note, applicant_label, guild_label, \
                      dm_channel_id, dm_message_id FROM bot_member_requests WHERE id = ?1",
-                    params![request_id],
-                    |r| {
-                        let dm_channel: Option<String> = r.get("dm_channel_id")?;
-                        let dm_message: Option<String> = r.get("dm_message_id")?;
-                        Ok(RequestToDecide {
-                            bot_id: r.get("bot_id")?,
-                            guild_id: r.get("guild_id")?,
-                            applicant: r.get("user_id")?,
-                            status: r.get("status")?,
-                            note: r.get("note")?,
-                            applicant_label: r.get("applicant_label")?,
-                            guild_label: r.get("guild_label")?,
-                            dm: dm_channel.zip(dm_message).map(|(channel_id, message_id)| {
-                                DmMessageRef {
-                                    channel_id,
-                                    message_id,
-                                }
-                            }),
-                        })
-                    },
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+                params![request_id],
+                |r| {
+                    let dm_channel: Option<String> = r.get("dm_channel_id")?;
+                    let dm_message: Option<String> = r.get("dm_message_id")?;
+                    Ok(RequestToDecide {
+                        bot_id: r.get("bot_id")?,
+                        guild_id: r.get("guild_id")?,
+                        applicant: r.get("user_id")?,
+                        status: r.get("status")?,
+                        note: r.get("note")?,
+                        applicant_label: r.get("applicant_label")?,
+                        guild_label: r.get("guild_label")?,
+                        dm: dm_channel.zip(dm_message).map(|(channel_id, message_id)| {
+                            DmMessageRef {
+                                channel_id,
+                                message_id,
+                            }
+                        }),
+                    })
+                },
+            )?;
             let Some(req) = req else {
                 return Ok(deny_decide(DecideDeny::NotFound, "申請が見つかりません。"));
             };
             // Bot と owner。
-            let bot: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT user_id, name FROM bots WHERE id = ?1",
-                    params![req.bot_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let bot: Option<(String, String)> = query_opt(
+                tx,
+                "SELECT user_id, name FROM bots WHERE id = ?1",
+                params![req.bot_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
             let Some((owner, bot_name)) = bot else {
                 return Ok(deny_decide(DecideDeny::NotFound, "Botが見つかりません。"));
             };
             // owner or admin のみ。
-            let is_admin = tx
-                .query_row(
-                    "SELECT 1 FROM users WHERE id = ?1 AND role = 'admin' LIMIT 1",
-                    params![actor],
-                    |_| Ok(()),
-                )
-                .optional()
-                .map_err(map_sqlite)?
-                .is_some();
+            let is_admin = query_exists(
+                tx,
+                "SELECT 1 FROM users WHERE id = ?1 AND role = 'admin' LIMIT 1",
+                params![actor],
+            )?;
             if owner != actor && !is_admin {
                 return Ok(deny_decide(
                     DecideDeny::Forbidden,
@@ -1792,13 +1571,12 @@ fn row_to_member_request(row: &rusqlite::Row) -> rusqlite::Result<MemberRequestR
 pub async fn get_member_request(db: &Db, id: i64) -> Result<Option<MemberRequestRow>, DbError> {
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT * FROM bot_member_requests WHERE id = ?1",
                 params![id],
                 row_to_member_request,
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -1814,19 +1592,12 @@ pub async fn list_member_requests_by_user(
     let uid = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT * FROM bot_member_requests WHERE user_id = ?1 ORDER BY created_at DESC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid], row_to_member_request)
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            query_all(
+                conn,
+                "SELECT * FROM bot_member_requests WHERE user_id = ?1 ORDER BY created_at DESC",
+                params![uid],
+                row_to_member_request,
+            )
         })
         .await
 }
@@ -1842,35 +1613,20 @@ pub async fn list_member_requests_for_bot(
 ) -> Result<Vec<MemberRequestRow>, DbError> {
     let (bid, st) = (bot_id.to_owned(), status.map(str::to_owned));
     db.read
-        .read(move |conn| {
-            let mut out = Vec::new();
-            if let Some(st) = st {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT * FROM bot_member_requests WHERE bot_id = ?1 AND status = ?2 \
+        .read(move |conn| match st {
+            Some(st) => query_all(
+                conn,
+                "SELECT * FROM bot_member_requests WHERE bot_id = ?1 AND status = ?2 \
                          ORDER BY created_at DESC",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![bid, st], row_to_member_request)
-                    .map_err(map_sqlite)?;
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-            } else {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT * FROM bot_member_requests WHERE bot_id = ?1 ORDER BY created_at DESC",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![bid], row_to_member_request)
-                    .map_err(map_sqlite)?;
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-            }
-            Ok(out)
+                params![bid, st],
+                row_to_member_request,
+            ),
+            None => query_all(
+                conn,
+                "SELECT * FROM bot_member_requests WHERE bot_id = ?1 ORDER BY created_at DESC",
+                params![bid],
+                row_to_member_request,
+            ),
         })
         .await
 }
@@ -1883,17 +1639,12 @@ pub async fn list_bots_owned_by(db: &Db, user_id: &str) -> Result<Vec<(String, S
     let uid = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT id, name FROM bots WHERE user_id = ?1 ORDER BY created_at ASC")
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid], |r| Ok((r.get(0)?, r.get(1)?)))
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            query_all(
+                conn,
+                "SELECT id, name FROM bots WHERE user_id = ?1 ORDER BY created_at ASC",
+                params![uid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
         })
         .await
 }
@@ -1905,7 +1656,8 @@ pub async fn list_bots_owned_by(db: &Db, user_id: &str) -> Result<Vec<(String, S
 pub async fn get_share(db: &Db, share_id: i64) -> Result<Option<ShareRecord>, DbError> {
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT bot_id, shared_user_id, status FROM bot_shares WHERE id = ?1",
                 params![share_id],
                 |r| {
@@ -1916,8 +1668,6 @@ pub async fn get_share(db: &Db, share_id: i64) -> Result<Option<ShareRecord>, Db
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -1949,14 +1699,12 @@ pub async fn revoke_share(db: &Db, bot_id: &str, shared_user: &str) -> Result<bo
     let (bot_id, shared_user) = (bot_id.to_owned(), shared_user.to_owned());
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE bot_shares SET status = 'revoked', updated_at = datetime('now','localtime') \
+            execute_changed(
+                tx,
+                "UPDATE bot_shares SET status = 'revoked', updated_at = datetime('now','localtime') \
                      WHERE bot_id = ?1 AND shared_user_id = ?2",
-                    params![bot_id, shared_user],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![bot_id, shared_user],
+            )
         })
         .await
 }
@@ -2028,17 +1776,12 @@ pub async fn list_shares_for_bot(db: &Db, bot_id: &str) -> Result<Vec<BotShareRo
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT * FROM bot_shares WHERE bot_id = ?1 ORDER BY created_at ASC")
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![bot_id], row_to_bot_share)
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            query_all(
+                conn,
+                "SELECT * FROM bot_shares WHERE bot_id = ?1 ORDER BY created_at ASC",
+                params![bot_id],
+                row_to_bot_share,
+            )
         })
         .await
 }
@@ -2051,13 +1794,12 @@ pub async fn get_username(db: &Db, discord_id: &str) -> Result<Option<String>, D
     let uid = discord_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT username FROM users WHERE id = ?1",
                 params![uid],
                 |r| r.get::<_, String>(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -2072,7 +1814,8 @@ pub async fn get_public_persona(
 ) -> Result<Option<PersonaRecord>, DbError> {
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT id, name FROM personas WHERE id = ?1 AND is_public = 1",
                 params![persona_id],
                 |r| {
@@ -2082,8 +1825,6 @@ pub async fn get_public_persona(
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -2098,13 +1839,12 @@ pub async fn get_persona_owner_public(
 ) -> Result<Option<(String, bool)>, DbError> {
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT owner_id, is_public FROM personas WHERE id = ?1",
                 params![persona_id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0)),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -2121,14 +1861,12 @@ pub async fn set_bot_persona(
     let bot_id = bot_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE bots SET persona_id = ?1, updated_at = datetime('now','localtime') \
+            execute_changed(
+                tx,
+                "UPDATE bots SET persona_id = ?1, updated_at = datetime('now','localtime') \
                      WHERE id = ?2",
-                    params![persona_id, bot_id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![persona_id, bot_id],
+            )
         })
         .await
 }
@@ -2141,13 +1879,12 @@ pub async fn set_bot_persona(
 pub async fn get_public_persona_name(db: &Db, persona_id: i64) -> Result<Option<String>, DbError> {
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT name FROM personas WHERE id = ?1 AND is_public = 1",
                 params![persona_id],
                 |r| r.get::<_, String>(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -2165,14 +1902,12 @@ pub async fn set_bot_recommended_persona(
     let bot_id = bot_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE bots SET recommended_persona_id = ?1, \
+            execute_changed(
+                tx,
+                "UPDATE bots SET recommended_persona_id = ?1, \
                      updated_at = datetime('now','localtime') WHERE id = ?2",
-                    params![persona_id, bot_id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![persona_id, bot_id],
+            )
         })
         .await
 }
@@ -2238,14 +1973,12 @@ pub async fn import_persona(db: &Db, user_id: &str, persona_id: i64) -> Result<b
     let user_id = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let source: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT name, prompt FROM personas WHERE id = ?1 AND is_public = 1",
-                    params![persona_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let source: Option<(String, String)> = query_opt(
+                tx,
+                "SELECT name, prompt FROM personas WHERE id = ?1 AND is_public = 1",
+                params![persona_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
             let Some((name, prompt)) = source else {
                 return Ok(false);
             };
@@ -2264,24 +1997,14 @@ pub async fn import_persona(db: &Db, user_id: &str, persona_id: i64) -> Result<b
 /// 1 引数 EXISTS 判定。
 async fn exists(db: &Db, sql: &'static str, arg: String) -> Result<bool, DbError> {
     db.read
-        .read(move |conn| {
-            conn.query_row(sql, params![arg], |_| Ok(()))
-                .optional()
-                .map(|o| o.is_some())
-                .map_err(map_sqlite)
-        })
+        .read(move |conn| query_exists(conn, sql, params![arg]))
         .await
 }
 
 /// 2 引数 EXISTS 判定。
 async fn exists2(db: &Db, sql: &'static str, a: String, b: String) -> Result<bool, DbError> {
     db.read
-        .read(move |conn| {
-            conn.query_row(sql, params![a, b], |_| Ok(()))
-                .optional()
-                .map(|o| o.is_some())
-                .map_err(map_sqlite)
-        })
+        .read(move |conn| query_exists(conn, sql, params![a, b]))
         .await
 }
 

@@ -19,11 +19,10 @@
 //! [`NullBackupRunner`] へ縮退し、走査はするが実行は常に失敗（Node の Google 未連携時と同じ非致命）。
 
 use async_trait::async_trait;
-use jiff::civil::DateTime;
-use jiff::tz::TimeZone;
 use jiff::{SignedDuration, ZonedDateTime};
+use yuuka_core::datetime::db_to_local;
 use yuuka_core::{CrossUserAccess, DbError};
-use yuuka_db::map_sqlite;
+use yuuka_db::query_all;
 use yuuka_web::Db;
 
 use crate::context::ServiceContext;
@@ -135,19 +134,12 @@ fn is_due(state: &UserBackupState, now: &ZonedDateTime) -> bool {
     let Some(last_run_raw) = state.last_run_at.as_deref().filter(|s| !s.is_empty()) else {
         return true; // 未実行（lastRun=0）は常に due。
     };
-    let Some(last_run) = parse_local_datetime(last_run_raw) else {
+    // Node は `new Date(lastRunAt.replace(" ", "T"))`。空白/T 区切りの両方を許容する。
+    let Some(last_run) = db_to_local(&last_run_raw.replace('T', " ")) else {
         // 解釈不能な last_run は「未実行」とみなし due（Node は NaN の減算＝due 側に倒れる）。
         return true;
     };
     now.duration_since(&last_run) >= interval
-}
-
-/// DB 文字列（`'YYYY-MM-DD HH:MM:SS'` または `'...T...'`）をローカル日時に解釈する。
-fn parse_local_datetime(raw: &str) -> Option<ZonedDateTime> {
-    // Node は `new Date(lastRunAt.replace(" ", "T"))`。空白/T の両方を許容する。
-    let normalized = raw.replace(' ', "T");
-    let naive = DateTime::strptime("%Y-%m-%dT%H:%M:%S", &normalized).ok()?;
-    naive.to_zoned_datetime(TimeZone::system()).ok()
 }
 
 /// 全ユーザーのバックアップ設定を横断で読む（Node `listAllUserIds` + `getUserBackupConfig` を 1 クエリに）。
@@ -164,27 +156,20 @@ async fn list_backup_states(
 ) -> Result<Vec<UserBackupState>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, backup_enabled, backup_interval_hours, backup_last_run_at \
+            query_all(
+                conn,
+                "SELECT id, backup_enabled, backup_interval_hours, backup_last_run_at \
                      FROM users WHERE backup_enabled = 1 ORDER BY created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map([], |r| {
+                [],
+                |r| {
                     Ok(UserBackupState {
                         user_id: r.get(0)?,
                         enabled: r.get::<_, i64>(1)? != 0,
                         interval_hours: r.get(2)?,
                         last_run_at: r.get(3)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }

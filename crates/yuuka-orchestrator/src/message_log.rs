@@ -6,7 +6,7 @@
 
 use rusqlite::{params, OptionalExtension};
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{context_floor, map_sqlite, query_all, query_opt};
 use yuuka_discord::ReplyAncestor;
 use yuuka_web::Db;
 
@@ -106,29 +106,6 @@ pub async fn get_bot_usage_series(
             })
         })
         .await
-}
-
-/// 秘書コンテキストのリセット境界キー（Node `contextFloorKey`）。**Discord 専用**（後方互換のため
-/// 無変更で維持・`source` 導入前からの既存境界をそのまま引き継ぐ）。
-fn context_floor_key(user_id: &str, bot_id: &str) -> String {
-    format!("context_floor:{bot_id}:{user_id}")
-}
-
-/// owner DM（汎用モード）のリセット境界キー（Node `botDmContextFloorKey`）。秘書と floor を分けて
-/// 互いのリセットが干渉しないようにする（SQLite の行自体は `guild_id IS NULL` で秘書と共有）。
-fn bot_dm_context_floor_key(user_id: &str, bot_id: &str) -> String {
-    format!("context_floor:{bot_id}:dm:{user_id}")
-}
-
-/// PWA コンテキストのリセット境界キー（issue #33/#38: Discord とは別軸で管理する）。
-///
-/// Node の `source` 導入（8/14 merge bb97bae）は `contextKey`/`contextFloorKey` を
-/// `` `${botId}:${source}` `` で束ねたのに対し `clearContext` だけ据え置きのままで、書き込み/読み出しと
-/// リセットのキーが食い違って「リセットしても消えない」バグ（issue #38）を生んだ。Rust では
-/// **読み出し（[`recent_pwa_context`]）とリセット（[`clear_pwa_context`]）が必ずこの同じ関数を経由する**
-/// ようにして、同種のキー不一致を構造的に起こせなくする。
-fn pwa_context_floor_key(user_id: &str, bot_id: &str) -> String {
-    format!("context_floor:{bot_id}:pwa:{user_id}")
 }
 
 /// 送受信メッセージを `message_logs` へ記録する（Node `addMessageLog`・`guild_id = NULL` = 秘書/DM・
@@ -236,7 +213,7 @@ pub async fn recent_context(
         db,
         user_id,
         bot_id,
-        context_floor_key(user_id, bot_id),
+        context_floor::secretary_key(user_id, bot_id),
         "discord",
         limit,
     )
@@ -245,7 +222,7 @@ pub async fn recent_context(
 
 /// PWA コンテキスト（`guild_id IS NULL`・`source='pwa'`・PWA floor）を古い順に取得する（issue #33）。
 ///
-/// [`pwa_context_floor_key`] を [`clear_pwa_context`] と共有するため、書き込み/読み出しとリセットの
+/// [`context_floor::pwa_key`] を [`clear_pwa_context`] と共有するため、書き込み/読み出しとリセットの
 /// キーが食い違う心配がない（issue #38 の Node バグの再発防止）。
 ///
 /// # Errors
@@ -260,7 +237,7 @@ pub async fn recent_pwa_context(
         db,
         user_id,
         bot_id,
-        pwa_context_floor_key(user_id, bot_id),
+        context_floor::pwa_key(user_id, bot_id),
         "pwa",
         limit,
     )
@@ -283,7 +260,7 @@ pub async fn recent_bot_dm_context(
         db,
         user_id,
         bot_id,
-        bot_dm_context_floor_key(user_id, bot_id),
+        context_floor::bot_dm_key(user_id, bot_id),
         "discord",
         limit,
     )
@@ -305,38 +282,31 @@ async fn recent_context_with_floor(
     db.read
         .read(move |conn| {
             // floor（無ければ 0・非数値も 0）。
-            let floor: i64 = conn
-                .query_row(
-                    "SELECT value FROM system_settings WHERE key = ?1",
-                    params![floor_key],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?
-                .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(0);
+            let floor: i64 = query_opt(
+                conn,
+                "SELECT value FROM system_settings WHERE key = ?1",
+                params![floor_key],
+                |r| r.get::<_, String>(0),
+            )?
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
 
-            let mut stmt = conn
-                .prepare(
-                    "SELECT role, content FROM ( \
+            query_all(
+                conn,
+                "SELECT role, content FROM ( \
                        SELECT id, role, content FROM message_logs \
                        WHERE user_id = ?1 AND bot_id = ?2 AND id > ?3 AND guild_id IS NULL \
                          AND source = ?5 AND is_notice = 0 \
                        ORDER BY id DESC LIMIT ?4 \
                      ) ORDER BY id ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id, bot_id, floor, limit, source], |r| {
+                params![user_id, bot_id, floor, limit, source],
+                |r| {
                     Ok(ContextEntry {
                         role: r.get::<_, String>(0)?,
                         content: r.get::<_, String>(1)?,
                     })
-                })
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
-            Ok(rows)
+                },
+            )
         })
         .await
 }
@@ -416,19 +386,17 @@ pub async fn list_pwa_messages_filtered(
     };
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, role, content, created_at, rich_content, is_notification FROM ( \
+            let mut rows = query_all(
+                conn,
+                "SELECT id, role, content, created_at, rich_content, is_notification FROM ( \
                        SELECT id, role, content, created_at, rich_content, is_notification \
                        FROM message_logs \
                        WHERE user_id = ?1 AND bot_id = ?2 AND source = 'pwa' \
                          AND created_at >= ?4 AND created_at < ?5 AND id > ?6 \
                        ORDER BY id DESC LIMIT ?3 \
                      ) ORDER BY id ASC",
-                )
-                .map_err(map_sqlite)?;
-            let mut rows = stmt
-                .query_map(params![user_id, bot_id, limit, start, end, after_id], |r| {
+                params![user_id, bot_id, limit, start, end, after_id],
+                |r| {
                     Ok(PwaMessageRow {
                         id: r.get::<_, i64>(0)?,
                         role: r.get::<_, String>(1)?,
@@ -438,10 +406,8 @@ pub async fn list_pwa_messages_filtered(
                         attachments: Vec::new(),
                         notification: r.get::<_, i64>(5)? != 0,
                     })
-                })
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
+                },
+            )?;
 
             // 添付は行ごとの小さな別クエリで補完する（PWA 履歴は高々 200 件・N+1 でも実害の無い
             // 規模。read プールの同一コネクション内で完結させ、追加の往復コストを増やさない）。
@@ -484,19 +450,14 @@ pub async fn list_pwa_message_days(
     let limit = limit.clamp(1, 3660);
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT DISTINCT date(created_at) AS day FROM message_logs \
+            query_all(
+                conn,
+                "SELECT DISTINCT date(created_at) AS day FROM message_logs \
                      WHERE user_id = ?1 AND bot_id = ?2 AND source = 'pwa' AND date(created_at) IS NOT NULL \
                      ORDER BY day DESC LIMIT ?3",
-                )
-                .map_err(map_sqlite)?;
-            let days = stmt
-                .query_map(params![user_id, bot_id, limit], |r| r.get::<_, String>(0))
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
-            Ok(days)
+                params![user_id, bot_id, limit],
+                |r| r.get::<_, String>(0),
+            )
         })
         .await
 }
@@ -739,9 +700,9 @@ pub async fn fail_orphaned_pwa_turns(db: &Db, content: &str) -> Result<usize, Db
             .writer
             .transaction(move |tx| {
                 let orphans = {
-                    let mut stmt = tx
-                        .prepare(
-                            "SELECT t.user_id, t.bot_id \
+                    let rows = query_all(
+                        tx,
+                        "SELECT t.user_id, t.bot_id \
                              FROM ( \
                                SELECT user_id, bot_id, MAX(id) AS last_id FROM message_logs \
                                WHERE source = 'pwa' AND is_notification = 0 \
@@ -750,15 +711,9 @@ pub async fn fail_orphaned_pwa_turns(db: &Db, content: &str) -> Result<usize, Db
                              JOIN message_logs m ON m.id = t.last_id \
                              WHERE m.role = 'user' \
                              LIMIT ?1",
-                        )
-                        .map_err(map_sqlite)?;
-                    let rows = stmt
-                        .query_map(params![ORPHAN_SWEEP_BATCH], |r| {
-                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                        })
-                        .map_err(map_sqlite)?
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(map_sqlite)?;
+                        params![ORPHAN_SWEEP_BATCH],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )?;
                     rows
                 };
                 for (user_id, bot_id) in &orphans {
@@ -798,7 +753,8 @@ pub async fn get_pwa_attachment_for_user(
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT a.name, a.mime_type, a.bytes \
                  FROM message_attachments a \
                  JOIN message_logs m ON m.id = a.message_log_id \
@@ -812,8 +768,6 @@ pub async fn get_pwa_attachment_for_user(
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -931,27 +885,22 @@ pub async fn recent_guild_context(
     let channel_id = channel_id.map(str::to_owned);
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT role, content FROM ( \
+            query_all(
+                conn,
+                "SELECT role, content FROM ( \
                        SELECT id, role, content FROM message_logs \
                        WHERE bot_id = ?1 AND guild_id = ?2 \
                          AND (?4 IS NULL OR channel_id = ?4) \
                        ORDER BY id DESC LIMIT ?3 \
                      ) ORDER BY id ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![bot_id, guild_id, limit, channel_id], |r| {
+                params![bot_id, guild_id, limit, channel_id],
+                |r| {
                     Ok(ContextEntry {
                         role: r.get::<_, String>(0)?,
                         content: r.get::<_, String>(1)?,
                     })
-                })
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
-            Ok(rows)
+                },
+            )
         })
         .await
 }
@@ -962,65 +911,30 @@ pub async fn recent_guild_context(
 /// # Errors
 /// 書き込み失敗時 [`DbError`]。
 pub async fn clear_context(db: &Db, user_id: &str, bot_id: &str) -> Result<(), DbError> {
-    let floor_key = context_floor_key(user_id, bot_id);
+    let floor_key = context_floor::secretary_key(user_id, bot_id);
     let (user_id, bot_id) = (user_id.to_owned(), bot_id.to_owned());
     db.writer
-        .transaction(move |tx| {
-            let max_id: Option<i64> = tx
-                .query_row(
-                    "SELECT MAX(id) FROM message_logs WHERE user_id = ?1 AND bot_id = ?2",
-                    params![user_id, bot_id],
-                    |r| r.get::<_, Option<i64>>(0),
-                )
-                .map_err(map_sqlite)?;
-            if let Some(max_id) = max_id {
-                tx.execute(
-                    "INSERT INTO system_settings (key, value) VALUES (?1, ?2) \
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, \
-                     updated_at = datetime('now', 'localtime')",
-                    params![floor_key, max_id.to_string()],
-                )
-                .map_err(map_sqlite)?;
-            }
-            Ok(())
-        })
+        .transaction(move |tx| context_floor::advance(tx, &floor_key, &user_id, &bot_id, None))
         .await
 }
 
 /// PWA コンテキストをリセットする（issue #33/#38）。[`clear_context`] の PWA 版で、境界キーは
-/// 必ず [`pwa_context_floor_key`]（[`recent_pwa_context`] と共有）を使う。
+/// 必ず [`context_floor::pwa_key`]（[`recent_pwa_context`] と共有）を使う。
 ///
 /// Node の bug（issue #38）は、コンテキストを `source` 別キーへ分けた際に `clearContext` だけ
 /// 旧キーのまま据え置かれ、リセットが何も消さなくなった。Rust では読み出し・リセットが同じ
-/// `pwa_context_floor_key` 関数を経由するため、この種のキー不一致は構造的に起こらない。
+/// `context_floor::pwa_key` 関数を経由するため、この種のキー不一致は構造的に起こらない。
 ///
 /// # Errors
 /// 書き込み失敗時 [`DbError`]。
 pub async fn clear_pwa_context(db: &Db, user_id: &str, bot_id: &str) -> Result<(), DbError> {
-    let floor_key = pwa_context_floor_key(user_id, bot_id);
+    let floor_key = context_floor::pwa_key(user_id, bot_id);
     let (user_id, bot_id) = (user_id.to_owned(), bot_id.to_owned());
+    // PWA（`source='pwa'`）の最大 id のみを境界にする（Discord 側の id が pwa より新しくても
+    // 巻き込まない・[`recent_pwa_context`] が `source='pwa'` で絞るのと対称）。
     db.writer
         .transaction(move |tx| {
-            // PWA (`source='pwa'`) の最大 id のみを境界にする（Discord 側の id が pwa より新しくても
-            // 巻き込まない・[`recent_pwa_context`] が `source='pwa'` で絞るのと対称）。
-            let max_id: Option<i64> = tx
-                .query_row(
-                    "SELECT MAX(id) FROM message_logs \
-                     WHERE user_id = ?1 AND bot_id = ?2 AND source = 'pwa'",
-                    params![user_id, bot_id],
-                    |r| r.get::<_, Option<i64>>(0),
-                )
-                .map_err(map_sqlite)?;
-            if let Some(max_id) = max_id {
-                tx.execute(
-                    "INSERT INTO system_settings (key, value) VALUES (?1, ?2) \
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, \
-                     updated_at = datetime('now', 'localtime')",
-                    params![floor_key, max_id.to_string()],
-                )
-                .map_err(map_sqlite)?;
-            }
-            Ok(())
+            context_floor::advance(tx, &floor_key, &user_id, &bot_id, Some("pwa"))
         })
         .await
 }
@@ -1043,23 +957,16 @@ pub async fn count_bot_daily_usage(
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT date(created_at) AS date, COUNT(*) AS count FROM message_logs \
+            query_all(
+                conn,
+                "SELECT date(created_at) AS date, COUNT(*) AS count FROM message_logs \
                      WHERE bot_id = ?1 AND role = 'user' AND created_at >= date('now', 'localtime', ?2) \
                      GROUP BY date(created_at) ORDER BY date DESC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![bot_id, modifier], |r| {
+                params![bot_id, modifier],
+                |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
@@ -1126,9 +1033,9 @@ pub async fn reply_chain(
         return Ok(Vec::new());
     };
     let floor_key = if bot_dm {
-        bot_dm_context_floor_key(user_id, bot_id)
+        context_floor::bot_dm_key(user_id, bot_id)
     } else {
-        context_floor_key(user_id, bot_id)
+        context_floor::secretary_key(user_id, bot_id)
     };
     let (user_id, bot_id) = (user_id.to_owned(), bot_id.to_owned());
     let (guild_id, channel_id) = (guild_id.map(str::to_owned), channel_id.map(str::to_owned));
@@ -1139,13 +1046,12 @@ pub async fn reply_chain(
             let floor: i64 = if guild_id.is_some() {
                 0
             } else {
-                conn.query_row(
+                query_opt(
+                    conn,
                     "SELECT value FROM system_settings WHERE key = ?1",
                     params![floor_key],
                     |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?
+                )?
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(0)
             };

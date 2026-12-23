@@ -4,11 +4,12 @@
 //! 「user_id/bot_id 無しクエリ」を型で不能化する。読みは [`ReadPool`]、書きは
 //! [`WriterHandle`]（BEGIN IMMEDIATE）へ送る。金銭データのためスコープを厳守する。
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Row};
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
-use yuuka_db::scope_keys;
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{
+    execute_changed, map_sqlite, query_all, query_opt, scope_keys, ReadPool, WriterHandle,
+};
 use yuuka_web::Db;
 
 use crate::dto::{
@@ -75,15 +76,7 @@ impl<'a> ExpenseRepo<'a> {
                      WHERE user_id = ?1 AND bot_id = ?2 \
                      ORDER BY date DESC, created_at DESC, id DESC LIMIT ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, DEFAULT_LIMIT], row_to_expense)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid, DEFAULT_LIMIT], row_to_expense)
             })
             .await
     }
@@ -110,15 +103,7 @@ impl<'a> ExpenseRepo<'a> {
                      WHERE user_id = ?1 AND bot_id = ?2 AND date LIKE ?3 \
                      ORDER BY date DESC, created_at DESC, id DESC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, like], row_to_expense)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid, like], row_to_expense)
             })
             .await
     }
@@ -135,14 +120,7 @@ impl<'a> ExpenseRepo<'a> {
                     "SELECT {EXPENSE_COLUMNS} FROM expenses \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, uid, bid], row_to_expense)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, uid, bid], row_to_expense)
             })
             .await
     }
@@ -225,9 +203,9 @@ impl<'a> ExpenseRepo<'a> {
         let updated = self
             .writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "UPDATE expenses SET \
+                execute_changed(
+                    tx,
+                    "UPDATE expenses SET \
                            amount = COALESCE(?4, amount), \
                            category = COALESCE(?5, category), \
                            memo = COALESCE(?6, memo), \
@@ -235,20 +213,18 @@ impl<'a> ExpenseRepo<'a> {
                            time = COALESCE(?8, time), \
                            type = COALESCE(?9, type) \
                          WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                        params![
-                            id,
-                            uid,
-                            bid,
-                            update.amount,
-                            update.category,
-                            update.memo,
-                            update.date,
-                            update.time,
-                            update.r#type,
-                        ],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![
+                        id,
+                        uid,
+                        bid,
+                        update.amount,
+                        update.category,
+                        update.memo,
+                        update.date,
+                        update.time,
+                        update.r#type,
+                    ],
+                )
             })
             .await?;
         if !updated {
@@ -265,13 +241,11 @@ impl<'a> ExpenseRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM expenses WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(
+                    tx,
+                    "DELETE FROM expenses WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
+                    params![id, uid, bid],
+                )
             })
             .await
     }
@@ -344,28 +318,21 @@ impl<'a> ExpenseRepo<'a> {
         let etype = etype.to_owned();
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT category, SUM(amount) AS total, COUNT(*) AS count \
+                query_all(
+                    conn,
+                    "SELECT category, SUM(amount) AS total, COUNT(*) AS count \
                          FROM expenses \
                          WHERE user_id = ?1 AND bot_id = ?2 AND type = ?3 AND date LIKE ?4 \
                          GROUP BY category ORDER BY total DESC",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, etype, like], |row| {
+                    params![uid, bid, etype, like],
+                    |row| {
                         Ok(CategoryTotal {
                             category: row.get("category")?,
                             total: row.get("total")?,
                             count: row.get("count")?,
                         })
-                    })
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    },
+                )
             })
             .await
     }
@@ -406,30 +373,23 @@ impl<'a> ExpenseRepo<'a> {
         let rows: Vec<MonthlyTrendPoint> = self
             .read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT substr(date, 1, 7) AS month, \
+                query_all(
+                    conn,
+                    "SELECT substr(date, 1, 7) AS month, \
                                 COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income, \
                                 COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense \
                          FROM expenses \
                          WHERE user_id = ?1 AND bot_id = ?2 AND substr(date, 1, 7) >= ?3 \
                          GROUP BY month",
-                    )
-                    .map_err(map_sqlite)?;
-                let mapped = stmt
-                    .query_map(params![uid, bid, oldest], |row| {
+                    params![uid, bid, oldest],
+                    |row| {
                         Ok(MonthlyTrendPoint {
                             month: row.get("month")?,
                             income: row.get("income")?,
                             expense: row.get("expense")?,
                         })
-                    })
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in mapped {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    },
+                )
             })
             .await?;
 
@@ -459,20 +419,13 @@ impl<'a> ExpenseRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT category, limit_amount FROM budget_limits \
+                query_all(
+                    conn,
+                    "SELECT category, limit_amount FROM budget_limits \
                          WHERE user_id = ?1 AND bot_id = ?2 ORDER BY category",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], row_to_budget_limit)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    params![uid, bid],
+                    row_to_budget_limit,
+                )
             })
             .await
     }
@@ -516,14 +469,12 @@ impl<'a> ExpenseRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM budget_limits \
+                execute_changed(
+                    tx,
+                    "DELETE FROM budget_limits \
                          WHERE user_id = ?1 AND bot_id = ?2 AND category = ?3",
-                        params![uid, bid, category],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![uid, bid, category],
+                )
             })
             .await
     }
@@ -546,14 +497,7 @@ impl<'a> ExpenseRepo<'a> {
                     "SELECT {PLAN_COLUMNS} FROM planned_payments \
                      WHERE user_id = ?1 AND bot_id = ?2 AND id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![uid, bid, id], row_to_plan)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![uid, bid, id], row_to_plan)
             })
             .await
     }
@@ -588,15 +532,7 @@ impl<'a> ExpenseRepo<'a> {
                          ORDER BY due_date ASC, id ASC"
                     )
                 };
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], row_to_plan)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid], row_to_plan)
             })
             .await
     }
@@ -708,18 +644,12 @@ impl<'a> ExpenseRepo<'a> {
                                   - julianday(date(COALESCE(?3, date('now','localtime'))))) ASC, \
                               ABS(amount - ?7) ASC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(
-                        params![uid, bid, date, category, lower, upper, amount],
-                        row_to_plan,
-                    )
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(
+                    conn,
+                    &sql,
+                    params![uid, bid, date, category, lower, upper, amount],
+                    row_to_plan,
+                )
             })
             .await
     }
@@ -984,16 +914,14 @@ fn cancel_linked_reminder(
     bid: &str,
     plan_id: i64,
 ) -> Result<Option<i64>, DbError> {
-    let reminder_id: Option<i64> = tx
-        .query_row(
-            "SELECT linked_reminder_id FROM planned_payments \
+    let reminder_id: Option<i64> = query_opt(
+        tx,
+        "SELECT linked_reminder_id FROM planned_payments \
              WHERE user_id = ?1 AND bot_id = ?2 AND id = ?3",
-            params![uid, bid, plan_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(map_sqlite)?
-        .flatten();
+        params![uid, bid, plan_id],
+        |r| r.get(0),
+    )?
+    .flatten();
     let Some(reminder_id) = reminder_id else {
         return Ok(None);
     };

@@ -1,16 +1,14 @@
 //! ルートハンドラ（Phase 1 増分1: `/api/me` のみ。以降の増分で拡張）。
 
 use axum::extract::State;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rusqlite::{params, OptionalExtension};
-use serde_json::json;
-use yuuka_db::map_sqlite;
+use rusqlite::params;
+use yuuka_db::query_opt;
 use yuuka_types::{Envelope, MeData, Role, SessionUser};
 
 use crate::auth::AuthenticatedUser;
-use crate::error::ApiError;
+use crate::error::{not_found, ApiError};
 use crate::state::AppState;
 
 /// `GET /api/me`（auth: user）。認証済みユーザーと規約 URL を返す。
@@ -28,13 +26,12 @@ pub async fn me(user: AuthenticatedUser, State(state): State<AppState>) -> Respo
         .db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT username, role FROM users WHERE id = ?1",
                 params![lookup_id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
     {
@@ -44,11 +41,7 @@ pub async fn me(user: AuthenticatedUser, State(state): State<AppState>) -> Respo
 
     let Some((username, role)) = row else {
         // ユーザー消失 → 404（Node と同一メッセージ・`{success:false,message}`）。
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "success": false, "message": "ユーザーが見つかりません。" })),
-        )
-            .into_response();
+        return not_found("ユーザーが見つかりません。");
     };
 
     // legal URL は system_settings（admin 保存値）を優先し、無ければ config へ（Node publicLegalUrls）。

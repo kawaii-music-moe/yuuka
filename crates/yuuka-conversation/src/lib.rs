@@ -10,9 +10,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Value};
+use yuuka_core::text::ellipsize_chars;
 use yuuka_core::tool::FunctionDeclaration;
+use yuuka_core::tool_args::arg_str;
 use yuuka_core::{DbError, Tool, ToolContext, ToolError, ToolExposure, ToolName, ToolOutcome};
-use yuuka_db::map_sqlite;
+use yuuka_db::query_all;
 use yuuka_web::Db;
 
 /// 検索ヒット 1 件（LLM へ返す最小フィールド）。
@@ -73,9 +75,9 @@ impl Tool for SummarizeConversationTopicTool {
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutcome, ToolError> {
-        let keyword = opt_str(&args, "keyword");
-        let from = opt_str(&args, "from");
-        let to = opt_str(&args, "to");
+        let keyword = arg_str(&args, "keyword");
+        let from = arg_str(&args, "from");
+        let to = arg_str(&args, "to");
 
         if keyword.is_none() && from.is_none() && to.is_none() {
             return Ok(ToolOutcome::from_payload(json!({
@@ -115,7 +117,7 @@ impl Tool for SummarizeConversationTopicTool {
                 json!({
                     "role": r.role,
                     "created_at": r.created_at,
-                    "content": truncate_chars(&r.content, 1000),
+                    "content": ellipsize_chars(&r.content, 1000),
                 })
             })
             .collect();
@@ -220,21 +222,13 @@ pub async fn search_messages(
                 }
             };
 
-            let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
-                    Ok(MessageHit {
-                        role: r.get(0)?,
-                        content: r.get(1)?,
-                        created_at: r.get(2)?,
-                    })
+            query_all(conn, &sql, rusqlite::params_from_iter(binds.iter()), |r| {
+                Ok(MessageHit {
+                    role: r.get(0)?,
+                    content: r.get(1)?,
+                    created_at: r.get(2)?,
                 })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            })
         })
         .await
 }
@@ -274,25 +268,6 @@ fn escape_like(s: &str) -> String {
         out.push(ch);
     }
     out
-}
-
-/// 文字数で切り詰め、超過時は末尾に `…`（Node `truncateContent`）。
-fn truncate_chars(content: &str, max: usize) -> String {
-    if content.chars().count() <= max {
-        content.to_owned()
-    } else {
-        let head: String = content.chars().take(max).collect();
-        format!("{head}…")
-    }
-}
-
-/// trim 後空でない文字列（無ければ `None`）。
-fn opt_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 #[cfg(test)]

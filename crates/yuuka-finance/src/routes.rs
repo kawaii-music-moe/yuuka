@@ -17,13 +17,16 @@ use std::sync::Arc;
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::json;
+use yuuka_core::text::group_thousands;
 use yuuka_core::{cron_util, WebError};
 use yuuka_types::{EmptyData, Envelope};
+use yuuka_web::error::{bad_request, forbidden, not_found, status_json};
+use yuuka_web::response::json_ok;
 use yuuka_web::{resolve_scope, ApiError, AppState, AuthenticatedUser, Db, ScopeError, ScopedJson};
 
 use crate::dto::{
@@ -100,14 +103,6 @@ struct UploadReceiptInput {
     additional_text: Option<String>,
 }
 
-fn receipt_error(status: StatusCode, message: &str) -> Response {
-    (
-        status,
-        Json(json!({ "success": false, "message": message })),
-    )
-        .into_response()
-}
-
 async fn upload_receipt(
     user: AuthenticatedUser,
     State(db): State<Db>,
@@ -118,21 +113,17 @@ async fn upload_receipt(
     let mime = body.mime_type.unwrap_or_default();
     let mime = match yuuka_core::receipt_image::validate(&image, &mime) {
         Ok(mime) => mime,
-        Err(message) => return receipt_error(StatusCode::BAD_REQUEST, message),
+        Err(message) => return bad_request(message),
     };
 
     // 取引の下書きはユーザーの Bot にだけ置く。未指定・system_default は 403、アクセス不可は 404
     // （システム Bot へは落とさない・issue #141）。
     let bot_id = match resolve_scope(&user.0, &db, body.bot_id.as_deref()).await {
         Ok(scope) => scope.bot_id().as_str().to_owned(),
-        Err(ScopeError::BotRequired) => {
-            return receipt_error(StatusCode::FORBIDDEN, "Bot を選択してください。")
-        }
-        Err(ScopeError::BotNotFound) => {
-            return receipt_error(StatusCode::NOT_FOUND, "Bot が見つかりません。")
-        }
+        Err(ScopeError::BotRequired) => return forbidden("Bot を選択してください。"),
+        Err(ScopeError::BotNotFound) => return not_found("Bot が見つかりません。"),
         Err(ScopeError::Db(_)) => {
-            return receipt_error(StatusCode::INTERNAL_SERVER_ERROR, "処理に失敗しました。")
+            return status_json(StatusCode::INTERNAL_SERVER_ERROR, "処理に失敗しました。")
         }
     };
 
@@ -142,15 +133,11 @@ async fn upload_receipt(
         .parse_receipt(&bot_id, &user.0.user_id, &image, &mime, additional)
         .await
     {
-        Ok(response) => (
-            StatusCode::OK,
-            Json(json!({ "success": true, "response": response })),
-        )
-            .into_response(),
+        Ok(response) => json_ok(json!({ "success": true, "response": response })),
         // レート超過はコスト増幅 DoS 対策の 429（Node `rateLimitMessage`）。
-        Err(ReceiptError::RateLimited(msg)) => receipt_error(StatusCode::TOO_MANY_REQUESTS, &msg),
+        Err(ReceiptError::RateLimited(msg)) => status_json(StatusCode::TOO_MANY_REQUESTS, &msg),
         // Gemini vision 未配線（縮退）。Node は上流エラーで 500 に落ちるが、明示 503 で伝える。
-        Err(ReceiptError::Unavailable) => receipt_error(
+        Err(ReceiptError::Unavailable) => status_json(
             StatusCode::SERVICE_UNAVAILABLE,
             "レシートの解析に失敗しました。",
         ),
@@ -239,7 +226,7 @@ async fn set_budget_limit(
     let message = format!(
         "{} の予算上限を ¥{} に設定しました。",
         input.category,
-        format_thousands(input.limit_amount)
+        group_thousands(input.limit_amount)
     );
     Ok(Json(Envelope::ok_with_message(EmptyData {}, message)))
 }
@@ -407,22 +394,4 @@ fn pick_nonempty(value: Option<&str>) -> Option<String> {
         Some(s) if !s.is_empty() => Some(s.to_owned()),
         _ => None,
     }
-}
-
-/// 整数を 3 桁区切りにする（Node `Number.prototype.toLocaleString()` の桁区切り相当）。
-///
-/// 予算上限設定メッセージの `¥50,000` 等を Node と一致させる。非負整数のみを扱う
-/// （呼び出し側で `limit_amount >= 0` を検証済み）。
-fn format_thousands(n: i64) -> String {
-    let digits = n.to_string();
-    let len = digits.len();
-    let mut out = String::with_capacity(len + len / 3);
-    for (i, ch) in digits.chars().enumerate() {
-        let remaining = len - i;
-        if i != 0 && remaining.is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
 }

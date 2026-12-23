@@ -10,7 +10,9 @@
 //! - DDL 所有権は Rust 側に移行済み。`refinery` による前方専用マイグレーションを
 //!   適用する（[`schema::run_migrations`]）。
 
+pub mod context_floor;
 pub mod pool;
+pub mod query;
 pub mod schema;
 pub mod snapshot;
 #[cfg(any(test, feature = "test-support"))]
@@ -18,6 +20,7 @@ pub mod test_support;
 pub mod writer;
 
 pub use pool::{open_conn, ReadPool};
+pub use query::{execute_changed, query_all, query_exists, query_opt};
 pub use schema::run_migrations;
 pub use snapshot::snapshot;
 pub use writer::WriterHandle;

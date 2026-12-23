@@ -22,6 +22,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use yuuka_core::WebError;
 use yuuka_types::{EmptyData, Envelope};
+use yuuka_web::error::{bad_request, forbidden, not_found, status_json};
+use yuuka_web::response::{json_ok, ok_message, outcome_message};
 use yuuka_web::{resolve_scope, ApiError, AppState, AuthenticatedUser, Db, ScopedJson};
 
 use crate::dto::{Persona, PersonaData, PersonaListData, SavePersona, PERSONA_MAX_LENGTH};
@@ -139,22 +141,14 @@ async fn marketplace_get(
         return not_found_public();
     };
     match PersonaRepo::new(&db).get_public(id).await {
-        Ok(Some(persona)) => (
-            StatusCode::OK,
-            Json(json!({ "success": true, "persona": persona })),
-        )
-            .into_response(),
+        Ok(Some(persona)) => json_ok(json!({ "success": true, "persona": persona })),
         Ok(None) => not_found_public(),
         Err(_) => internal_error(),
     }
 }
 
 fn not_found_public() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "success": false, "message": "公開ペルソナが見つかりません。" })),
-    )
-        .into_response()
+    not_found("公開ペルソナが見つかりません。")
 }
 
 #[derive(Debug, Deserialize)]
@@ -198,11 +192,7 @@ async fn import_persona(
                 "ペルソナ「{}」をインポートしました。「適用」すると会話に反映されます。",
                 persona.name
             );
-            (
-                StatusCode::OK,
-                Json(json!({ "success": true, "persona": persona, "message": message })),
-            )
-                .into_response()
+            json_ok(json!({ "success": true, "persona": persona, "message": message }))
         }
         Ok(None) => (
             StatusCode::NOT_FOUND,
@@ -217,20 +207,15 @@ async fn import_persona(
 }
 
 fn internal_error() -> Response {
-    (
+    status_json(
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "success": false, "message": "内部エラーが発生しました。" })),
+        "内部エラーが発生しました。",
     )
-        .into_response()
 }
 
 /// id が整数でない/欠落時の 400（Node `!Number.isInteger(id)` 分岐・import/publish 共通）。
 fn missing_id() -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({ "success": false, "message": "id は必須です。" })),
-    )
-        .into_response()
+    bad_request("id は必須です。")
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,20 +248,12 @@ async fn activate_persona(
     };
     if cleared {
         return match repo.set_active(&scope, None).await {
-            Ok(()) => (
-                StatusCode::OK,
-                Json(json!({ "success": true, "message": "デフォルトペルソナに戻しました。" })),
-            )
-                .into_response(),
+            Ok(()) => ok_message("デフォルトペルソナに戻しました。"),
             Err(_) => internal_error(),
         };
     }
     let Some(id) = as_int_id(input.id) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "success": false, "message": "id が不正です。" })),
-        )
-            .into_response();
+        return bad_request("id が不正です。");
     };
     // 自分のペルソナのみ適用できる（`get` は owner-scoped＝他人/不在は None → 403）。
     let persona = match repo.get(&scope, id).await {
@@ -284,21 +261,13 @@ async fn activate_persona(
         Err(_) => return internal_error(),
     };
     let Some(persona) = persona else {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "success": false, "message": "自分のペルソナのみ適用できます。" })),
-        )
-            .into_response();
+        return forbidden("自分のペルソナのみ適用できます。");
     };
     match repo.set_active(&scope, Some(id)).await {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(json!({
-                "success": true,
-                "message": format!("ペルソナ「{}」を適用しました。", persona.name)
-            })),
-        )
-            .into_response(),
+        Ok(()) => json_ok(json!({
+            "success": true,
+            "message": format!("ペルソナ「{}」を適用しました。", persona.name)
+        })),
         Err(_) => internal_error(),
     }
 }
@@ -346,11 +315,7 @@ async fn publish_persona(
             } else {
                 "ペルソナが見つからないか、所有者ではありません。"
             };
-            (
-                StatusCode::OK,
-                Json(json!({ "success": ok, "message": message })),
-            )
-                .into_response()
+            outcome_message(ok, message)
         }
         Err(_) => internal_error(),
     }

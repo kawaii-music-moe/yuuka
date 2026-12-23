@@ -412,7 +412,7 @@ impl Tool for DeleteDayPlanBlockTool {
 #[cfg(test)]
 mod tests {
 
-    use yuuka_test_support::TestDb;
+    use yuuka_test_support::{find_tool as find, TestDb};
 
     use rusqlite::Connection;
     use yuuka_core::{BotId, UserId, UserScope};
@@ -446,13 +446,6 @@ mod tests {
 
     fn scope(user: &str) -> UserScope {
         UserScope::new(UserId::new(user), BotId::system_default())
-    }
-
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
     }
 
     #[tokio::test]

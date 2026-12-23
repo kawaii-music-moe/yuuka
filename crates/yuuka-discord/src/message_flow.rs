@@ -348,9 +348,6 @@ async fn assistant_flow(deps: &FlowDeps, rt: &RuntimeBot, bot: &BotRecord, messa
         status: status.clone(),
         delivery,
     };
-    let discord_msg_id = Some(message.id.get().to_string());
-    let reply_to_msg_id = reference_message_id(&message);
-    let channel_id = Some(message.channel_id.get().to_string());
 
     let result: Result<TurnReply, TurnError> = if let Some(att) = audio {
         match fetch_inline_media(&att, "audio/ogg").await {
@@ -363,17 +360,7 @@ async fn assistant_flow(deps: &FlowDeps, rt: &RuntimeBot, bot: &BotRecord, messa
                 let chat = IncomingChat {
                     text,
                     audio: Some(media),
-                    discord_msg_id,
-                    reply_to_msg_id,
-                    reply_chain: resolve_reply_chain(
-                        deps,
-                        &message,
-                        reference.as_ref(),
-                        rt.bot_user_id,
-                    )
-                    .await,
-                    channel_id,
-                    ..IncomingChat::default()
+                    ..incoming_chat(deps, rt, &message, reference.as_ref()).await
                 };
                 dispatch_assistant(deps, rt, is_dm, guild_id.as_ref(), speaker, chat, &handles)
                     .await
@@ -386,17 +373,7 @@ async fn assistant_flow(deps: &FlowDeps, rt: &RuntimeBot, bot: &BotRecord, messa
                 let chat = IncomingChat {
                     text: full_text.clone(),
                     image: Some(media),
-                    discord_msg_id,
-                    reply_to_msg_id,
-                    reply_chain: resolve_reply_chain(
-                        deps,
-                        &message,
-                        reference.as_ref(),
-                        rt.bot_user_id,
-                    )
-                    .await,
-                    channel_id,
-                    ..IncomingChat::default()
+                    ..incoming_chat(deps, rt, &message, reference.as_ref()).await
                 };
                 dispatch_assistant(deps, rt, is_dm, guild_id.as_ref(), speaker, chat, &handles)
                     .await
@@ -406,12 +383,7 @@ async fn assistant_flow(deps: &FlowDeps, rt: &RuntimeBot, bot: &BotRecord, messa
     } else if !full_text.trim().is_empty() {
         let chat = IncomingChat {
             text: full_text.clone(),
-            discord_msg_id,
-            reply_to_msg_id,
-            reply_chain: resolve_reply_chain(deps, &message, reference.as_ref(), rt.bot_user_id)
-                .await,
-            channel_id,
-            ..IncomingChat::default()
+            ..incoming_chat(deps, rt, &message, reference.as_ref()).await
         };
         dispatch_assistant(deps, rt, is_dm, guild_id.as_ref(), speaker, chat, &handles).await
     } else if addressed {
@@ -438,6 +410,23 @@ async fn assistant_flow(deps: &FlowDeps, rt: &RuntimeBot, bot: &BotRecord, messa
     drop(typing);
     status(BotStatus::Idle);
     finish_reply(deps, &message, result, /* skip_silent */ true, &stream).await;
+}
+
+/// 受信メッセージの出所（メッセージ ID・返信先・チャンネル・返信元チェーン）だけを埋めた
+/// [`IncomingChat`]。本文と添付は経路ごとに呼び出し側で重ねる。
+async fn incoming_chat(
+    deps: &FlowDeps,
+    rt: &RuntimeBot,
+    message: &Message,
+    reference: Option<&RefInfo>,
+) -> IncomingChat {
+    IncomingChat {
+        discord_msg_id: Some(message.id.get().to_string()),
+        reply_to_msg_id: reference_message_id(message),
+        reply_chain: resolve_reply_chain(deps, message, reference, rt.bot_user_id).await,
+        channel_id: Some(message.channel_id.get().to_string()),
+        ..IncomingChat::default()
+    }
 }
 
 /// アシスタントの DM/ギルド分岐（現行 `processBotDmMessage` / `processGuildMessage`）。
@@ -540,9 +529,6 @@ async fn secretary_flow(deps: &FlowDeps, rt: &RuntimeBot, bot: &BotRecord, messa
         typing.handle(),
         Arc::clone(&stream),
     );
-    let discord_msg_id = Some(message.id.get().to_string());
-    let reply_to_msg_id = reference_message_id(&message);
-    let channel_id = Some(message.channel_id.get().to_string());
 
     // Only the current message's authenticated author can supply saveable attachments.
     // Reference images remain context only; their bytes never enter the save catalog.
@@ -567,17 +553,7 @@ async fn secretary_flow(deps: &FlowDeps, rt: &RuntimeBot, bot: &BotRecord, messa
                     text: instruction,
                     audio: Some(media),
                     timeline_attachments,
-                    discord_msg_id,
-                    reply_to_msg_id,
-                    reply_chain: resolve_reply_chain(
-                        deps,
-                        &message,
-                        reference.as_ref(),
-                        rt.bot_user_id,
-                    )
-                    .await,
-                    channel_id,
-                    ..IncomingChat::default()
+                    ..incoming_chat(deps, rt, &message, reference.as_ref()).await
                 };
                 deps.processor
                     .process_secretary(&rt.bot_id, &author, chat, status.clone(), delivery.clone())
@@ -605,17 +581,7 @@ async fn secretary_flow(deps: &FlowDeps, rt: &RuntimeBot, bot: &BotRecord, messa
                 let chat = IncomingChat {
                     text: text.clone(),
                     timeline_attachments,
-                    discord_msg_id,
-                    reply_to_msg_id,
-                    reply_chain: resolve_reply_chain(
-                        deps,
-                        &message,
-                        reference.as_ref(),
-                        rt.bot_user_id,
-                    )
-                    .await,
-                    channel_id,
-                    ..IncomingChat::default()
+                    ..incoming_chat(deps, rt, &message, reference.as_ref()).await
                 };
                 deps.processor
                     .parse_receipt(
@@ -635,12 +601,7 @@ async fn secretary_flow(deps: &FlowDeps, rt: &RuntimeBot, bot: &BotRecord, messa
         let chat = IncomingChat {
             text: full_text.clone(),
             timeline_attachments,
-            discord_msg_id,
-            reply_to_msg_id,
-            reply_chain: resolve_reply_chain(deps, &message, reference.as_ref(), rt.bot_user_id)
-                .await,
-            channel_id,
-            ..IncomingChat::default()
+            ..incoming_chat(deps, rt, &message, reference.as_ref()).await
         };
         deps.processor
             .process_secretary(&rt.bot_id, &author, chat, status.clone(), delivery.clone())

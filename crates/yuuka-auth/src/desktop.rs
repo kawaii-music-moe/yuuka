@@ -5,9 +5,9 @@
 //! 2. `users` から username/role を解決（無ければ無効）。
 //! 3. `last_used_at` を現在時刻へ touch（スライディング更新）。
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use yuuka_core::AuthError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_types::{Role, SessionUser};
 use yuuka_web::Db;
 
@@ -27,7 +27,8 @@ pub async fn verify(
     let row: Option<(i64, String)> = db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT id, user_id FROM desktop_tokens \
                  WHERE token_hash = ?1 AND revoked = 0 \
                    AND datetime(COALESCE(last_used_at, created_at), '+' || ?2 || ' days') \
@@ -35,8 +36,6 @@ pub async fn verify(
                 params![hash, ttl_days],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
         .map_err(|_| AuthError::Backend)?;
@@ -49,13 +48,12 @@ pub async fn verify(
     let user: Option<(String, String)> = db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT username, role FROM users WHERE id = ?1",
                 params![uid],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
         .map_err(|_| AuthError::Backend)?;
@@ -136,15 +134,13 @@ pub async fn list_for_user(
     let uid = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, device_name, token_hash, created_at, last_used_at, client \
+            query_all(
+                conn,
+                "SELECT id, device_name, token_hash, created_at, last_used_at, client \
                      FROM desktop_tokens WHERE user_id = ?1 AND revoked = 0 \
                      ORDER BY COALESCE(last_used_at, created_at) DESC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid], |row| {
+                params![uid],
+                |row| {
                     Ok(DesktopTokenInfo {
                         id: row.get(0)?,
                         device_name: row.get(1)?,
@@ -153,13 +149,8 @@ pub async fn list_for_user(
                         last_used_at: row.get(4)?,
                         client: row.get(5)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
@@ -173,14 +164,12 @@ pub async fn revoke(db: &Db, id: i64, user_id: &str) -> Result<bool, yuuka_core:
     let uid = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE desktop_tokens SET revoked = 1 \
+            execute_changed(
+                tx,
+                "UPDATE desktop_tokens SET revoked = 1 \
                      WHERE id = ?1 AND user_id = ?2 AND revoked = 0",
-                    params![id, uid],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![id, uid],
+            )
         })
         .await
 }

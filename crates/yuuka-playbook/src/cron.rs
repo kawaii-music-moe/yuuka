@@ -7,7 +7,7 @@
 
 use rusqlite::{params, Row};
 use yuuka_core::{CrossUserAccess, DbError};
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all};
 
 use crate::repo::PlaybookRepo;
 
@@ -45,13 +45,7 @@ impl PlaybookRepo<'_> {
                     "SELECT {ENABLED_COLUMNS} FROM playbook_schedules \
                      WHERE enabled = 1 ORDER BY id ASC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt.query_map([], row_to_due).map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, [], row_to_due)
             })
             .await
     }

@@ -8,8 +8,9 @@
 use rusqlite::{params, Row};
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
-use yuuka_db::scope_keys;
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{
+    execute_changed, map_sqlite, query_all, query_opt, scope_keys, ReadPool, WriterHandle,
+};
 use yuuka_web::Db;
 
 use crate::dto::{NewReminder, Reminder};
@@ -66,15 +67,7 @@ impl<'a> ReminderRepo<'a> {
                          ORDER BY trigger_at ASC, id ASC"
                     )
                 };
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], row_to_reminder)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid], row_to_reminder)
             })
             .await
     }
@@ -91,14 +84,7 @@ impl<'a> ReminderRepo<'a> {
                     "SELECT {REMINDER_COLUMNS} FROM reminders \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, uid, bid], row_to_reminder)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, uid, bid], row_to_reminder)
             })
             .await
     }
@@ -172,14 +158,12 @@ impl<'a> ReminderRepo<'a> {
         let changed = self
             .writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "UPDATE reminders SET status = 'cancelled' \
+                execute_changed(
+                    tx,
+                    "UPDATE reminders SET status = 'cancelled' \
                          WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3 AND status = 'pending'",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![id, uid, bid],
+                )
             })
             .await?;
         if changed {
@@ -197,13 +181,11 @@ impl<'a> ReminderRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM reminders WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(
+                    tx,
+                    "DELETE FROM reminders WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
+                    params![id, uid, bid],
+                )
             })
             .await
     }

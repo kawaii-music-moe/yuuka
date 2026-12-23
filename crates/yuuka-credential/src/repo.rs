@@ -12,7 +12,7 @@
 use rusqlite::{params, Row};
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt, ReadPool, WriterHandle};
 use yuuka_web::Db;
 
 use crate::dto::Credential;
@@ -50,15 +50,7 @@ impl<'a> CredentialRepo<'a> {
                     "SELECT {CREDENTIAL_COLUMNS} FROM credentials \
                      WHERE user_id = ?1 ORDER BY service_name ASC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid], row_to_credential)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid], row_to_credential)
             })
             .await
     }
@@ -82,14 +74,7 @@ impl<'a> CredentialRepo<'a> {
                     "SELECT {CREDENTIAL_COLUMNS} FROM credentials \
                      WHERE user_id = ?1 AND service_name = ?2"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![uid, svc], row_to_credential)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![uid, svc], row_to_credential)
             })
             .await
     }
@@ -105,13 +90,11 @@ impl<'a> CredentialRepo<'a> {
         let svc = normalize_service_name(service_name);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM credentials WHERE user_id = ?1 AND service_name = ?2",
-                        params![uid, svc],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(
+                    tx,
+                    "DELETE FROM credentials WHERE user_id = ?1 AND service_name = ?2",
+                    params![uid, svc],
+                )
             })
             .await
     }
@@ -124,16 +107,12 @@ impl<'a> CredentialRepo<'a> {
         let uid = user_id.to_owned();
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare("SELECT salt FROM users WHERE id = ?1")
-                    .map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![uid], |row| row.get::<_, String>(0))
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(v) => Ok(Some(v.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(
+                    conn,
+                    "SELECT salt FROM users WHERE id = ?1",
+                    params![uid],
+                    |row| row.get::<_, String>(0),
+                )
             })
             .await
     }
@@ -190,14 +169,12 @@ impl<'a> CredentialRepo<'a> {
         let svc = normalize_service_name(service_name);
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT username, url, encrypted_password, iv, auth_tag FROM credentials \
+                query_opt(
+                    conn,
+                    "SELECT username, url, encrypted_password, iv, auth_tag FROM credentials \
                          WHERE user_id = ?1 AND service_name = ?2",
-                    )
-                    .map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![uid, svc], |row| {
+                    params![uid, svc],
+                    |row| {
                         Ok((
                             row.get(0)?,
                             row.get(1)?,
@@ -205,12 +182,8 @@ impl<'a> CredentialRepo<'a> {
                             row.get(3)?,
                             row.get(4)?,
                         ))
-                    })
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(v) => Ok(Some(v.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                    },
+                )
             })
             .await
     }

@@ -11,6 +11,7 @@
 //! 秘書ターンの systemInstruction への注入（`yuuka-orchestrator/src/context_note.rs`）は読み取り専用で、
 //! 失敗時に空へ縮退する別の用途なので、ここを経由しない。
 
+use yuuka_core::text::group_thousands;
 use yuuka_core::{DbError, UserScope};
 use yuuka_web::{Db, DomainError};
 
@@ -103,28 +104,11 @@ fn check_length(content: &str) -> Result<usize, DomainError> {
     if length > CONTEXT_NOTE_MAX_LENGTH {
         return Err(DomainError::Invalid(format!(
             "コンテキストノートは{}文字以内です（現在: {}文字）",
-            format_thousands(CONTEXT_NOTE_MAX_LENGTH),
-            format_thousands(length),
+            group_thousands(CONTEXT_NOTE_MAX_LENGTH),
+            group_thousands(length),
         )));
     }
     Ok(length)
-}
-
-/// 整数を 3 桁区切りにする（Node `Number.prototype.toLocaleString()` の桁区切り相当）。
-///
-/// コンテキストノート上限メッセージの `10,000` 等を Node と一致させるため。
-pub(crate) fn format_thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let len = digits.len();
-    let mut out = String::with_capacity(len + len / 3);
-    for (i, ch) in digits.chars().enumerate() {
-        // 残り桁数が 3 の倍数になる境界（先頭を除く）でカンマを置く。
-        if i != 0 && (len - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 /// `birthday` の形式検証（`'YYYY-MM-DD'` または `'--MM-DD'`）。Node `isValidBirthday` 相当。
@@ -193,14 +177,6 @@ mod tests {
                 if m == "コンテキストノートは10,000文字以内です（現在: 10,002文字）"
         ));
         assert_eq!(check_length(&"a".repeat(10_000)).unwrap(), 10_000);
-    }
-
-    #[test]
-    fn thousands_separator() {
-        assert_eq!(format_thousands(0), "0");
-        assert_eq!(format_thousands(999), "999");
-        assert_eq!(format_thousands(10_000), "10,000");
-        assert_eq!(format_thousands(1_234_567), "1,234,567");
     }
 
     #[tokio::test]

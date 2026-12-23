@@ -6,17 +6,18 @@
 //! ときだけ可能（`Authorization: Bearer` を sha256 して `token_hash` と突き合わせる）。
 //! レスポンス形は Node `sendJson` にバイト単位で合わせる。
 
-use yuuka_web::error::{server_error, status_json};
-
 use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::{header, HeaderMap};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use yuuka_web::error::{bad_request, not_found, server_error};
+use yuuka_web::response::json_ok;
 use yuuka_web::{AppState, AuthenticatedUser, Db};
 
 use crate::{desktop, sha256_hex};
+use yuuka_core::text::parse_int_prefix;
 
 /// 端末管理ルータ（`AppState` 上でマージされる・supervisor の domain merge に載る）。
 pub fn routes() -> Router<AppState> {
@@ -50,11 +51,7 @@ async fn list_devices(
             })
         })
         .collect();
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "devices": devices })),
-    )
-        .into_response()
+    json_ok(json!({ "success": true, "devices": devices }))
 }
 
 async fn revoke_device(
@@ -64,12 +61,12 @@ async fn revoke_device(
 ) -> Response {
     let user_id = user.0.user_id;
     let Some(id) = parse_device_id(body.get("id")) else {
-        return status_json(StatusCode::BAD_REQUEST, "端末IDが不正です。");
+        return bad_request("端末IDが不正です。");
     };
     match desktop::revoke(&db, id, &user_id).await {
         Ok(true) => {}
         Ok(false) => {
-            return status_json(StatusCode::NOT_FOUND, "対象の端末が見つかりません。");
+            return not_found("対象の端末が見つかりません。");
         }
         Err(_) => return server_error(),
     }
@@ -82,7 +79,7 @@ async fn revoke_device(
         None,
     )
     .await;
-    (StatusCode::OK, Json(json!({ "success": true }))).into_response()
+    json_ok(json!({ "success": true }))
 }
 
 /// `Authorization: Bearer <token>` から生トークンを取り出す（Node `getBearerToken`）。
@@ -102,23 +99,9 @@ fn parse_device_id(v: Option<&Value>) -> Option<i64> {
         // 数値は整数のときだけ有効（3.5 等は as_i64 が None＝Node isInteger false と一致）。
         Some(Value::Number(n)) => n.as_i64(),
         // 文字列は parseInt 相当（先頭の符号 + 数字列）。
-        Some(Value::String(s)) => parse_leading_int(s),
+        Some(Value::String(s)) => parse_int_prefix(s),
         _ => None,
     }
-}
-
-/// `parseInt(s, 10)` の簡約（trim 後・先頭の符号 + 連続する 10 進数字・以降は無視）。
-fn parse_leading_int(s: &str) -> Option<i64> {
-    let mut buf = String::new();
-    for (i, c) in s.trim().char_indices() {
-        if (i == 0 && matches!(c, '+' | '-')) || c.is_ascii_digit() {
-            buf.push(c);
-        } else {
-            break;
-        }
-    }
-    // 符号のみ・空は無効。
-    buf.parse::<i64>().ok()
 }
 
 #[cfg(test)]

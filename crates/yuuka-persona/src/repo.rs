@@ -8,11 +8,11 @@
 //! `WHERE owner_id = ?` を必須にし、`&UserScope` を取ることで「owner 無しクエリ」を型で不能化する。
 //! 読みは [`ReadPool`]、書きは [`WriterHandle`]（BEGIN IMMEDIATE）へ送る。
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Row};
 use serde::Serialize;
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt, ReadPool, WriterHandle};
 use yuuka_web::Db;
 
 use crate::dto::{Persona, SavePersona, PERSONA_MAX_LENGTH};
@@ -69,15 +69,7 @@ impl<'a> PersonaRepo<'a> {
                     "SELECT {PERSONA_COLUMNS} FROM personas \
                      WHERE owner_id = ?1 ORDER BY updated_at DESC, id DESC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![owner], row_to_persona)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![owner], row_to_persona)
             })
             .await
     }
@@ -94,14 +86,7 @@ impl<'a> PersonaRepo<'a> {
                     "SELECT {PERSONA_COLUMNS} FROM personas \
                      WHERE id = ?1 AND owner_id = ?2"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, owner], row_to_persona)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, owner], row_to_persona)
             })
             .await
     }
@@ -152,15 +137,13 @@ impl<'a> PersonaRepo<'a> {
         let changed = self
             .writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "UPDATE personas SET name = ?1, prompt = ?2, \
+                execute_changed(
+                    tx,
+                    "UPDATE personas SET name = ?1, prompt = ?2, \
                          updated_at = datetime('now', 'localtime') \
                          WHERE id = ?3 AND owner_id = ?4",
-                        params![name, prompt, id, owner],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![name, prompt, id, owner],
+                )
             })
             .await?;
         if changed {
@@ -179,18 +162,16 @@ impl<'a> PersonaRepo<'a> {
     pub async fn list_public(&self) -> Result<Vec<MarketplacePersona>, DbError> {
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT p.id, p.name, p.prompt, p.updated_at, \
+                query_all(
+                    conn,
+                    "SELECT p.id, p.name, p.prompt, p.updated_at, \
                             COALESCE(u.username, '不明') AS owner_username \
                          FROM personas p \
                          LEFT JOIN users u ON u.id = p.owner_id \
                          WHERE p.is_public = 1 \
                          ORDER BY p.updated_at DESC",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map([], |r| {
+                    [],
+                    |r| {
                         Ok(MarketplacePersona {
                             id: r.get(0)?,
                             name: r.get(1)?,
@@ -198,13 +179,8 @@ impl<'a> PersonaRepo<'a> {
                             updated_at: r.get(3)?,
                             owner_username: r.get(4)?,
                         })
-                    })
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    },
+                )
             })
             .await
     }
@@ -217,25 +193,19 @@ impl<'a> PersonaRepo<'a> {
     pub async fn get_public(&self, id: i64) -> Result<Option<MarketplacePreview>, DbError> {
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, name, prompt FROM personas \
+                query_opt(
+                    conn,
+                    "SELECT id, name, prompt FROM personas \
                          WHERE id = ?1 AND is_public = 1",
-                    )
-                    .map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id], |r| {
+                    params![id],
+                    |r| {
                         Ok(MarketplacePreview {
                             id: r.get(0)?,
                             name: r.get(1)?,
                             prompt: r.get(2)?,
                         })
-                    })
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                    },
+                )
             })
             .await
     }
@@ -293,14 +263,13 @@ impl<'a> PersonaRepo<'a> {
         let bot = scope.bot_id().as_str().to_owned();
         self.read
             .read(move |conn| {
-                conn.query_row(
+                query_opt(
+                    conn,
                     "SELECT persona_id FROM bot_active_personas \
                      WHERE user_id = ?1 AND bot_id = ?2",
                     params![user, bot],
                     |r| r.get::<_, i64>(0),
                 )
-                .optional()
-                .map_err(map_sqlite)
             })
             .await
     }
@@ -321,14 +290,12 @@ impl<'a> PersonaRepo<'a> {
         self.writer
             .transaction(move |tx| {
                 // 現在の is_public（owner-scoped）。無ければ他人／不在で false。
-                let current: Option<i64> = tx
-                    .query_row(
-                        "SELECT is_public FROM personas WHERE id = ?1 AND owner_id = ?2",
-                        params![id, owner],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(map_sqlite)?;
+                let current: Option<i64> = query_opt(
+                    tx,
+                    "SELECT is_public FROM personas WHERE id = ?1 AND owner_id = ?2",
+                    params![id, owner],
+                    |r| r.get(0),
+                )?;
                 let Some(current) = current else {
                     return Ok(false);
                 };
@@ -370,14 +337,12 @@ impl<'a> PersonaRepo<'a> {
         let new_id = self
             .writer
             .transaction(move |tx| {
-                let src: Option<(String, String)> = tx
-                    .query_row(
-                        "SELECT name, prompt FROM personas WHERE id = ?1 AND is_public = 1",
-                        params![source_id],
-                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                    )
-                    .optional()
-                    .map_err(map_sqlite)?;
+                let src: Option<(String, String)> = query_opt(
+                    tx,
+                    "SELECT name, prompt FROM personas WHERE id = ?1 AND is_public = 1",
+                    params![source_id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )?;
                 let Some((name, prompt)) = src else {
                     return Ok(None);
                 };
