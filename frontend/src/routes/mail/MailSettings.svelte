@@ -3,7 +3,7 @@ import { onDestroy } from "svelte";
 import { asyncState } from "$lib/asyncState";
 // メールの要約の設定と状態。初めて有効にするときは、本文の送り先と保存を説明して同意をもらう。
 
-import { mailApi, settingsApi } from "$lib/api/services";
+import { mailApi } from "$lib/api/services";
 import type { MailSettingsInput, MailSettingsView } from "$lib/api/types";
 import {
 	Button,
@@ -12,6 +12,7 @@ import {
 	Icon,
 	Modal,
 } from "$lib/components/ui";
+import { startGoogleOAuth } from "$lib/googleOAuth";
 import { pushToast, toastError } from "$lib/stores/toast";
 import CronField from "../delivery/CronField.svelte";
 import {
@@ -105,13 +106,8 @@ async function submit(e: SubmitEvent) {
 }
 
 // Google の画面で Gmail の読み取りを許可する。戻り先は「連携サービス › 外部アカウント連携」。
-async function connectGmail() {
-	try {
-		const res = await settingsApi.googleOAuthUrl({ gmail: true });
-		if (res.url) window.location.href = res.url;
-	} catch (e) {
-		toastError(e);
-	}
+function connectGmail() {
+	void startGoogleOAuth({ gmail: true });
 }
 
 async function deleteAll() {

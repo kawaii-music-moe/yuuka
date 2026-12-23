@@ -11,7 +11,7 @@ import { Badge, Button, Icon, SecretInput } from "$lib/components/ui";
 import { currentUser } from "$lib/stores/session";
 import { pushToast, toastError } from "$lib/stores/toast";
 import BackupCard from "./BackupCard.svelte";
-import BotPicker, { type BotPickerItem } from "./BotPicker.svelte";
+import BotPicker, { toBotPickerItem } from "./BotPicker.svelte";
 import { isDefaultBot } from "./configTypes";
 
 const PIN_PATTERN = /^\d{6,12}$/;
@@ -28,13 +28,7 @@ let savingPin = $state(false);
 let bots = $state<BotView[]>([]);
 let botId = $state("");
 let downloading = $state(false);
-const ownedItems = $derived<BotPickerItem[]>(
-	bots.map((b) => ({
-		id: b.id,
-		name: b.name || b.id,
-		avatarUrl: b.discord_avatar_url,
-	})),
-);
+const ownedItems = $derived(bots.map(toBotPickerItem));
 
 // ── 取り込み ──
 let importFile = $state<File | null>(null);

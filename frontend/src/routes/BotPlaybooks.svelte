@@ -16,6 +16,7 @@ import type {
 	PlaybookRunRecord,
 	PlaybookScheduleRecord,
 } from "$lib/api/types";
+import { parseCommaList } from "$lib/commaList";
 import {
 	Button,
 	confirmDialog,
@@ -152,10 +153,7 @@ async function savePlaybook(e: SubmitEvent) {
 	const title = pbTitle.trim();
 	const steps = pbSteps.trim();
 	if (!name || !title || !steps) return;
-	const keywords = pbKeywords
-		.split(",")
-		.map((k) => k.trim())
-		.filter((k) => k.length > 0);
+	const keywords = parseCommaList(pbKeywords);
 	try {
 		const res = await playbookApi.save({
 			name,

@@ -13,12 +13,7 @@
 //     ここではシンプルに toggle 成功後 overview を再取得する（正確性優先・少データ）。
 // ─────────────────────────────────────────────────────────────────────────
 
-import {
-	credentialApi,
-	integratedApi,
-	mcpApi,
-	settingsApi,
-} from "$lib/api/services";
+import { credentialApi, integratedApi, mcpApi } from "$lib/api/services";
 import type {
 	IntegratedBotView,
 	IntegratedCredentialView,
@@ -35,6 +30,7 @@ import {
 	Select,
 } from "$lib/components/ui";
 import { googleEnabled, googleGrantBody } from "$lib/googleAssign";
+import { startGoogleOAuth } from "$lib/googleOAuth";
 import { INTEGRATED_SECTIONS } from "$lib/managementSections";
 import { isAdmin } from "$lib/stores/session";
 import { pushToast, toastError } from "$lib/stores/toast";
@@ -408,13 +404,8 @@ async function onAssignChange(botId: string, enabled: boolean) {
 
 // Google 連携の開始と、切れた連携のやり直し（旧 int-google-connect → OAuth URL へ遷移）。
 // Gmail を許可済みのアカウントなら、やり直しでもサーバーが Gmail の許可を求める。
-async function connectGoogle() {
-	try {
-		const r = await settingsApi.googleOAuthUrl();
-		if (r.url) window.location.href = r.url;
-	} catch (e) {
-		toastError(e);
-	}
+function connectGoogle() {
+	void startGoogleOAuth();
 }
 </script>
 

@@ -17,6 +17,7 @@ import type {
 	PeriodicReportInput,
 	ReportSection,
 } from "$lib/api/types";
+import { parseCommaList } from "$lib/commaList";
 import {
 	Button,
 	Checkbox,
@@ -210,10 +211,7 @@ async function saveReport(e: SubmitEvent) {
 			weather_lat: regionMode === "coords" && fLat !== "" ? Number(fLat) : null,
 			weather_lng: regionMode === "coords" && fLng !== "" ? Number(fLng) : null,
 			news_feeds: feeds,
-			news_keywords: fKeywords
-				.split(",")
-				.map((k) => k.trim())
-				.filter((k) => k.length > 0),
+			news_keywords: parseCommaList(fKeywords),
 		};
 		const res =
 			editingId == null
