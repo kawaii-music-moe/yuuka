@@ -3,9 +3,8 @@
 //! 差出人・件名・要約はどれも第三者が決められる文字なので、通知先（Discord・PWA）で書式・リンク・画像に
 //! ならない文字へ置き換えてから載せる。押せるリンクは、ここで組み立てた Gmail の検索リンクだけ。
 
-use yuuka_core::text::{ellipsize_chars, truncate_chars};
+use yuuka_core::text::{ellipsize_chars, encode_component, truncate_chars};
 use yuuka_core::{EmbedFieldPart, EmbedPart};
-use yuuka_google::encode_component;
 
 use crate::analysis::{mask_digits, Analysis, Category};
 use crate::mime::is_invisible;

@@ -15,41 +15,6 @@ use yuuka_discord::{
 };
 use yuuka_web::Db;
 
-/// 互換用の既定モデル定数。実行時は llm_settings のBot設定/環境既定値を使用する。
-pub const BOT_DEFAULT_MODEL: &str = "gemini-3.1-flash-lite";
-
-/// 既知の能力（Node `KNOWN_CAPABILITIES`）。JSON 内の未知エントリは除外する。`core` は暗黙付与のため含めない。
-const KNOWN_CAPABILITIES: [&str; 4] = ["persona", "memory", "mcp", "secretary"];
-
-/// 秘書相当のフル能力（Node `BOT_PRESETS.secretary.capabilities`）。DB 未登録 Bot・不正 JSON のフォールバック。
-#[must_use]
-pub fn secretary_full_capabilities() -> CapabilitySet {
-    CapabilitySet::from_granted(KNOWN_CAPABILITIES.iter().map(|c| (*c).to_owned()).collect())
-}
-
-/// capabilities JSON を能力集合へ解決する（Node `parseCapabilities`）。null/空/非配列/パース失敗は
-/// 秘書相当フルセットへフォールバックし、有効配列は既知能力のみ保持する（未知は破棄）。
-#[must_use]
-pub fn parse_capabilities(raw: &str) -> CapabilitySet {
-    // Node `JSON.parse(json || DEFAULT)`: null/空文字は DEFAULT（秘書相当）へ。
-    if raw.trim().is_empty() {
-        return secretary_full_capabilities();
-    }
-    match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(serde_json::Value::Array(arr)) => {
-            let granted: Vec<String> = arr
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .filter(|c| KNOWN_CAPABILITIES.contains(c))
-                .map(str::to_owned)
-                .collect();
-            CapabilitySet::from_granted(granted)
-        }
-        // 非配列 or パース失敗は秘書相当（Node parseCapabilities の catch / 非 Array フォールスルー）。
-        _ => secretary_full_capabilities(),
-    }
-}
-
 /// `bots` 1 行の必要フィールド射影（Node `BotRecord` の一部）。
 #[derive(Debug, Clone)]
 pub struct BotRow {
@@ -68,7 +33,7 @@ impl BotRow {
     /// この Bot の能力集合（Node `resolveBotCapabilities` の bot 存在時経路 = `parseCapabilities`）。
     #[must_use]
     pub fn capability_set(&self) -> CapabilitySet {
-        parse_capabilities(&self.capabilities)
+        CapabilitySet::parse(&self.capabilities)
     }
 
     /// 汎用モード（ギルド常駐アシスタント）か（Node `isGuildAssistantBot = !capabilities.includes("secretary")`）。
@@ -114,7 +79,7 @@ fn map_bot_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotRow> {
         recommended_persona_id: r.get(5)?,
         persona_id: r.get(6)?,
         // NULL 耐性: 手編集/レガシー DB で capabilities が NULL でもクエリを落とさず空文字へ。
-        // parse_capabilities が空文字を秘書相当へ畳む（Node `parseCapabilities(null)` パリティ）。
+        // CapabilitySet::parse が空文字を秘書相当へ畳む（Node `parseCapabilities(null)` パリティ）。
         capabilities: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
         has_gemini_key: r.get::<_, i64>(8)? != 0,
     })

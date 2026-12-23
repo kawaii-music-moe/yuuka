@@ -12,13 +12,14 @@
 //! | [`db_to_utc_iso`] | PWA 向けの出力 | DB 形式のみ | （出力は UTC `...Z`） |
 //! | [`db_to_local`] | 前回実行時刻など DB の値との比較（cron）、Google カレンダーへの出力 | DB 形式のみ | （出力は [`ZonedDateTime`]） |
 //! | [`local_to_db`] | 実行時に求めた時刻（cron 次回発火など） | [`ZonedDateTime`] | — |
+//! | [`local_to_db_after`] | 次に試す時刻・これより古ければ対象、などの境目 | [`ZonedDateTime`] と分 | — |
 //!
 //! タイムゾーンはサーバー全体で 1 つ（プロセスの `TZ`、無ければホストの設定）。SQLite の `'localtime'` も
 //! 同じ設定に従う（issue #248）。利用者設定の `users.timezone` は使わない。
 
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ZonedDateTime};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 
 /// DB 保存形式（ローカル暦・`datetime('now','localtime')` と同形）。
 pub const DB_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
@@ -37,6 +38,15 @@ pub fn local_to_db(dt: &ZonedDateTime) -> String {
     dt.strftime(DB_FORMAT).to_string()
 }
 
+/// `now` から `mins` 分ずらした時刻（負なら前）を DB 保存形式へ整形する。範囲を超えるときは `now` のまま。
+#[must_use]
+pub fn local_to_db_after(now: &ZonedDateTime, mins: i64) -> String {
+    match now.checked_add(SignedDuration::from_mins(mins)) {
+        Ok(at) => local_to_db(&at),
+        Err(_) => local_to_db(now),
+    }
+}
+
 /// DB 保存形式をサーバーのローカル TZ の時刻として読む（[`local_to_db`] の逆）。壊れた値は `None`。
 #[must_use]
 pub fn db_to_local(value: &str) -> Option<ZonedDateTime> {
@@ -48,6 +58,17 @@ pub fn db_to_local(value: &str) -> Option<ZonedDateTime> {
 pub fn db_to_zoned(value: &str, tz: TimeZone) -> Option<ZonedDateTime> {
     let naive = DateTime::strptime(DB_FORMAT, value).ok()?;
     naive.to_zoned_datetime(tz).ok()
+}
+
+/// `YYYY-MM-DD` の形か（`^\d{4}-\d{2}-\d{2}$`。暦にある日かどうかは見ない）。
+#[must_use]
+pub fn is_ymd(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, &c)| match i {
+            4 | 7 => c == b'-',
+            _ => c.is_ascii_digit(),
+        })
 }
 
 /// 入力の日時をローカル壁時計の [`DateTime`] に解く（オフセット付きは `tz` へ換算）。
@@ -255,5 +276,42 @@ mod tests {
         assert_eq!(db_to_local("2026-07-09 08:00:00"), Some(dt));
         assert_eq!(db_to_local("2026-07-09T08:00:00"), None);
         assert_eq!(db_to_local("broken"), None);
+    }
+
+    #[test]
+    fn is_ymd_checks_the_shape_only() {
+        for s in ["2026-12-24", "2026-99-99"] {
+            assert!(is_ymd(s), "{s}");
+        }
+        for s in [
+            "",
+            "12/24",
+            "2026-1-2",
+            "26-12-24",
+            "2026-12-24 ",
+            "2026-12-24 10:00",
+            "2026/12/24",
+            "２０２６-12-24",
+            "20-26-1224",
+        ] {
+            assert!(!is_ymd(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn local_to_db_after_moves_both_ways_and_stays_put_when_out_of_range() {
+        let now = jiff::civil::date(2026, 7, 9)
+            .at(23, 30, 0, 0)
+            .to_zoned_datetime(hours(9))
+            .unwrap();
+        for (mins, expected) in [
+            (0, "2026-07-09 23:30:00"),
+            (45, "2026-07-10 00:15:00"),
+            (-24 * 60, "2026-07-08 23:30:00"),
+            // 西暦 9999 年を超える。
+            (10_000 * 366 * 24 * 60, "2026-07-09 23:30:00"),
+        ] {
+            assert_eq!(local_to_db_after(&now, mins), expected, "{mins}");
+        }
     }
 }

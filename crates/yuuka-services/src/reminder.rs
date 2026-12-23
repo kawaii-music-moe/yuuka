@@ -9,6 +9,7 @@
 //! 逐次 await ループのため Node の `ticking` 多重起動防止は不要（[`crate::schedule::run_cron`]）。
 
 use async_trait::async_trait;
+use yuuka_core::datetime::is_ymd;
 use yuuka_core::{BotId, UserId};
 use yuuka_reminder::cron::DueReminder;
 use yuuka_reminder::repo::ReminderRepo;
@@ -198,16 +199,6 @@ fn format_display_datetime(value: Option<&str>) -> String {
         }
     }
     date.to_owned()
-}
-
-/// `YYYY-MM-DD` 形か。
-fn is_ymd(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() == 10
-        && b.iter().enumerate().all(|(i, &c)| match i {
-            4 | 7 => c == b'-',
-            _ => c.is_ascii_digit(),
-        })
 }
 
 /// `HH:MM` 形か。

@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use jiff::tz::TimeZone;
-use yuuka_core::datetime::{db_to_zoned, local_to_db};
+use yuuka_core::datetime::{db_to_zoned, local_to_db, DB_FORMAT};
+use yuuka_core::text::{encode_component, truncate_chars};
 use yuuka_crypto::SystemCrypto;
 use yuuka_web::Db;
 
@@ -140,17 +141,10 @@ impl GoogleHttpClient {
             .await
             .map_err(|e| GoogleError::Upstream(e.to_string()))?
             .ok_or(GoogleError::NotConfigured)?;
-        let refresh = self
-            .crypto
-            .decrypt_text(&enc, &iv, &tag)
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        let access = reauth::guarded(
-            &self.db,
-            account_id,
-            &enc,
-            self.refresh_access_token(&refresh),
-        )
-        .await?;
+        let access = self
+            .refresher()
+            .access_token(account_id, &enc, &iv, &tag)
+            .await?;
         let mut guard = self.access_tokens.lock().unwrap_or_else(|e| e.into_inner());
         guard.insert(account_id, (access.clone(), Instant::now()));
         Ok(access)
@@ -171,22 +165,19 @@ impl GoogleHttpClient {
     async fn upstream_error(what: &str, resp: reqwest::Response) -> GoogleError {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        let snippet: String = body.chars().take(200).collect();
+        let snippet = truncate_chars(&body, 200);
         GoogleError::Upstream(format!("{what} status {status}: {snippet}"))
     }
 
-    /// リフレッシュトークンをアクセストークンへ交換する（POST `grant_type=refresh_token`）。
-    ///
-    /// # Errors
-    /// 上流 HTTP 失敗 / `access_token` 不在時 [`GoogleError::Upstream`]。
-    async fn refresh_access_token(&self, refresh_token: &str) -> Result<String, GoogleError> {
-        exchange_refresh_token(
-            &self.http,
-            &self.client_id,
-            &self.client_secret,
-            refresh_token,
-        )
-        .await
+    /// 保存済みのリフレッシュトークンからアクセストークンを取る口。
+    fn refresher(&self) -> TokenRefresher<'_> {
+        TokenRefresher {
+            db: &self.db,
+            crypto: &self.crypto,
+            http: &self.http,
+            client_id: &self.client_id,
+            client_secret: &self.client_secret,
+        }
     }
 
     /// アクセストークンで calendarList を取得し `CalendarSummary` へ写像する（`minAccessRole=writer`）。
@@ -220,43 +211,58 @@ impl GoogleHttpClient {
             .map_err(|e| GoogleError::Upstream(e.to_string()))?
             .ok_or(GoogleError::NotConfigured)?;
         let (account_id, enc, iv, tag) = tokens;
-        let refresh = self
-            .crypto
-            .decrypt_text(&enc, &iv, &tag)
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        let access = reauth::guarded(
-            &self.db,
-            account_id,
-            &enc,
-            self.refresh_access_token(&refresh),
-        )
-        .await?;
+        let access = self
+            .refresher()
+            .access_token(account_id, &enc, &iv, &tag)
+            .await?;
         self.fetch_calendar_list(&access).await
     }
 }
 
-/// `encodeURIComponent` 相当（クエリ値用の最小パーセントエンコード・`search.rs` と同一規則）。
-#[must_use]
-pub fn encode_component(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char);
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
+/// 保存済み（暗号化済み）のリフレッシュトークンから、アクセストークンを取る口。
+///
+/// リフレッシュトークンを使う経路（カレンダー・Gmail・Drive バックアップ）は、すべてここを通す。
+/// 連携切れの記録（[`reauth::guarded`]）を通さない経路があると、切れたことが本人に伝わらない。
+pub(crate) struct TokenRefresher<'a> {
+    pub(crate) db: &'a Db,
+    pub(crate) crypto: &'a SystemCrypto,
+    pub(crate) http: &'a reqwest::Client,
+    pub(crate) client_id: &'a str,
+    pub(crate) client_secret: &'a str,
+}
+
+impl TokenRefresher<'_> {
+    /// `enc` / `iv` / `tag` を復号し、アクセストークンへ交換する（キャッシュは見ない）。
+    ///
+    /// # Errors
+    /// 復号失敗 / 上流失敗時 [`GoogleError::Upstream`]。連携が切れていれば [`GoogleError::InvalidGrant`]。
+    pub(crate) async fn access_token(
+        &self,
+        account_id: i64,
+        enc: &str,
+        iv: &str,
+        tag: &str,
+    ) -> Result<String, GoogleError> {
+        let refresh = self
+            .crypto
+            .decrypt_text(enc, iv, tag)
+            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
+        reauth::guarded(
+            self.db,
+            account_id,
+            enc,
+            exchange_refresh_token(self.http, self.client_id, self.client_secret, &refresh),
+        )
+        .await
     }
-    out
 }
 
 /// リフレッシュトークンをアクセストークンへ交換する（POST `grant_type=refresh_token`）。
-/// [`GoogleHttpClient`] と Drive バックアップ（`crate::backup`）で共用する。
 ///
 /// # Errors
 /// 上流 HTTP 失敗 / `access_token` 不在時 [`GoogleError::Upstream`]。トークンが失効・取り消し済みなら
 /// [`GoogleError::InvalidGrant`]。
-pub(crate) async fn exchange_refresh_token(
+async fn exchange_refresh_token(
     http: &reqwest::Client,
     client_id: &str,
     client_secret: &str,
@@ -487,17 +493,10 @@ impl CalendarPort for GoogleHttpClient {
         if owner != user_id {
             return Err(GoogleError::NotConfigured);
         }
-        let refresh = self
-            .crypto
-            .decrypt_text(&enc, &iv, &tag)
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        let access = reauth::guarded(
-            &self.db,
-            account_id,
-            &enc,
-            self.refresh_access_token(&refresh),
-        )
-        .await?;
+        let access = self
+            .refresher()
+            .access_token(account_id, &enc, &iv, &tag)
+            .await?;
         self.fetch_calendar_list(&access).await
     }
 
@@ -524,12 +523,12 @@ fn local_to_rfc3339(local: &str, tz: &TimeZone) -> Option<String> {
 
 /// 開始から 1 時間後のローカル暦（終了が省略された予定用・Node `createCalendarEvent` と同じ）。
 fn one_hour_after(local: &str) -> Option<String> {
-    let naive = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", local).ok()?;
+    let naive = jiff::civil::DateTime::strptime(DB_FORMAT, local).ok()?;
     Some(
         naive
             .checked_add(jiff::SignedDuration::from_hours(1))
             .ok()?
-            .strftime("%Y-%m-%d %H:%M:%S")
+            .strftime(DB_FORMAT)
             .to_string(),
     )
 }
@@ -776,16 +775,50 @@ mod tests {
     use std::time::Duration;
 
     use jiff::tz::{Offset, TimeZone};
+    use yuuka_crypto::SystemCrypto;
+    use yuuka_test_support::TestDb;
 
     use super::{
         cache_entry_is_fresh, encode_component, google_time_to_local, is_invalid_grant,
         local_to_rfc3339, one_hour_after, parse_access_token, parse_calendar_list, parse_events,
-        parse_profile, parse_tokens, requested_scopes, CalendarSummary, GoogleProfile, CACHE_TTL,
-        OAUTH_SCOPES,
+        parse_profile, parse_tokens, requested_scopes, CalendarSummary, GoogleError, GoogleProfile,
+        TokenRefresher, CACHE_TTL, OAUTH_SCOPES,
     };
 
     fn hours(h: i8) -> TimeZone {
         TimeZone::fixed(Offset::constant(h))
+    }
+
+    /// 切れていると分かっているアカウントでは、Google へ問い合わせずに連携切れを返す。
+    #[tokio::test]
+    async fn refresher_stops_before_calling_google_when_the_link_is_broken() {
+        let db = TestDb::migrated();
+        db.seed_users(&["u1"]);
+        db.exec(
+            "INSERT INTO user_google_accounts
+               (id, user_id, email, refresh_token_encrypted, refresh_token_iv, refresh_token_tag, is_primary)
+               VALUES (1, 'u1', 'me@example.com', 'enc', 'iv', 'tag', 1);
+             INSERT INTO google_account_reauth (account_id, detected_at, checked_at) VALUES
+               (1, datetime('now', 'localtime'), datetime('now', 'localtime'));",
+        );
+        let crypto = SystemCrypto::new("test-secret".into()).unwrap();
+        let http = reqwest::Client::new();
+        let refresher = TokenRefresher {
+            db: &db,
+            crypto: &crypto,
+            http: &http,
+            client_id: "id",
+            client_secret: "secret",
+        };
+        let token = crypto.encrypt_text("refresh").unwrap();
+        let got = refresher
+            .access_token(1, &token.encrypted, &token.iv, &token.auth_tag)
+            .await;
+        assert!(matches!(got, Err(GoogleError::InvalidGrant)));
+
+        // 復号できないのはこちらの都合なので、連携切れとは区別する。
+        let got = refresher.access_token(1, "zz", "iv", "tag").await;
+        assert!(matches!(got, Err(GoogleError::Upstream(_))));
     }
 
     #[test]
@@ -897,15 +930,6 @@ mod tests {
             + "https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar%20"
             + "https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file";
         assert!(url.contains(&expected_scope));
-    }
-
-    #[test]
-    fn encode_component_encodes_reserved_and_kanji() {
-        assert_eq!(encode_component("a b"), "a%20b");
-        assert_eq!(encode_component("https://x/y"), "https%3A%2F%2Fx%2Fy");
-        assert_eq!(encode_component("東京"), "%E6%9D%B1%E4%BA%AC");
-        // unreserved は素通し。
-        assert_eq!(encode_component("A-z_0.9~"), "A-z_0.9~");
     }
 
     #[test]

@@ -23,7 +23,9 @@ use yuuka_core::DbError;
 use yuuka_crypto::SystemCrypto;
 use yuuka_web::error::{bad_request, forbidden, not_found, server_error, status_json};
 use yuuka_web::response::{json_ok, ok_message, outcome_message};
-use yuuka_web::{AdminUser, AppState, AuthenticatedUser, Db};
+use yuuka_web::{
+    read_system_setting, write_system_setting, AdminUser, AppState, AuthenticatedUser, Db,
+};
 
 use crate::assistant_config;
 use crate::bot_repo::{self, ChannelList, EncryptedTriplet};
@@ -280,7 +282,7 @@ async fn resolve_caps(
 ) -> Result<yuuka_core::CapabilitySet, yuuka_core::DbError> {
     Ok(bot_repo::get_bot(db, bot_id)
         .await?
-        .map_or_else(bot_repo::secretary_full_capabilities, |b| {
+        .map_or_else(yuuka_core::CapabilitySet::secretary_full, |b| {
             b.capability_set()
         }))
 }
@@ -1366,7 +1368,7 @@ async fn admin_set(admin: AdminUser, State(db): State<Db>, Json(body): Json<Valu
     for (field, key, _default) in RATE_LIMITS {
         let value = rate_limits.and_then(|r| r.get(field));
         if let Some(parsed) = value.and_then(js_positive_int) {
-            if let Err(_e) = preset::set_system_setting(&db, key, &parsed.to_string()).await {
+            if let Err(_e) = write_system_setting(&db, key, &parsed.to_string()).await {
                 return server_error();
             }
         }
@@ -1422,7 +1424,7 @@ fn presets_json(presets: &[preset::PresetView]) -> Value {
 async fn rate_limits_json(db: &Db) -> Result<Value, yuuka_core::DbError> {
     let mut out = serde_json::Map::new();
     for (field, key, default) in RATE_LIMITS {
-        let value = match preset::get_system_setting(db, key).await? {
+        let value = match read_system_setting(db, key).await? {
             Some(raw) => raw
                 .parse::<i64>()
                 .ok()

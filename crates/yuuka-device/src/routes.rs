@@ -15,12 +15,11 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use axum::http::{header, HeaderMap};
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use yuuka_web::{AppState, BearerUser, Db};
+use yuuka_web::{bearer_token, AppState, BearerUser, Db};
 
 use crate::hub::{CommandResult, DeviceHub, PollResponse};
 use crate::push::ClientConfig;
@@ -73,14 +72,6 @@ async fn events(
         )
         .await;
     Json(response)
-}
-
-/// `Authorization: Bearer <token>` の生トークン。
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, rest) = raw.split_once(char::is_whitespace)?;
-    let tok = rest.trim();
-    (scheme.eq_ignore_ascii_case("bearer") && !tok.is_empty()).then_some(tok)
 }
 
 /// `GET /api/client/device/push-config` の応答。

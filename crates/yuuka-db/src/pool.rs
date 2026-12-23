@@ -28,9 +28,7 @@ pub const INIT_DB_ENV: &str = "YUUKA_INIT_DB";
 /// [`INIT_DB_ENV`] が有効か判定する（`YUUKA_RUST_CRON`/`YUUKA_RUST_DISCORD` と同じ判定規則）。
 #[must_use]
 pub fn init_db_enabled() -> bool {
-    std::env::var(INIT_DB_ENV)
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    yuuka_core::config::env_flag(INIT_DB_ENV)
 }
 
 /// PRAGMA を明示設定して SQLite コネクションを開く（§11.4）。

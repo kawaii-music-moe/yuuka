@@ -21,7 +21,6 @@ async-trait.workspace = true
 tracing.workspace = true
 getrandom.workspace = true
 hex.workspace = true
-sha2.workspace = true
 rusqlite.workspace = true
 yuuka-db.workspace = true
 reqwest.workspace = true                  # FCM HTTP v1 API とブラウザのプッシュサービスへ送る

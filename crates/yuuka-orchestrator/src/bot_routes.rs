@@ -379,7 +379,7 @@ fn bot_view(
     sec_name: &str,
     mcp_name: &str,
 ) -> Value {
-    let caps = bot_repo::parse_capabilities(&bot.capabilities);
+    let caps = CapabilitySet::parse(&bot.capabilities);
     let preset = preset::preset_id_for_capabilities(&caps);
     let (running, connected, shared) = bot_health(rt, bot, &caps);
     let display = match preset {

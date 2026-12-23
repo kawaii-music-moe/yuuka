@@ -8,7 +8,7 @@ use rusqlite::params;
 pub use yuuka_auth::users::{bot_ids_owned_by, delete_user};
 use yuuka_core::DbError;
 use yuuka_crypto::Encrypted;
-use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt};
+use yuuka_db::{execute_changed, map_sqlite, query_all};
 use yuuka_web::Db;
 
 use crate::dto::{AdminBotView, AdminStats, AdminUserView, AuditLogView};
@@ -35,44 +35,6 @@ pub async fn stats(db: &Db) -> Result<AdminStats, DbError> {
                 .map_err(map_sqlite)?
                     > 0,
             })
-        })
-        .await
-}
-
-/// `system_settings` の 1 値を読む（未登録は `None`・Node `getSystemSetting`）。
-///
-/// # Errors
-/// クエリ失敗時 [`DbError`]。
-pub async fn get_system_setting(db: &Db, key: &str) -> Result<Option<String>, DbError> {
-    let key = key.to_owned();
-    db.read
-        .read(move |conn| {
-            query_opt(
-                conn,
-                "SELECT value FROM system_settings WHERE key = ?1",
-                params![key],
-                |row| row.get::<_, String>(0),
-            )
-        })
-        .await
-}
-
-/// `system_settings` を upsert する（Node `setSystemSetting`＝`INSERT OR REPLACE`）。
-///
-/// # Errors
-/// 書き込み失敗時 [`DbError`]。
-pub async fn set_system_setting(db: &Db, key: &str, value: &str) -> Result<(), DbError> {
-    let key = key.to_owned();
-    let value = value.to_owned();
-    db.writer
-        .transaction(move |tx| {
-            tx.execute(
-                "INSERT OR REPLACE INTO system_settings (key, value, updated_at) \
-                 VALUES (?1, ?2, datetime('now', 'localtime'))",
-                params![key, value],
-            )
-            .map_err(map_sqlite)?;
-            Ok(())
         })
         .await
 }
@@ -374,30 +336,6 @@ mod tests {
         assert!(delete_user(&db, "alice").await.unwrap());
         assert!(!delete_user(&db, "alice").await.unwrap());
         assert!(list_all_users(&db).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn system_settings_roundtrip() {
-        let (db, _path) = fresh_db();
-        assert!(get_system_setting(&db, "privacy_policy_url")
-            .await
-            .unwrap()
-            .is_none());
-        set_system_setting(&db, "privacy_policy_url", "https://example.com/p")
-            .await
-            .unwrap();
-        assert_eq!(
-            get_system_setting(&db, "privacy_policy_url").await.unwrap(),
-            Some("https://example.com/p".to_owned())
-        );
-        // upsert（INSERT OR REPLACE）で上書きできる。
-        set_system_setting(&db, "privacy_policy_url", "/relative")
-            .await
-            .unwrap();
-        assert_eq!(
-            get_system_setting(&db, "privacy_policy_url").await.unwrap(),
-            Some("/relative".to_owned())
-        );
     }
 
     #[tokio::test]

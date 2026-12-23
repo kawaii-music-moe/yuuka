@@ -26,7 +26,7 @@ use yuuka_discord::{
     BotDirectory, BotRecord, DecisionOutcome, DmMessageRef, MemberDecision, MembershipService,
     PersonaRecord, RateDecision, RateExceeded, RateLimiter, ShareRecord, SubmitOutcome,
 };
-use yuuka_web::Db;
+use yuuka_web::{read_system_setting, Db};
 
 use crate::bot_repo;
 
@@ -446,19 +446,7 @@ impl InMemoryRateLimiter {
 
     /// `system_settings` から上限を読む（未設定/不正/0 以下は既定）。
     async fn limit(&self, key: &'static str, default: u32) -> u32 {
-        let r = self
-            .db
-            .read
-            .read(move |conn| {
-                query_opt(
-                    conn,
-                    "SELECT value FROM system_settings WHERE key = ?1",
-                    params![key],
-                    |row| row.get::<_, String>(0),
-                )
-            })
-            .await;
-        match r {
+        match read_system_setting(&self.db, key).await {
             Ok(Some(v)) => parse_positive_int(&v).unwrap_or(default),
             Ok(None) => default,
             Err(e) => {

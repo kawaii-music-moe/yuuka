@@ -18,7 +18,7 @@ pub use backup::{
     read_backup_config, touch_backup_last_run, BackupConfig, GoogleBackupClient,
 };
 pub use gmail::{GmailError, GmailPort, NullGmail};
-pub use http::{encode_component, GoogleHttpClient};
+pub use http::GoogleHttpClient;
 pub use ports::{
     BackupPort, CalendarEventsPort, CalendarPort, CalendarSummary, GoogleError, GoogleEvent,
     GoogleEventInput, GoogleOAuthPort, GoogleProfile, GoogleTokens, LinkedGoogleAccount,

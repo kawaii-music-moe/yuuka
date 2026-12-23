@@ -10,6 +10,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Value};
+use yuuka_core::datetime::is_ymd;
 use yuuka_core::text::ellipsize_chars;
 use yuuka_core::tool::FunctionDeclaration;
 use yuuka_core::tool_args::arg_str;
@@ -246,16 +247,6 @@ fn normalize_period(value: &str, is_end: bool) -> String {
     } else {
         v
     }
-}
-
-/// `^\d{4}-\d{2}-\d{2}$`。
-fn is_ymd(v: &str) -> bool {
-    let b = v.as_bytes();
-    b.len() == 10
-        && b.iter().enumerate().all(|(i, &c)| match i {
-            4 | 7 => c == b'-',
-            _ => c.is_ascii_digit(),
-        })
 }
 
 /// LIKE のメタ文字（`\` `%` `_`）をエスケープする。

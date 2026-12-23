@@ -10,6 +10,8 @@
 //! GCM は 12 バイト IV・16 バイト authTag。RustCrypto の `encrypt` は `ciphertext||tag` を返すため、
 //! 末尾 16 バイトを tag として分離して Node のカラム分割（`iv`/`auth_tag`）に合わせる。
 //!
+//! 生の値を残さずに照合するためのハッシュ（[`sha256_hex`]）もここに置く。
+//!
 //! DAG: `crypto → core`（config から秘密を受け取る）。DB 依存はローテーション（[`rotate`]）のみ。
 
 use std::collections::HashMap;
@@ -20,6 +22,7 @@ use aes_gcm::{Aes256Gcm, Key, Nonce};
 use argon2::{Algorithm, Argon2, Params as Argon2Params, Version};
 use scrypt::{scrypt, Params as ScryptParams};
 use secrecy::{ExposeSecret, SecretString};
+use sha2::{Digest, Sha256};
 
 pub mod rotate;
 
@@ -211,6 +214,18 @@ pub fn generate_user_salt() -> Result<String, CryptoError> {
     Ok(hex::encode(salt))
 }
 
+/// 文字列(UTF-8) の SHA-256 を**小文字 hex**で返す（Node `sha256Hex` と一致）。
+///
+/// 端末トークン（`desktop_tokens.token_hash`）とセッション（Redis の `session:{hash}`）のキーになるので、
+/// 書く側（yuuka-auth）と引く側（yuuka-auth・yuuka-device）で同じものを使う。
+#[must_use]
+pub fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// システム鍵を保持し、システム／ユーザー両方の暗号化を提供するハンドル。
 ///
 /// アプリ起動時に config から 1 つ構築して共有する。`secret` は redact 保持（`Debug` で漏れない）。
@@ -331,6 +346,20 @@ impl SystemCrypto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sha256_hex_matches_node() {
+        // Node: crypto.createHash("sha256").update("abc").digest("hex")
+        assert_eq!(
+            sha256_hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // 空文字の既知ベクタ。
+        assert_eq!(
+            sha256_hex(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
 
     #[test]
     fn system_key_is_deterministic_and_secret_dependent() {

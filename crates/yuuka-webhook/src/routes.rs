@@ -174,12 +174,12 @@ async fn create(
     Query(q): Query<BotQuery>,
     Json(body): Json<Value>,
 ) -> Response {
-    let name = str_field(&body, "name");
+    let name = arg_str(&body, "name").unwrap_or_default();
     if name.is_empty() {
         return bad_request("name は必須です。");
     }
     // セキュリティ: 署名検証必須のためシークレット（16 文字以上）を必須化。
-    let secret = str_field(&body, "secret");
+    let secret = arg_str(&body, "secret").unwrap_or_default();
     if secret.chars().count() < 16 {
         return bad_request(
             "Webhookシークレット（16文字以上）は必須です。受信は HMAC-SHA256 署名で検証されます。",
@@ -238,7 +238,7 @@ async fn update(
     };
     // シークレットを更新する場合は 16 文字以上（空へのクリアは許可しない）。
     let secret_present = body.get("secret").is_some();
-    let secret_value = str_field(&body, "secret");
+    let secret_value = arg_str(&body, "secret").unwrap_or_default();
     if secret_present && secret_value.chars().count() < 16 {
         return bad_request(
             "Webhookシークレットは16文字以上が必要です（署名検証のため空にはできません）。",
@@ -417,14 +417,6 @@ fn target_type(body: &Value) -> String {
     } else {
         "dm".to_owned()
     }
-}
-
-fn str_field(body: &Value, key: &str) -> String {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_owned()
 }
 
 fn present_string(body: &Value, key: &str) -> Option<String> {

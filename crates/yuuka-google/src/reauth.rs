@@ -1,14 +1,14 @@
 //! Google の連携が切れたこと（`invalid_grant`）の記録と、本人への 1 回だけの通知の予定（issue #365）。
 //!
 //! 状態は Bot ごとではなく Google アカウントごとに `google_account_reauth` へ持つ。リフレッシュトークンを使う
-//! 経路（カレンダー・Gmail・Drive バックアップ）はすべて [`guarded`] を通るので、どこで切れても同じ行に
-//! 記録され、通知は 1 回になる。通知を送るのは supervisor の定期処理。
+//! 経路（カレンダー・Gmail・Drive バックアップ）はすべて `TokenRefresher`（[`crate::http`]）から [`guarded`] を
+//! 通るので、どこで切れても同じ行に記録され、通知は 1 回になる。通知を送るのは supervisor の定期処理。
 
 use std::future::Future;
 
-use jiff::{SignedDuration, ZonedDateTime};
+use jiff::ZonedDateTime;
 use rusqlite::params;
-use yuuka_core::datetime::local_to_db;
+use yuuka_core::datetime::{local_to_db, local_to_db_after};
 use yuuka_core::{BotId, CrossUserAccess, DbError};
 use yuuka_db::{execute_changed, map_sqlite, query_all, query_exists, query_opt};
 use yuuka_web::Db;
@@ -83,7 +83,7 @@ async fn guarded_at(
 }
 
 async fn link_state(db: &Db, account_id: i64, now: &ZonedDateTime) -> Result<Link, DbError> {
-    let recheck_before = shifted(now, -RECHECK_HOURS * 60);
+    let recheck_before = local_to_db_after(now, -RECHECK_HOURS * 60);
     db.read
         .read(move |conn| {
             let checked_at: Option<String> = query_opt(
@@ -243,7 +243,10 @@ pub async fn finish_notice(
             let (status, next_at) = if delivered {
                 ("sent", None)
             } else {
-                ("pending", Some(shifted(&now, notice_backoff(attempts))))
+                (
+                    "pending",
+                    Some(local_to_db_after(&now, notice_backoff(attempts))),
+                )
             };
             tx.execute(
                 "UPDATE google_account_reauth SET notice_status = ?2, notice_next_at = ?3, \
@@ -262,18 +265,11 @@ fn notice_backoff(attempts: i64) -> i64 {
     2i64.saturating_pow(doublings).min(MAX_NOTICE_BACKOFF_MINS)
 }
 
-/// `now` から `mins` 分ずらした日時（DB 保存形式）。
-fn shifted(now: &ZonedDateTime, mins: i64) -> String {
-    match now.checked_add(SignedDuration::from_mins(mins)) {
-        Ok(at) => local_to_db(&at),
-        Err(_) => local_to_db(now),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+    use jiff::SignedDuration;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use yuuka_test_support::TestDb;
 

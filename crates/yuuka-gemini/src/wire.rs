@@ -33,15 +33,6 @@ impl Content {
         }
     }
 
-    /// `role:"model"` のテキスト単一 part を作る。
-    #[must_use]
-    pub fn model_text(text: impl Into<String>) -> Self {
-        Self {
-            role: Role::Model,
-            parts: vec![Part::text(text)],
-        }
-    }
-
     /// この content の全 text part を連結して返す（`response.text()` 相当）。
     /// 思考要約 part（`thought: true`）はユーザー向けテキストに含めない。
     #[must_use]

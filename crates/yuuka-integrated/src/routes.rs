@@ -17,11 +17,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde_json::{json, Value};
-use yuuka_core::BotId;
+use yuuka_core::{BotId, CapabilitySet};
 use yuuka_db::context_floor;
 use yuuka_web::error::{conflict, forbidden, not_found};
 use yuuka_web::response::{json_ok, ok_message};
-use yuuka_web::{resolve_scope, ApiError, AppState, AuthenticatedUser};
+use yuuka_web::{has_bot_access, resolve_scope, ApiError, AppState, AuthenticatedUser};
 
 use crate::repo::{self, js_int};
 use crate::IntegratedRuntime;
@@ -54,7 +54,7 @@ pub(crate) async fn overview(
 
     let mut bots = Vec::with_capacity(owned.len());
     for bot in owned {
-        let caps = repo::parse_capabilities(bot.capabilities.as_deref());
+        let caps = CapabilitySet::parse(bot.capabilities.as_deref().unwrap_or_default());
         let status = rt.lifecycle.run_status(&bot.id);
         let granted_mcp_ids = repo::list_server_ids_for_bot(db, &bot.id, user_id).await?;
         let granted_credentials = repo::list_credential_names_for_bot(db, &bot.id, user_id).await?;
@@ -178,12 +178,16 @@ pub(crate) async fn bots_clear_history(
     let bot_id = body_bot_id(&body);
     let bot = repo::get_bot(db, &bot_id).await?;
     // 自分が会話できる Bot のみ。
-    let accessible = bot.is_some() && repo::has_bot_access(db, user_id, &bot_id).await?;
+    let accessible = bot.is_some() && has_bot_access(db, user_id, &bot_id).await?;
     if !accessible {
         return Ok(forbidden("このBotへのアクセス権がありません。"));
     }
     // 汎用モード Bot は会話が owner DM コンテキスト（別キー）に保存されるため、そちらをクリアする。
-    let caps = repo::parse_capabilities(bot.as_ref().and_then(|b| b.capabilities.as_deref()));
+    let caps = CapabilitySet::parse(
+        bot.as_ref()
+            .and_then(|b| b.capabilities.as_deref())
+            .unwrap_or_default(),
+    );
     let floor_key = if repo::is_guild_assistant(&caps) {
         context_floor::bot_dm_key(user_id, &bot_id)
     } else {
@@ -571,7 +575,7 @@ async fn can_manage_bot_mcp(
     if bot_id == BotId::SYSTEM_DEFAULT {
         return Ok(false);
     }
-    Ok(repo::has_bot_access(db, user_id, bot_id).await?)
+    Ok(has_bot_access(db, user_id, bot_id).await?)
 }
 
 /// start/restart の成否から `(200|502, {success, message, running, connected})` を組む。

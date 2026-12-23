@@ -298,8 +298,9 @@ fn site_verification_meta(value: Option<&str>) -> Option<Arc<str>> {
     )
 }
 
-/// HTML 属性値（`"` 囲み）向けのエスケープ。
-fn escape_html_attr(value: &str) -> String {
+/// HTML 属性値（引用符で囲む）向けのエスケープ。
+#[must_use]
+pub fn escape_html_attr(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
         match c {
