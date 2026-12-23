@@ -41,6 +41,15 @@ const DIST_DIR: &str = "dist/public";
 /// ビルド成果物はリポジトリにコミットしない（#46）ため、ここが唯一の配信元。
 const PWA_DIST_DIR: &str = "dist/public/pwa";
 
+/// 動いている版（例 `2.0.0 (615cb764)`）。`yuuka --version` と `/api/status` で返す。
+/// リビジョンはビルド時の環境変数 `YUUKA_GIT_SHA` から取り、無ければ版だけにする。
+fn version() -> String {
+    match option_env!("YUUKA_GIT_SHA") {
+        Some(sha) if !sha.is_empty() => format!("{} ({sha})", env!("CARGO_PKG_VERSION")),
+        _ => env!("CARGO_PKG_VERSION").to_owned(),
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     // サブコマンド（サーバーを起動しないもの）。引数なしが従来どおりのサーバー起動。
@@ -49,7 +58,7 @@ async fn main() -> ExitCode {
         None => {}
         Some("backup") => return run_backup(args.get(1..).unwrap_or(&[])),
         Some("--version" | "-V" | "version") => {
-            println!("yuuka {}", env!("CARGO_PKG_VERSION"));
+            println!("yuuka {}", version());
             return ExitCode::SUCCESS;
         }
         Some(other) => {
@@ -153,7 +162,10 @@ async fn run() -> Result<(), String> {
             .with_desktop_token_ttl_days(cfg.desktop_token_ttl_days)
             .with_oidc(oidc.clone()),
     );
-    let web_config = WebConfig::from_core(&cfg);
+    let web_config = WebConfig {
+        version: version(),
+        ..WebConfig::from_core(&cfg)
+    };
     let state = AppState::new(auth, web_config, db.clone());
 
     // 4.5) 共有暗号（Gemini キー・Bot トークン等の暗号化）。`YUUKA_ENCRYPTION_SECRET` 未設定なら `None`

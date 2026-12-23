@@ -30,7 +30,7 @@
 |---|---|
 | 言語 / 実行系 | **Rust**（バックエンド本体・`crates/`、edition 2021）/ **TypeScript + Svelte**（管理画面 SPA・`frontend/`）/ **TypeScript + Vue**（PWA・`clients/pwa/`）/ **Kotlin**（Android・Wear OS、`clients/android/`） |
 | パッケージ管理 | **cargo**（workspace、`Cargo.toml`）/ **pnpm 9**（管理画面のみ、`pnpm-workspace.yaml` は `.` のみ）/ **npm**（`clients/pwa/`。独立した `package-lock.json`・pnpm workspace の外） |
-| DB | **SQLite**（`rusqlite`、bundled）。read pool + 単一 writer actor（`crates/yuuka-db`）。スキーマは `refinery` の前方専用マイグレーション（`crates/yuuka-db/migrations/`、現在 V17 baseline〜V48） |
+| DB | **SQLite**（`rusqlite`、bundled）。read pool + 単一 writer actor（`crates/yuuka-db`）。スキーマは `refinery` の前方専用マイグレーション（`crates/yuuka-db/migrations/`、現在 V17 baseline〜V49） |
 | キャッシュ / セッション | **Redis**（`redis` crate、`crates/yuuka-auth::SessionStore`）。到達不能でも起動継続＝Cookie のみへ縮退 |
 | LLM | `crates/yuuka-gemini`（Gemini・`reqwest`/rustls 経由）。秘書=ユーザー鍵 / 汎用=Bot 鍵 |
 | Discord | `twilight-gateway` / `twilight-http` / `twilight-model`（`crates/yuuka-discord`） |
@@ -157,7 +157,7 @@ pnpm check              # typecheck:front + lint をまとめて実行
 | `yuuka-core` | 全 crate の土台: 層別エラー（`AppError`/`WebError`/`DbError` 等）・`Config`（`config.yaml`＋環境変数）・`UserId`/`BotId`/`GuildId`・`Tool`/`ToolProvider` 契約・`UserScope`/`CronScan`（データ分離）・secrets・telemetry。ツール引数の読み取り（`tool_args`）、文字列の切り詰め・桁区切り（`text`）、日時の変換（`datetime`）もここに共通化してある |
 | `yuuka-types` | フロント⇄Rust の wire DTO と `Envelope<T>`、ts-rs による型 export |
 | `yuuka-crypto` | 保存時暗号化（システム鍵 scrypt + AES-256-GCM / ユーザー鍵 Argon2id + AES-256-GCM）と鍵ローテーション（`rotate`・`ENCRYPTED_COLUMNS`） |
-| `yuuka-db` | SQLite: 単一 writer actor + read pool + `refinery` マイグレーション（`migrations/V17__baseline.sql` 〜 `V48__*.sql`）。各 repo の読み書きは共通の `query_all`/`query_opt`/`query_exists`/`execute_changed` を使う |
+| `yuuka-db` | SQLite: 単一 writer actor + read pool + `refinery` マイグレーション（`migrations/V17__baseline.sql` 〜 `V49__*.sql`）。各 repo の読み書きは共通の `query_all`/`query_opt`/`query_exists`/`execute_changed` を使う |
 | `yuuka-outbound` | 外向き URL / IP の共通 SSRF 検査（browser・MCP・briefing が使う） |
 | `yuuka-test-support` | テスト専用の共通ヘルパ（一時 DB・偽認証・ルータ呼び出し）。`dev-dependencies` からだけ使う |
 

@@ -1,0 +1,26 @@
+# Ubuntu 23.10 以降など、一般ユーザーの名前空間の作成が制限されたホスト用のドロップイン。
+# 制限があると、ユニットの隔離の設定で起動に失敗する（status=218/CAPABILITIES か 226/NAMESPACE）。
+# 名前空間が要る隔離だけを外す。資源の上限・NoNewPrivileges・システムコールの制限などは残る。
+# 外すと、yuuka は実行ユーザーのホーム全体を読み書きできる。yuuka 専用の OS ユーザーで動かすこと。
+#
+#   for unit in yuuka yuuka-redis yuuka-backup; do
+#     mkdir -p ~/.config/systemd/user/$unit.service.d
+#     cp deploy/systemd/no-userns.conf.example ~/.config/systemd/user/$unit.service.d/no-userns.conf
+#   done
+#   systemctl --user daemon-reload
+[Service]
+ProtectHome=no
+ProtectSystem=no
+PrivateTmp=no
+ProtectKernelTunables=no
+ProtectKernelModules=no
+ProtectKernelLogs=no
+ProtectControlGroups=no
+ProtectClock=no
+ProtectHostname=no
+# 空の値は、ユニットに書いた一覧を消す。
+BindPaths=
+BindReadOnlyPaths=
+ReadWritePaths=
+# 専用の /tmp が無くなるので、Chromium の既定プロファイルをほかのユーザーと共有しない場所に置く。
+Environment=XDG_CONFIG_HOME=%h/.cache/yuuka/config XDG_CACHE_HOME=%h/.cache/yuuka/cache

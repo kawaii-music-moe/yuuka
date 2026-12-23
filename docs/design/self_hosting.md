@@ -15,7 +15,7 @@
 | 規約 | `frontend/src/overlays/Terms.svelte` / `Privacy.svelte` | 組み込み固定文。運営者名・連絡先が無い | #236 |
 | 日時 | `crates/yuuka-core/src/datetime.rs` `jst()`、`crates/yuuka-google/src/http.rs`、`crates/yuuka-briefing/src/service.rs`（天気 URL）、`deploy/systemd/*.example` の `TZ=Asia/Tokyo` | （2026-12-23 に解消）JST 固定と `Local` の混在。利用者設定 `users.timezone` は未使用 | #248 |
 | 管理者 | `crates/yuuka-auth`（初回ログイン） | `ADMIN_DISCORD_IDS` 未設定だと最初のログイン者が管理者 | #238 |
-| 配布 | なし | ソースから作る以外に導入手段が無い。バージョンも無い | #237 |
+| 配布 | `.github/workflows/release.yml`・`CHANGELOG.md` | （仕組みは実装済み。§2.5）ソースから作る以外に導入手段が無かった | #237 |
 | 資源 | 作成系 API 全般、`data/browser_profiles/` | 利用者ごとの上限が無い（§5 で対応済み） | #240 |
 | バックアップ | `deploy/prod/deploy-develop.sh` の退避のみ | 定期バックアップが無い | #241（本文書 §6） |
 
@@ -61,11 +61,14 @@ Yuuka は利用者を Discord ID で識別する（Bot が DM を送る相手＝
 
 ### 2.5 配布（#237）
 
-- タグ `vX.Y.Z` で GitHub Actions が次を作る: `yuuka-vX.Y.Z-linux-x86_64.tar.gz`（`yuuka` バイナリ、`dist/public`、`deploy/systemd/*.example`、`deploy/prod/config.yaml.example`、`docs/guide/*.md`）。
-- バイナリに `yuuka --version` を足す（`CARGO_PKG_VERSION` ＋ git sha）。`/api/status` にも版を出す。
-- `CHANGELOG.md` を置き、マイグレーション・設定キーの追加・互換性のない変更を節で分ける。
-- 手順書に「リリースから更新する」節を足す: サービス停止 → `yuuka backup`（§6）→ 成果物の展開 → 起動（マイグレーションは起動時に自動）→ 確認。
-- コンテナは要望が出てから（Docker 構成を廃止した経緯があるので、最初は tar.gz だけ）。
+- **決定・実装済み（2026-12-23）**: 配布するのは実行ファイルと画面の一式（tar.gz）だけ。コンテナは出さない。Android・デスクトップなどのクライアントは、必要な人が各自でビルドする。
+- 版はリポジトリ全体で 1 つにし、既存のリリースに合わせてタグを `βX.Y.Z` とする（当初案は `vX.Y.Z`）。リリース元は main。`scripts/release.mjs` が版の表記の確認と書き換えを行う。
+- タグ `βX.Y.Z` の push で `.github/workflows/release.yml` が `yuuka-X.Y.Z-linux-x86_64.tar.gz` と SHA-256 を作り、下書きのリリースに添付する（公開は人が行う）。ファイル名に `β` を入れないのは、GitHub が添付ファイル名の特殊文字を置き換えるため。
+- 中の配置はチェックアウトと同じ（`deploy/prod/bin/yuuka`・`dist/public`・`run-yuuka.sh`・`redis.conf`・設定とユニットの雛形・手順書・第三者のライセンス）。ユニットと手順書のパスをそのまま使え、上書き展開で更新できる。
+- 添付の前に、別の VM で配布物だけを使い、新規の起動・更新・前の版へ戻す手順をユーザー systemd で実行する（`scripts/test-release.sh`）。
+- `yuuka --version` と `/api/status` は、版とビルド時の git sha（`YUUKA_GIT_SHA`）を返す。
+- `CHANGELOG.md` は、互換性のない変更・マイグレーション・設定キーの追加を節で分ける。リリースの本文もここから作る。
+- 手順は `docs/guide/deployment.md` の「リリースから立てる」「リリースから更新する」。
 
 ## 3. 設定項目の追加一覧
 

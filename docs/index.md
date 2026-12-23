@@ -45,6 +45,7 @@ docs/
 | プロジェクト全体像・どのファイルを触ればよいか | [project_overview.md](project_overview.md) |
 | Node → Rust の機能欠落・重複と全API/会話ツールの対応表 | [機能差分・重複の棚卸し（2026-10-08）](audits/2026-10-08-feature-parity.md) |
 | 現行の実装（バックエンド）・DB スキーマ | `crates/`（クレート一覧は [../Cargo.toml](../Cargo.toml)）/ `crates/yuuka-db/migrations/`（V17 baseline〜V49） |
+| リリースごとの変更点・更新時の注意 / リリースの手順 | [../CHANGELOG.md](../CHANGELOG.md) / [../CONTRIBUTING.md](../CONTRIBUTING.md#リリース) |
 | ローカルセットアップ・本番デプロイ（systemd）・機能一覧 | [guide/setup.md](guide/setup.md) / [guide/deployment.md](guide/deployment.md) / [guide/features.md](guide/features.md) |
 | PWA クライアント（Vue）の開発手順 | [../clients/pwa/README.md](../clients/pwa/README.md) |
 | Android / Wear OS クライアントの機能・開発・配布 | [../clients/android/README.md](../clients/android/README.md) |
@@ -75,7 +76,7 @@ docs/
 
 ### 1. 現行の実装（一次情報）
 - **バックエンド**: `crates/`（Rust workspace。クレート構成は [../Cargo.toml](../Cargo.toml)、各クレートの役割は [project_overview.md](project_overview.md) §5）。
-- **DB スキーマ**: `crates/yuuka-db/migrations/`（`V17__baseline.sql` ＋ `V18`〜`V48` の前方専用マイグレーション）。
+- **DB スキーマ**: `crates/yuuka-db/migrations/`（`V17__baseline.sql` ＋ `V18`〜`V49` の前方専用マイグレーション）。
 - **管理画面 / PWA / Android**: `frontend/`（Svelte 5 + Vite）/ `clients/pwa/`（Vue 3 + Vite）/ `clients/android/`（Kotlin。時計用は `wear/`）。
 - **セットアップ・運用**: [guide/setup.md](guide/setup.md) / [guide/deployment.md](guide/deployment.md)。
 

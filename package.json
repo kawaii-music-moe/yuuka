@@ -31,7 +31,7 @@
 		"lint:fix": "biome check --write .",
 		"check": "pnpm typecheck:front && pnpm lint",
 		"dev:admin": "vite --config frontend/vite.config.ts",
-		"test:dev": "node --test scripts/dev.test.mjs"
+		"test:dev": "node --test scripts/dev.test.mjs scripts/release.test.mjs"
 	},
 	"dependencies": {
 		"@modelcontextprotocol/client": "2.4.0",

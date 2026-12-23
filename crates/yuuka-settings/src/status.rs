@@ -88,6 +88,7 @@ pub(crate) async fn status(
 
     Ok(Json(json!({
         "success": true,
+        "version": state.config.version,
         "user": {
             "discordId": user_id,
             "username": snap.username.clone().unwrap_or_else(|| user_id.clone()),
