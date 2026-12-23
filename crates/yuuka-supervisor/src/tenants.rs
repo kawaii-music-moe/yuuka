@@ -540,6 +540,16 @@ impl yuuka_orchestrator::DiscordLive for RegistryDiscordLive {
     }
 }
 
+/// [`yuuka_admin::BrowserProfiles`] の live 実装（対話ブラウザのツールと同じ管理を使う）。
+pub struct ManagedBrowserProfiles(pub Arc<yuuka_browser::BrowserManager>);
+
+#[async_trait::async_trait]
+impl yuuka_admin::BrowserProfiles for ManagedBrowserProfiles {
+    async fn delete(&self, user_id: &str) -> Result<(), String> {
+        self.0.delete_profile(user_id).await
+    }
+}
+
 /// [`yuuka_admin::BotRuntime`] の live 実装（admin デフォルト Bot 再起動・settings 所有 Bot 操作）。
 ///
 /// `restart_default` の `token` 引数は使わない: 全呼び出し元が DB 保存後に呼ぶ契約のため、
