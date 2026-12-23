@@ -30,6 +30,7 @@ async function loadAvatar(): Promise<string | null> {
 // ─────────────────────────────────────────────────────────────────────────
 import { authApi } from "$lib/api/services";
 import { Icon } from "$lib/components/ui";
+import { releasePushSubscription } from "$lib/pushSubscription";
 import { navigateTo } from "$lib/router";
 import { selectBot } from "$lib/stores/activeBot";
 import { currentUser } from "$lib/stores/session";
@@ -49,6 +50,7 @@ $effect(() => {
 });
 
 async function logout(): Promise<void> {
+	await releasePushSubscription().catch(() => {});
 	try {
 		await authApi.logout();
 	} catch {

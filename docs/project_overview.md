@@ -196,11 +196,11 @@ pnpm check              # typecheck:front + lint をまとめて実行
 | `yuuka-webhook` | 受信 Webhook（`POST /hook/{token}`）と管理 API |
 | `yuuka-settings` / `yuuka-admin` / `yuuka-integrated` | 個人設定 API（`/api/settings/*`。Bot 単位の暗号化バックアップの PIN 設定・ダウンロード・取り込みを含む）/ 管理者 API（`/api/admin/*`）/ Bot 統合管理 API（`/api/integrated/*`） |
 | `yuuka-client-api` | PWA・Android 向け API（`/api/client/*`）。ToDo・カレンダー・家計・共有ノート・チャット（日付ごとの履歴・取り消し）・読み上げの声（管理は `/api/bots/voices*`）と音声生成の中継 |
-| `yuuka-device` | Android アプリとの端末連携（`/api/client/device/*`）。通知・返信・コマンドを `DeviceHub`（メモリ）に積んで FCM で端末を起こす。ツールは `getDeviceLocation` / `setDeviceAlarm` / `listDeviceAlarms` / `deleteDeviceAlarm` |
+| `yuuka-device` | Android アプリとの端末連携（`/api/client/device/*`）。通知・返信・コマンドを `DeviceHub`（メモリ）に積んで FCM で端末を起こす。PWA へのプッシュ通知（Web Push・`web_push`・`/api/me/push-*`・[設計](design/web_push.md)）もここ。ツールは `getDeviceLocation` / `setDeviceAlarm` / `listDeviceAlarms` / `deleteDeviceAlarm` |
 
 ### 5.3 常駐ジョブ（`crates/yuuka-services`）
 
-各サービスは `CronService` を実装し、`yuuka-supervisor` が JoinSet 監督下で回す（通知は `Notifier` 経由。利用者の通知先〔Discord の DM・チャンネル / Web の通知一覧 / Android の端末〕に従い、届いた通知は Android の端末と Bot のチャット〔「お知らせ」〕にも出す）。cron は全ユーザーを跨いで走査するため、`CronScan` メソッド（`CrossUserAccess` 証憑必須）に隔離されている。Rust 版の cron は環境変数 `YUUKA_RUST_CRON=1` のとき起動する（本番は `deploy/prod/run-yuuka.sh` が設定し、dev は 0）。
+各サービスは `CronService` を実装し、`yuuka-supervisor` が JoinSet 監督下で回す（通知は `Notifier` 経由。利用者の通知先〔Discord の DM・チャンネル / Web の通知一覧 / Android の端末〕に従い、届いた通知は Android の端末・PWA のプッシュ通知・Bot のチャット〔「お知らせ」〕にも出す）。cron は全ユーザーを跨いで走査するため、`CronScan` メソッド（`CrossUserAccess` 証憑必須）に隔離されている。Rust 版の cron は環境変数 `YUUKA_RUST_CRON=1` のとき起動する（本番は `deploy/prod/run-yuuka.sh` が設定し、dev は 0）。
 
 | サービス | スケジュール / 役割 |
 |---|---|
@@ -256,11 +256,11 @@ pnpm check              # typecheck:front + lint をまとめて実行
 
 ## 7. データモデルの要点
 
-- **正規の定義元は [`crates/yuuka-db/migrations/`](../crates/yuuka-db/migrations/)**（`V17__baseline.sql` ＋ `V18`〜`V48` の前方専用マイグレーション。`refinery` が適用し `refinery_schema_history` で追跡）。各ドメイン crate の repo はテーブルを再定義しない。テーブル一覧と列の概要は旧実装時点の [architecture_v2.md](architecture/architecture_v2.md) §2 にもあるが、v16 時点で古い（履歴資料）。
+- **正規の定義元は [`crates/yuuka-db/migrations/`](../crates/yuuka-db/migrations/)**（`V17__baseline.sql` ＋ `V18`〜`V49` の前方専用マイグレーション。`refinery` が適用し `refinery_schema_history` で追跡）。各ドメイン crate の repo はテーブルを再定義しない。テーブル一覧と列の概要は旧実装時点の [architecture_v2.md](architecture/architecture_v2.md) §2 にもあるが、v16 時点で古い（履歴資料）。
 - 日時は一貫して **`'YYYY-MM-DD HH:MM:SS'`（ローカル時刻テキスト、`datetime('now','localtime')`）**。
 - 暗号化列は `[encrypted, iv, auth_tag]` の 3 つ組。種類により鍵が異なる（§8）。
 - `message_logs` / `bot_context_notes` / `bot_members` は **`users` への FK を持たない**（Web 未登録の Discord ユーザーも記録するため）。これは意図的（汎用モードの分離キー仕様）。
-- スキーマ進化: `V17__baseline.sql` は旧 Node 実装の最終スキーマを冪等に作成する（既存 DB でも新規 DB でも適用でき、`schema_version='17'` を刻印）。以降の Rust 側の追加: V18 ギルド内チャンネル有効化（`bot_channels`）/ V19 `message_logs` のチャンネル ID / V20 発言禁止チャンネル / V21 PWA クライアント API（`message_logs.source`）/ V22 PWA チャットのリッチ返信永続化（`rich_content`）/ V23 sk-account との紐付け（`users.sk_account_id`）/ V24 システムデフォルト Bot に残っていた MCP・認証情報の利用許可を削除 / V25 sk-account に紐付いていない旧アカウントを削除し、`users.password_hash` と `invite_codes` を撤去 / V26 Webhook エンドポイントを Bot ごとにする（`webhook_endpoints.bot_id`）/ V27 暗黙の `bot_id` 既定値を撤去 / V28 ToDo の自動タグの来歴（`todo_tagging`）/ V29 会話から保存したタイムラインの添付本体を DB に保存（`timeline_media_assets`）/ V30 Bot ごとの LLM プロバイダ・モデル / V31 Bot 名の Discord 連動 / V32〜V33 利用申請の DM の所在と表示名 / V34〜V35 朝報・日報・週報を「定期報告」（`periodic_reports`）へ統合 / V36 読み上げの声（V47 で置き換え）/ V37 会話記憶の評価と忘却（`synapses` の列）/ V38 MCP の OAuth 資格情報 / V39 `users` の主キーを内部 ID（`id`）にし、`discord_id` を任意の列に分離 / V40 招待コード（`invite_codes`。V25 で落とした旧表とは別物）/ V41 Web の通知一覧（`web_notifications`）/ V42 バックアップの PIN から導いた鍵（`user_backup_keys`）/ V43 連携アカウントの表示名とアイコン / V44 端末トークンのクライアント種別 / V45 チャットに残す「お知らせ」（`message_logs.is_notification`）/ V46 FCM の宛先と端末の機能 / V47 声を Bot ごとに（`bot_voices`。旧 `client_voices` は削除）/ V48 案内役に残っていた定期報告を利用者自身の Bot へ付け替え。
+- スキーマ進化: `V17__baseline.sql` は旧 Node 実装の最終スキーマを冪等に作成する（既存 DB でも新規 DB でも適用でき、`schema_version='17'` を刻印）。以降の Rust 側の追加: V18 ギルド内チャンネル有効化（`bot_channels`）/ V19 `message_logs` のチャンネル ID / V20 発言禁止チャンネル / V21 PWA クライアント API（`message_logs.source`）/ V22 PWA チャットのリッチ返信永続化（`rich_content`）/ V23 sk-account との紐付け（`users.sk_account_id`）/ V24 システムデフォルト Bot に残っていた MCP・認証情報の利用許可を削除 / V25 sk-account に紐付いていない旧アカウントを削除し、`users.password_hash` と `invite_codes` を撤去 / V26 Webhook エンドポイントを Bot ごとにする（`webhook_endpoints.bot_id`）/ V27 暗黙の `bot_id` 既定値を撤去 / V28 ToDo の自動タグの来歴（`todo_tagging`）/ V29 会話から保存したタイムラインの添付本体を DB に保存（`timeline_media_assets`）/ V30 Bot ごとの LLM プロバイダ・モデル / V31 Bot 名の Discord 連動 / V32〜V33 利用申請の DM の所在と表示名 / V34〜V35 朝報・日報・週報を「定期報告」（`periodic_reports`）へ統合 / V36 読み上げの声（V47 で置き換え）/ V37 会話記憶の評価と忘却（`synapses` の列）/ V38 MCP の OAuth 資格情報 / V39 `users` の主キーを内部 ID（`id`）にし、`discord_id` を任意の列に分離 / V40 招待コード（`invite_codes`。V25 で落とした旧表とは別物）/ V41 Web の通知一覧（`web_notifications`）/ V42 バックアップの PIN から導いた鍵（`user_backup_keys`）/ V43 連携アカウントの表示名とアイコン / V44 端末トークンのクライアント種別 / V45 チャットに残す「お知らせ」（`message_logs.is_notification`）/ V46 FCM の宛先と端末の機能 / V47 声を Bot ごとに（`bot_voices`。旧 `client_voices` は削除）/ V48 案内役に残っていた定期報告を利用者自身の Bot へ付け替え / V49 PWA のプッシュ通知（`web_push_vapid`・`web_push_subscriptions`・`users.web_push_*`）。
 
 ---
 

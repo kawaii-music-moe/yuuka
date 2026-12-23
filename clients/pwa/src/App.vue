@@ -2,6 +2,7 @@
 import { onMounted, ref } from "vue";
 import { getCurrentUser, type SessionUser } from "./api/auth";
 import { buildLoginUrl, currentReturnTo } from "./api/loginRedirect";
+import { releaseUnregisteredSubscription } from "./api/push";
 import AppShell from "./components/AppShell.vue";
 import UiButton from "./components/UiButton.vue";
 
@@ -30,6 +31,8 @@ async function checkSession() {
 		return;
 	}
 	checkingSession.value = false;
+	// 前にこのブラウザを使った別の利用者の通知が届き続けないようにする。失敗しても画面は使える。
+	releaseUnregisteredSubscription().catch(() => {});
 }
 
 onMounted(checkSession);

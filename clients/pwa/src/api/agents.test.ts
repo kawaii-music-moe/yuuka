@@ -3,9 +3,11 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
+	agents,
 	SYSTEM_AGENT_ID,
 	selectAgent,
 	selectedAgentId,
+	selectKnownAgent,
 	toAgents,
 	withSelectedAgent,
 } from "./agents";
@@ -32,6 +34,25 @@ describe("withSelectedAgent", () => {
 			withSelectedAgent("/api/client/finance/summary?month=2026-08"),
 			"/api/client/finance/summary?month=2026-08&botId=bot%20a%26b",
 		);
+	});
+});
+
+describe("selectKnownAgent", () => {
+	afterEach(() => {
+		agents.value = [];
+		selectAgent("");
+	});
+
+	it("selects the agent a notification came from", () => {
+		selectKnownAgent("bot_1");
+		assert.equal(selectedAgentId.value, "bot_1");
+	});
+
+	it("keeps the current agent for unknown or system agents", () => {
+		agents.value = [{ id: "bot_1", name: "a", avatarUrl: null }];
+		selectAgent("bot_1");
+		for (const id of ["gone", "", SYSTEM_AGENT_ID]) selectKnownAgent(id);
+		assert.equal(selectedAgentId.value, "bot_1");
 	});
 });
 

@@ -10,6 +10,9 @@ description = "yuuka 端末連携（Android アプリへの通知・位置情報
 [dependencies]
 yuuka-core.workspace = true
 yuuka-web.workspace = true
+yuuka-crypto.workspace = true             # Web Push の VAPID 鍵を暗号化して保存する
+yuuka-outbound.workspace = true           # Web Push の宛先（利用者が渡す URL）を内部のアドレスへ向けさせない
+backon.workspace = true                   # Web Push の一時的な失敗の送り直し
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -21,11 +24,12 @@ hex.workspace = true
 sha2.workspace = true
 rusqlite.workspace = true
 yuuka-db.workspace = true
-reqwest.workspace = true                  # FCM HTTP v1 API へ端末を起こすメッセージを送る
-ring.workspace = true                     # FCM のサービスアカウント鍵で JWT（RS256）に署名する
+reqwest.workspace = true                  # FCM HTTP v1 API とブラウザのプッシュサービスへ送る
+ring.workspace = true                     # FCM の JWT（RS256）と、Web Push の暗号化（RFC 8291）・VAPID の署名
 base64.workspace = true
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 
 [lints]
