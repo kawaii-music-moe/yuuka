@@ -41,19 +41,14 @@ import moe.kawaiimusic.agentdesk.util.attempt
 @Composable
 fun SettingsScreen(gateway: AgentGateway, onOpenNotes: () -> Unit) {
     var settings by remember { mutableStateOf<AgentSettings?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf("") }
+    val page = remember { PageLoad() }
     var saveError by remember { mutableStateOf("") }
     val saved = rememberSavedNotice()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     LaunchedEffect(Unit) {
-        try {
-            attempt(onFailure = { error = "設定を取得できません。" }) { settings = gateway.getSettings() }
-        } finally {
-            loading = false
-        }
+        page.load("設定を取得できません。") { settings = gateway.getSettings() }
     }
 
     fun save() {
@@ -79,7 +74,7 @@ fun SettingsScreen(gateway: AgentGateway, onOpenNotes: () -> Unit) {
         PageTitle("設定", "エージェントの連携と応答方針を管理します") {
             Button(onClick = ::save, enabled = settings != null) { Text("保存") }
         }
-        PageState(loading, error)
+        PageState(page.loading, page.error)
         val current = settings ?: return@ScreenColumn
         if (saved.visible) Text("保存しました。", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, modifier = Modifier.padding(bottom = 14.dp))
         ErrorText(saveError, Modifier.padding(bottom = 14.dp))

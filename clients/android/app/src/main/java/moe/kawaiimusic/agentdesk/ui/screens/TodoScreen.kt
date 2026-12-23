@@ -60,20 +60,15 @@ fun TodoScreen(gateway: AgentGateway) {
     var title by rememberSaveable { mutableStateOf("") }
     var dueDate by rememberSaveable { mutableStateOf("") }
     var list by rememberSaveable { mutableStateOf(TODO_LISTS.first()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf("") }
+    val page = remember { PageLoad() }
     var showDone by rememberSaveable { mutableStateOf(false) }
     var actionError by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        try {
-            attempt(onFailure = { error = "タスクを取得できません。" }) {
-                todos.clear()
-                todos.addAll(gateway.listTodos())
-            }
-        } finally {
-            loading = false
+        page.load("タスクを取得できません。") {
+            todos.clear()
+            todos.addAll(gateway.listTodos())
         }
     }
 
@@ -139,8 +134,8 @@ fun TodoScreen(gateway: AgentGateway) {
                 Text("完了済みを表示", fontSize = 13.sp, color = AgentColors.TextMedium)
             }
         }
-        PageState(loading, error)
-        if (loading) return@ScreenColumn
+        PageState(page.loading, page.error)
+        if (page.loading) return@ScreenColumn
         val visible = todos.filter { showDone || !it.completed }
         Divider()
         visible.forEach { todo ->

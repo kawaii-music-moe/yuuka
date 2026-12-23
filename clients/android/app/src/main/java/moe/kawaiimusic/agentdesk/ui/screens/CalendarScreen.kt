@@ -42,7 +42,6 @@ import moe.kawaiimusic.agentdesk.ui.components.PageState
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 import moe.kawaiimusic.agentdesk.util.CalendarView
 import moe.kawaiimusic.agentdesk.util.agendaDays
-import moe.kawaiimusic.agentdesk.util.attempt
 import moe.kawaiimusic.agentdesk.util.containsToday
 import moe.kawaiimusic.agentdesk.util.periodLabel
 import moe.kawaiimusic.agentdesk.util.shiftAnchor
@@ -63,8 +62,7 @@ fun CalendarScreen(gateway: AgentGateway) {
     // 表示の基準日。月表示はこの日を含む月、週表示はこの日を含む週（日曜始まり）、日表示はこの日。
     var anchor by rememberSaveable { mutableStateOf(today) }
     var events by remember { mutableStateOf<List<CalendarEvent>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf("") }
+    val page = remember { PageLoad() }
     // 予定追加フォームを開く日時（空なら閉じている）。日付だけなら 9 時、日時ならその時刻から。
     var adding by remember { mutableStateOf("") }
     val days = remember(view, anchor) { visibleDays(view, anchor) }
@@ -72,14 +70,8 @@ fun CalendarScreen(gateway: AgentGateway) {
 
     // 素早く期間を移動したときは、最新の読み込みだけが反映される（前の読み込みは取り消す）。
     LaunchedEffect(view, anchor) {
-        loading = true
-        error = ""
-        try {
-            attempt(onFailure = { error = "カレンダーを取得できません。" }) {
-                events = gateway.listCalendarEvents(days.first().toString(), days.last().toString())
-            }
-        } finally {
-            loading = false
+        page.load("カレンダーを取得できません。") {
+            events = gateway.listCalendarEvents(days.first().toString(), days.last().toString())
         }
     }
 
@@ -121,8 +113,8 @@ fun CalendarScreen(gateway: AgentGateway) {
                 Text("予定を追加", modifier = Modifier.padding(start = 4.dp))
             }
         }
-        PageState(loading, error)
-        if (!loading && error.isEmpty()) {
+        PageState(page.loading, page.error)
+        if (!page.loading && page.error.isEmpty()) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val wide = maxWidth >= WIDE_LAYOUT
                 when {
