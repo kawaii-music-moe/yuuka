@@ -15,9 +15,6 @@ use yuuka_discord::{
 };
 use yuuka_web::Db;
 
-/// 互換用の既定モデル定数。実行時は llm_settings のBot設定/環境既定値を使用する。
-pub const BOT_DEFAULT_MODEL: &str = "gemini-3.1-flash-lite";
-
 /// `bots` 1 行の必要フィールド射影（Node `BotRecord` の一部）。
 #[derive(Debug, Clone)]
 pub struct BotRow {

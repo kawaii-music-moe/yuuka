@@ -69,12 +69,6 @@ impl ServiceError {
 pub struct ShutdownToken(watch::Receiver<bool>);
 
 impl ShutdownToken {
-    /// 既に停止協調中か。
-    #[must_use]
-    pub fn is_shutting_down(&self) -> bool {
-        *self.0.borrow()
-    }
-
     /// 停止協調が始まるまで待つ（サービスの `select!` 分岐に配線する）。
     pub async fn cancelled(&mut self) {
         // 既に true なら即返る。false の間は変化を待つ。
