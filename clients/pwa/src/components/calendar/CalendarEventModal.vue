@@ -2,6 +2,7 @@
 import { nextTick, ref, watch } from "vue";
 import { agentGateway, type CalendarEvent } from "@/api";
 import { ApiError } from "@/api/http";
+import { localDateTimeKey } from "@/utils/format";
 import AlertModal from "../AlertModal.vue";
 import FormField from "../FormField.vue";
 import UiButton from "../UiButton.vue";
@@ -45,8 +46,7 @@ function handleStartChange() {
 	if (!startsAt || (endsAt && endsAt > startsAt)) return;
 	const end = new Date(startsAt);
 	end.setHours(end.getHours() + 1);
-	const pad = (n: number) => String(n).padStart(2, "0");
-	form.value.endsAt = `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())}T${pad(end.getHours())}:${pad(end.getMinutes())}`;
+	form.value.endsAt = localDateTimeKey(end);
 }
 
 async function save() {
