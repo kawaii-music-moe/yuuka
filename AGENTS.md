@@ -58,6 +58,11 @@ These rules apply to Codex and any subagents working in this repository.
   schema regressions only. Rust clippy/test/build, desktop/Android and frontend
   bundle builds are not run in CI; verify them on `develop` after merging, through
   the shared runner, and fix breakage promptly.
+- For PRs targeting `develop`, steps unrelated to the changed files may be omitted
+  inside `validate`, as selected by `scripts/ci-scope.sh`. Such omissions do not count
+  as skipped validation. Unclassified paths, pushes, and PRs targeting `main` run
+  everything. Never use workflow `paths` filters or skip the `validate` job itself.
+  When adding a CI step or a new kind of file, update `scripts/ci-scope.sh` too.
 - `pr-gate` must run for every PR. Only `validate=success` passes; failure,
   cancellation, skipped, and missing results must not permit merging.
 - Require `pr-gate` and an up-to-date branch in GitHub branch protection before
