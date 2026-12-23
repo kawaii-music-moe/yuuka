@@ -20,16 +20,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.SharedNoteInput
-import moe.kawaiimusic.agentdesk.ui.components.AccentBox
 import moe.kawaiimusic.agentdesk.ui.components.ErrorText
 import moe.kawaiimusic.agentdesk.ui.components.PageState
 import moe.kawaiimusic.agentdesk.ui.components.PageTitle
 import moe.kawaiimusic.agentdesk.ui.components.rememberSavedNotice
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
+import moe.kawaiimusic.agentdesk.util.attempt
 
 /** 共有ノート。保存できたら [onSaved]（チャットへ戻る）を呼ぶ。 */
 @Composable
@@ -43,12 +42,10 @@ fun NotesScreen(gateway: AgentGateway, onSaved: (() -> Unit)? = null) {
 
     LaunchedEffect(Unit) {
         try {
-            val result = gateway.getSharedNote()
-            note = SharedNoteInput(result.title, result.body)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            error = "共有ノートを取得できません。"
+            attempt(onFailure = { error = "共有ノートを取得できません。" }) {
+                val result = gateway.getSharedNote()
+                note = SharedNoteInput(result.title, result.body)
+            }
         } finally {
             loading = false
         }
@@ -58,14 +55,10 @@ fun NotesScreen(gateway: AgentGateway, onSaved: (() -> Unit)? = null) {
         val current = note ?: return
         saveError = ""
         scope.launch {
-            try {
+            attempt(onFailure = { saveError = "共有ノートを保存できませんでした。もう一度お試しください。" }) {
                 val result = gateway.saveSharedNote(current)
                 note = SharedNoteInput(result.title, result.body)
                 if (onSaved != null) onSaved() else saved.show()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                saveError = "共有ノートを保存できませんでした。もう一度お試しください。"
             }
         }
     }

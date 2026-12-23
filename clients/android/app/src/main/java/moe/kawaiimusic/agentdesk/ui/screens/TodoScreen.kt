@@ -35,7 +35,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.Todo
@@ -50,6 +49,7 @@ import moe.kawaiimusic.agentdesk.ui.components.PageTitle
 import moe.kawaiimusic.agentdesk.ui.components.SelectField
 import moe.kawaiimusic.agentdesk.ui.components.StateText
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
+import moe.kawaiimusic.agentdesk.util.attempt
 import moe.kawaiimusic.agentdesk.util.shortDate
 
 private val TODO_LISTS = listOf("個人", "仕事")
@@ -68,12 +68,10 @@ fun TodoScreen(gateway: AgentGateway) {
 
     LaunchedEffect(Unit) {
         try {
-            todos.clear()
-            todos.addAll(gateway.listTodos())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            error = "タスクを取得できません。"
+            attempt(onFailure = { error = "タスクを取得できません。" }) {
+                todos.clear()
+                todos.addAll(gateway.listTodos())
+            }
         } finally {
             loading = false
         }
@@ -88,15 +86,11 @@ fun TodoScreen(gateway: AgentGateway) {
         }
         actionError = ""
         scope.launch {
-            try {
+            attempt(onFailure = { actionError = "タスクを追加できませんでした。もう一度お試しください。" }) {
                 val item = gateway.createTodo(TodoInput(title = title, dueDate = dueDate.ifEmpty { null }, list = list))
                 todos.add(0, item)
                 title = ""
                 dueDate = ""
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                actionError = "タスクを追加できませんでした。もう一度お試しください。"
             }
         }
     }
@@ -104,14 +98,10 @@ fun TodoScreen(gateway: AgentGateway) {
     fun toggle(todo: Todo) {
         actionError = ""
         scope.launch {
-            try {
+            attempt(onFailure = { actionError = "タスクを更新できませんでした。もう一度お試しください。" }) {
                 val updated = gateway.updateTodo(todo.id, TodoPatch(completed = !todo.completed))
                 val index = todos.indexOfFirst { it.id == todo.id }
                 if (index >= 0) todos[index] = updated
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                actionError = "タスクを更新できませんでした。もう一度お試しください。"
             }
         }
     }

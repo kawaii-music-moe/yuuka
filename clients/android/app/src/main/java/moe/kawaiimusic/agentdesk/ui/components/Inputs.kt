@@ -1,5 +1,7 @@
 package moe.kawaiimusic.agentdesk.ui.components
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -25,15 +27,69 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.runtime.LaunchedEffect
-import java.time.Instant
+import moe.kawaiimusic.agentdesk.util.dayToEpochMillis
+import moe.kawaiimusic.agentdesk.util.epochMillisToDay
 import java.time.LocalDate
-import java.time.ZoneOffset
+
+/** 押すと選択のダイアログを開く入力欄（日付・時刻で共通）。`clearable` で値があれば、右端を消すボタンにする。 */
+@Composable
+private fun PickerField(
+    label: String,
+    value: String,
+    icon: ImageVector,
+    onOpen: () -> Unit,
+    onClear: () -> Unit,
+    clearable: Boolean,
+    modifier: Modifier,
+) {
+    val currentOnOpen by rememberUpdatedState(onOpen)
+    // readOnly の TextField はクリックを onClick で受けられないため、押下の解放を監視して開く。
+    val interaction = remember { MutableInteractionSource() }
+    LaunchedEffect(interaction) {
+        interaction.interactions.collect { if (it is PressInteraction.Release) currentOnOpen() }
+    }
+    OutlinedTextField(
+        value = value,
+        onValueChange = {},
+        readOnly = true,
+        singleLine = true,
+        label = { Text(label) },
+        trailingIcon = {
+            if (clearable && value.isNotEmpty()) {
+                IconButton(onClick = onClear) { Icon(Icons.Outlined.Close, contentDescription = "クリア") }
+            } else {
+                Icon(icon, contentDescription = null)
+            }
+        },
+        interactionSource = interaction,
+        modifier = modifier,
+    )
+}
+
+/** `YYYY-MM-DD` の日付を 1 つ選ぶダイアログ。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DayPickerDialog(initialDay: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    val state = rememberDatePickerState(initialSelectedDateMillis = dayToEpochMillis(initialDay))
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = {
+                state.selectedDateMillis?.let { onPick(epochMillisToDay(it)) }
+                onDismiss()
+            }) { Text("OK") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } },
+    ) { DatePicker(state = state) }
+}
 
 /**
  * `YYYY-MM-DD` を選ぶ入力欄（PWA の `<input type="date">`）。`value` が空なら未選択。
@@ -49,40 +105,10 @@ fun DateField(
     clearable: Boolean = false,
 ) {
     var open by remember { mutableStateOf(false) }
-    // readOnly の TextField はクリックを onClick で受けられないため、押下の解放を監視して開く。
-    val interaction = remember { MutableInteractionSource() }
-    LaunchedEffect(interaction) {
-        interaction.interactions.collect { if (it is PressInteraction.Release) open = true }
-    }
-    OutlinedTextField(
-        value = value,
-        onValueChange = {},
-        readOnly = true,
-        singleLine = true,
-        label = { Text(label) },
-        trailingIcon = {
-            if (clearable && value.isNotEmpty()) {
-                IconButton(onClick = { onValueChange("") }) { Icon(Icons.Outlined.Close, contentDescription = "クリア") }
-            } else {
-                Icon(Icons.Outlined.CalendarMonth, contentDescription = null)
-            }
-        },
-        interactionSource = interaction,
-        modifier = modifier,
-    )
+    PickerField(label, value, Icons.Outlined.CalendarMonth, onOpen = { open = true }, onClear = { onValueChange("") }, clearable, modifier)
     if (open) {
         val initial = runCatching { LocalDate.parse(value) }.getOrNull() ?: LocalDate.now()
-        val state = rememberDatePickerState(initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
-        DatePickerDialog(
-            onDismissRequest = { open = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let { onValueChange(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()) }
-                    open = false
-                }) { Text("OK") }
-            },
-            dismissButton = { TextButton(onClick = { open = false }) { Text("キャンセル") } },
-        ) { DatePicker(state = state) }
+        DayPickerDialog(initial.toString(), onDismiss = { open = false }, onPick = onValueChange)
     }
 }
 
@@ -126,26 +152,7 @@ fun <T> SelectField(
 @Composable
 fun TimeField(label: String, value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier, clearable: Boolean = false) {
     var open by remember { mutableStateOf(false) }
-    val interaction = remember { MutableInteractionSource() }
-    LaunchedEffect(interaction) {
-        interaction.interactions.collect { if (it is PressInteraction.Release) open = true }
-    }
-    OutlinedTextField(
-        value = value,
-        onValueChange = {},
-        readOnly = true,
-        singleLine = true,
-        label = { Text(label) },
-        trailingIcon = {
-            if (clearable && value.isNotEmpty()) {
-                IconButton(onClick = { onValueChange("") }) { Icon(Icons.Outlined.Close, contentDescription = "クリア") }
-            } else {
-                Icon(Icons.Outlined.Schedule, contentDescription = null)
-            }
-        },
-        interactionSource = interaction,
-        modifier = modifier,
-    )
+    PickerField(label, value, Icons.Outlined.Schedule, onOpen = { open = true }, onClear = { onValueChange("") }, clearable, modifier)
     if (open) {
         val hour = value.substringBefore(':').toIntOrNull() ?: 9
         val minute = value.substringAfter(':', "").toIntOrNull() ?: 0
@@ -172,7 +179,7 @@ fun TimeField(label: String, value: String, onValueChange: (String) -> Unit, mod
 fun DateTimeField(label: String, value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
     val date = value.substringBefore('T', "")
     val time = value.substringAfter('T', "")
-    androidx.compose.foundation.layout.Row(modifier, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         DateField(label, date, { onValueChange("${it}T${time.ifEmpty { "09:00" }}") }, Modifier.weight(1.2f))
         TimeField("時刻", time, { onValueChange("${date.ifEmpty { LocalDate.now().toString() }}T$it") }, Modifier.weight(1f))
     }

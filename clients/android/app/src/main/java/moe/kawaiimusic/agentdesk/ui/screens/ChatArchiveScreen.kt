@@ -32,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
 import moe.kawaiimusic.agentdesk.data.Agent
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.ChatMessage
@@ -42,6 +41,7 @@ import moe.kawaiimusic.agentdesk.ui.components.Divider
 import moe.kawaiimusic.agentdesk.ui.components.PageState
 import moe.kawaiimusic.agentdesk.ui.components.StateText
 import moe.kawaiimusic.agentdesk.util.archiveDayLabel
+import moe.kawaiimusic.agentdesk.util.attempt
 import moe.kawaiimusic.agentdesk.util.defaultArchiveDay
 import moe.kawaiimusic.agentdesk.util.epochMillisToDay
 import moe.kawaiimusic.agentdesk.util.dayToEpochMillis
@@ -72,12 +72,10 @@ fun ChatArchiveScreen(
 
     LaunchedEffect(Unit) {
         try {
-            days = gateway.listChatDays()
-            day = defaultArchiveDay(days, LocalDate.now().toString())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            error = "会話のある日を取得できません。"
+            attempt(onFailure = { error = "会話のある日を取得できません。" }) {
+                days = gateway.listChatDays()
+                day = defaultArchiveDay(days, LocalDate.now().toString())
+            }
         } finally {
             loadingDays = false
         }
@@ -87,13 +85,13 @@ fun ChatArchiveScreen(
         loadingMessages = true
         error = ""
         try {
-            messages = gateway.listChatMessages(target)
-            listState.scrollToItem(0)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            messages = emptyList()
-            error = "この日の会話を取得できません。"
+            attempt(onFailure = {
+                messages = emptyList()
+                error = "この日の会話を取得できません。"
+            }) {
+                messages = gateway.listChatMessages(target)
+                listState.scrollToItem(0)
+            }
         } finally {
             loadingMessages = false
         }
