@@ -45,6 +45,30 @@ import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 import moe.kawaiimusic.agentdesk.util.LocalFile
 import moe.kawaiimusic.agentdesk.util.describeLocalFile
 
+/** 計画・記録の編集ダイアログの枠（縦に並べてスクロールする入力欄と、保存中は押せない確定ボタン）。 */
+@Composable
+private fun EditorDialog(
+    title: String,
+    confirmLabel: String,
+    saving: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AgentColors.Surface1,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = !saving) { Text(if (saving) "保存中…" else confirmLabel) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } },
+    )
+}
+
 /** 計画の追加・編集（`initial.id` が 0 なら追加）。日付は呼び出し側が入れる。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -66,60 +90,51 @@ internal fun TimelinePlanEditor(
     var line by remember { mutableStateOf(initial.transitLine.orEmpty()) }
     var validation by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = AgentColors.Surface1,
-        title = { Text(if (initial.id == 0L) "計画を追加" else "計画を編集") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TimelinePlanType.entries.forEach { option ->
-                        FilterChip(selected = type == option, onClick = { type = option }, label = { Text(option.label) })
-                    }
-                }
-                OutlinedTextField(title, { title = it }, label = { Text("タイトル") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TimeField("開始", start, { start = it }, Modifier.weight(1f), clearable = true)
-                    TimeField("終了", end, { end = it }, Modifier.weight(1f), clearable = true)
-                }
-                if (type == TimelinePlanType.Transit) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(from, { from = it }, label = { Text("出発地") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(to, { to = it }, label = { Text("到着地") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    OutlinedTextField(line, { line = it }, label = { Text("路線（任意）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                }
-                OutlinedTextField(description, { description = it }, label = { Text("メモ（任意）") }, modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp))
-                ErrorText(error)
-                if (onDelete != null) {
-                    OutlinedButton(onClick = onDelete, enabled = !saving, modifier = Modifier.fillMaxWidth()) { Text("削除", color = AgentColors.Error) }
-                }
+    fun submit() {
+        if (title.isBlank()) {
+            validation = "タイトルを入力してください。"
+            return
+        }
+        val transit = type == TimelinePlanType.Transit
+        onSave(
+            TimelinePlanInput(
+                date = initial.date,
+                type = type,
+                title = title.trim(),
+                startTime = start.ifBlank { null },
+                endTime = end.ifBlank { null },
+                description = description.trim().ifBlank { null },
+                transitFrom = from.trim().ifBlank { null }.takeIf { transit },
+                transitTo = to.trim().ifBlank { null }.takeIf { transit },
+                transitLine = line.trim().ifBlank { null }.takeIf { transit },
+            ),
+        )
+    }
+
+    EditorDialog(if (initial.id == 0L) "計画を追加" else "計画を編集", "保存", saving, onDismiss, ::submit) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TimelinePlanType.entries.forEach { option ->
+                FilterChip(selected = type == option, onClick = { type = option }, label = { Text(option.label) })
             }
-        },
-        confirmButton = {
-            TextButton(enabled = !saving, onClick = {
-                if (title.isBlank()) {
-                    validation = "タイトルを入力してください。"
-                    return@TextButton
-                }
-                val transit = type == TimelinePlanType.Transit
-                onSave(
-                    TimelinePlanInput(
-                        date = initial.date,
-                        type = type,
-                        title = title.trim(),
-                        startTime = start.ifBlank { null },
-                        endTime = end.ifBlank { null },
-                        description = description.trim().ifBlank { null },
-                        transitFrom = from.trim().ifBlank { null }.takeIf { transit },
-                        transitTo = to.trim().ifBlank { null }.takeIf { transit },
-                        transitLine = line.trim().ifBlank { null }.takeIf { transit },
-                    ),
-                )
-            }) { Text(if (saving) "保存中…" else "保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } },
-    )
+        }
+        OutlinedTextField(title, { title = it }, label = { Text("タイトル") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TimeField("開始", start, { start = it }, Modifier.weight(1f), clearable = true)
+            TimeField("終了", end, { end = it }, Modifier.weight(1f), clearable = true)
+        }
+        if (type == TimelinePlanType.Transit) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(from, { from = it }, label = { Text("出発地") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(to, { to = it }, label = { Text("到着地") }, singleLine = true, modifier = Modifier.weight(1f))
+            }
+            OutlinedTextField(line, { line = it }, label = { Text("路線（任意）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        }
+        OutlinedTextField(description, { description = it }, label = { Text("メモ（任意）") }, modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp))
+        ErrorText(error)
+        if (onDelete != null) {
+            OutlinedButton(onClick = onDelete, enabled = !saving, modifier = Modifier.fillMaxWidth()) { Text("削除", color = AgentColors.Error) }
+        }
+    }
     AlertModal(validation, onDismiss = { validation = "" })
 }
 
@@ -151,69 +166,60 @@ internal fun TimelineRecordEditor(saving: Boolean, error: String, onDismiss: () 
         if (uri != null) file = describeLocalFile(context.contentResolver, uri)
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = AgentColors.Surface1,
-        title = { Text("記録を追加") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TimelineRecordType.entries.forEach { option ->
-                        FilterChip(selected = type == option, onClick = { type = option }, label = { Text(option.label) })
-                    }
-                }
-                if (type == TimelineRecordType.Media) {
-                    OutlinedButton(onClick = { picker.launch(arrayOf("image/*", "video/*")) }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text(file?.name ?: "写真・動画を選ぶ", modifier = Modifier.padding(start = 6.dp), maxLines = 1)
-                    }
-                }
-                if (type == TimelineRecordType.Expense) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            amount,
-                            { value -> amount = value.filter { it.isDigit() } },
-                            label = { Text("金額（円）") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                        SelectField("分類", category, TIMELINE_EXPENSE_CATEGORIES, { category = it }, Modifier.weight(1f))
-                    }
-                }
-                OutlinedTextField(title, { title = it }, label = { Text(if (type == TimelineRecordType.Expense) "内容（任意）" else "タイトル") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (type != TimelineRecordType.Media) {
-                    OutlinedTextField(content, { content = it }, label = { Text("メモ（任意）") }, modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp))
-                }
-                OutlinedTextField(location, { location = it }, label = { Text("場所（任意）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                ErrorText(error)
+    fun submit() {
+        val yen = amount.toDoubleOrNull()
+        validation = when {
+            type == TimelineRecordType.Media && file == null -> "写真か動画を選んでください。"
+            type == TimelineRecordType.Expense && (yen == null || yen <= 0) -> "金額を入力してください。"
+            type != TimelineRecordType.Expense && type != TimelineRecordType.Media &&
+                title.isBlank() && content.isBlank() && location.isBlank() -> "タイトルか内容を入力してください。"
+            else -> ""
+        }
+        if (validation.isNotEmpty()) return
+        onSave(
+            RecordForm(
+                type = type,
+                title = title.trim(),
+                content = content.trim(),
+                location = location.trim(),
+                amount = yen,
+                category = category,
+                file = file.takeIf { type == TimelineRecordType.Media },
+            ),
+        )
+    }
+
+    EditorDialog("記録を追加", "追加", saving, onDismiss, ::submit) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TimelineRecordType.entries.forEach { option ->
+                FilterChip(selected = type == option, onClick = { type = option }, label = { Text(option.label) })
             }
-        },
-        confirmButton = {
-            TextButton(enabled = !saving, onClick = {
-                val yen = amount.toDoubleOrNull()
-                validation = when {
-                    type == TimelineRecordType.Media && file == null -> "写真か動画を選んでください。"
-                    type == TimelineRecordType.Expense && (yen == null || yen <= 0) -> "金額を入力してください。"
-                    type != TimelineRecordType.Expense && type != TimelineRecordType.Media &&
-                        title.isBlank() && content.isBlank() && location.isBlank() -> "タイトルか内容を入力してください。"
-                    else -> ""
-                }
-                if (validation.isNotEmpty()) return@TextButton
-                onSave(
-                    RecordForm(
-                        type = type,
-                        title = title.trim(),
-                        content = content.trim(),
-                        location = location.trim(),
-                        amount = yen,
-                        category = category,
-                        file = file.takeIf { type == TimelineRecordType.Media },
-                    ),
+        }
+        if (type == TimelineRecordType.Media) {
+            OutlinedButton(onClick = { picker.launch(arrayOf("image/*", "video/*")) }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text(file?.name ?: "写真・動画を選ぶ", modifier = Modifier.padding(start = 6.dp), maxLines = 1)
+            }
+        }
+        if (type == TimelineRecordType.Expense) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    amount,
+                    { value -> amount = value.filter { it.isDigit() } },
+                    label = { Text("金額（円）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
                 )
-            }) { Text(if (saving) "保存中…" else "追加") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } },
-    )
+                SelectField("分類", category, TIMELINE_EXPENSE_CATEGORIES, { category = it }, Modifier.weight(1f))
+            }
+        }
+        OutlinedTextField(title, { title = it }, label = { Text(if (type == TimelineRecordType.Expense) "内容（任意）" else "タイトル") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        if (type != TimelineRecordType.Media) {
+            OutlinedTextField(content, { content = it }, label = { Text("メモ（任意）") }, modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp))
+        }
+        OutlinedTextField(location, { location = it }, label = { Text("場所（任意）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        ErrorText(error)
+    }
     AlertModal(validation, onDismiss = { validation = "" })
 }
