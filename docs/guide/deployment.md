@@ -41,6 +41,8 @@ systemctl --user enable yuuka.service
 - `secret.key` — 暗号化シークレット（`YUUKA_ENCRYPTION_SECRET`）。生値のみを 1 行で保存。失くすと保存済みのトークン・
   API キー等を読めなくなるので、別の場所にも控えておきます。
 - `config.yaml` — キーの一覧は [.env.example](../../.env.example)。
+- Android アプリも配るなら、JDK 17・Android SDK と FCM の設定（[android_fcm.md](android_fcm.md)）を用意します。無ければ APK なしでデプロイします
+  （[clients/android/README.md](../../clients/android/README.md#配布pwa-からダウンロード)）。
 - サーバーでの音声生成を使うなら `deploy/systemd/yuuka-tts.service.example` も置きます（[deploy/README.md](../../deploy/README.md#音声モデルpwa-の音声チャット)）。
 - ユニットの例はメモリの上限（`MemoryHigh` / `MemoryMax`、Chromium も含む）と隔離を設定しています。ホームは空に見え、
   チェックアウトは読み取りのみで、書き込めるのは `data/` だけです（無いと起動しないので先に作ります）。メモリの上限は
@@ -167,10 +169,10 @@ LLM_MODEL=gemini-3.5-flash-lite
 不正なプロバイダ・モデルは起動時に拒否します。本番では作業ディレクトリ（チェックアウト）の `.env` に書きます。
 既定値の変更には再起動が必要です。
 
-「Bot設定」→「汎用モード設定」のAPIキー付近で、Botごとのプロバイダ・モデルを保存できます。
+汎用モードの Bot は、「Bot設定」→「LLM機能」で Bot ごとのプロバイダ・モデルを保存できます。
 画面で保存した値を優先し、「既定値に戻す」で環境の既定値を再び使います。
 画面での変更は次のメッセージから有効になり、APIキーは変更・削除されません。
-秘書モードは「アカウント管理」のAPIキー設定画面で指定した個人モデルを使います。
+秘書モードは「あなたの設定」→「AI モデル」で指定した個人モデルを使います。
 既存の個人モデルは維持し、NULL/空の場合だけ環境の既定値へフォールバックします。
 モデルの無料枠・利用上限はGoogle AI Studioで確認してください。
 

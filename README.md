@@ -1,6 +1,6 @@
 # Yuuka — Discord Gemini Secretary Bot & Admin Dashboard
 
-『Yuuka』は Google の **Gemini API** を活用した Discord 秘書ボットと Web 管理ダッシュボード（＋スマートフォン向け PWA）のハイブリッドな統合管理ソフトウェアです。ログインは OIDC（標準は sk-account）に一本化しています。全ユーザーデータは **Discord ユーザーID 単位で完全分離** され、Bot を共有しても会話履歴・家計・パスワード等が他ユーザーから見えることはありません。
+『Yuuka』は Google の **Gemini API** を活用した Discord 秘書ボットと Web 管理ダッシュボード（＋スマートフォン向け PWA）のハイブリッドな統合管理ソフトウェアです。ログインは OIDC（標準は sk-account）に一本化しています。Discord は任意で、Discord アカウントが無くても Web・PWA・アプリから使えます。全ユーザーデータは **利用者（Yuuka の利用者 ID）単位で完全分離** され、Bot を共有しても会話履歴・家計・パスワード等が他ユーザーから見えることはありません。
 
 タスク管理・予定（Google カレンダー同期）・家計・リマインド・ブラウザ自動操作・パスワードマネージャ・MCP 拡張などを自然な会話から扱えます。Web の PWA からはチャットに加えて、Irodori-TTS による音声での会話もできます。
 
@@ -13,7 +13,7 @@
 | PWA クライアント（`/`） | `clients/pwa/` | Vue + Vite（npm・pnpm workspace の外） |
 | 音声生成サーバー（GPU の無い端末向け） | `clients/pwa/server/tts/` | Node + onnxruntime-node（`yuuka-tts.service`） |
 | デスクトップクライアント | `clients/desktop/` | Rust / egui（開発中） |
-| Android クライアント（PWA と同じ機能のネイティブアプリ。APK は PWA の設定画面から DL） | `clients/android/` | Kotlin / Jetpack Compose |
+| Android クライアント（PWA と同じ機能＋通知・アラーム・位置情報の共有。APK は PWA の設定画面か管理画面の「アプリのダウンロード」から DL） | `clients/android/` | Kotlin / Jetpack Compose |
 | Wear OS クライアント（Pixel Watch 等。音声の指示・会話・アラームの停止。スマホのアプリ経由で動く） | `clients/android/wear/` | Kotlin / Compose for Wear OS |
 
 - データは SQLite（`data/yuuka.db`）。Redis はセッションとキャッシュだけに使います。

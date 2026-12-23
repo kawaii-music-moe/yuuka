@@ -51,11 +51,13 @@ cp example.yaml config.yaml
 - **`ADMIN_DISCORD_IDS`**: 初回ログイン時に Admin として作成する Discord ユーザー ID（未設定なら全員 User。初回ログイン前に管理者の ID を指定）。
 - **`ADMIN_OIDC_SUBJECTS`** / **`ADMIN_EMAILS`**: Discord を使わない管理者を、OIDC の `sub` か確認済みのメールアドレス（`email_verified` が true のときだけ照合）で指定する。`ADMIN_DISCORD_IDS` と合わせて、どれかに当たる新規利用者が管理者になる。
 - **`REGISTRATION_MODE`**（既定 `invite`）: 初めてログインした人の扱い。`invite` は管理画面「招待コード」で発行した招待リンク（1 回だけ使える）を持つ人だけを登録する。`open` は誰でも登録し、`closed` は既存の利用者だけがログインできる。`ADMIN_DISCORD_IDS` / `ADMIN_OIDC_SUBJECTS` / `ADMIN_EMAILS` で指定した管理者は、どの方式でも登録できる（最初の管理者が招待コードを発行するため）。
-- **`DISCORD_OAUTH_CLIENT_ID`** / **`DISCORD_OAUTH_CLIENT_SECRET`**（任意）: アカウント画面から Discord を後から連携するための OAuth2 アプリ。Discord Developer Portal の OAuth2 で Redirect に `{BASE_URL}/api/me/discord/link/callback` を登録する。同じ Discord アカウントを別の利用者に連携することはできない（統合はしない）。連携の解除は、OIDC でログインできる利用者ならいつでもでき、解除すると通知先は Web の通知一覧に切り替わる。
+- **`FCM_*`**（任意）: Android アプリへの通知に使う Firebase の設定。4 つそろっていなければ Android アプリ（APK）は作られない（[android_fcm.md](android_fcm.md)）。
+- **`TTS_SERVER_URL`** / **`TTS_SIGNING_KEY`**（任意）: 読み上げの声を作る音声生成サーバー（[deploy/README.md](../../deploy/README.md#音声モデルpwa-の音声チャット)）。
+- **`DISCORD_OAUTH_CLIENT_ID`** / **`DISCORD_OAUTH_CLIENT_SECRET`**（任意）: 管理画面の「連携サービス › 外部アカウント連携」から Discord を後から連携するための OAuth2 アプリ。Discord Developer Portal の OAuth2 で Redirect に `{BASE_URL}/api/me/discord/link/callback` を登録する。同じ Discord アカウントを別の利用者に連携することはできない（統合はしない）。連携の解除は、OIDC でログインできる利用者ならいつでもでき、解除すると通知先は Web の通知一覧に切り替わる。
 
 ### Discord を使わずに立てる（最小構成）
 
-Discord は任意です。Discord アカウントを持たない人も、Web 管理画面・PWA・デスクトップクライアントで Yuuka を使えます（[設計](../design/optional_discord.md)）。sk-9.net に頼らずに新しいインスタンスを立てる最小の設定は次のとおりです。
+Discord は任意です。Discord アカウントを持たない人も、Web 管理画面・PWA・Android アプリ・デスクトップクライアントで Yuuka を使えます（[設計](../design/optional_discord.md)）。sk-9.net に頼らずに新しいインスタンスを立てる最小の設定は次のとおりです。
 
 1. 好きな OIDC プロバイダー（Google・Keycloak・Authentik など）にクライアントを登録し、戻り先に `{BASE_URL}/api/auth/oidc/callback` を登録する。
 2. `config.yaml` に次を書く（シークレットは環境変数で渡してもよい）。
@@ -76,8 +78,8 @@ Discord は任意です。Discord アカウントを持たない人も、Web 管
 この構成では次のようになります。
 
 - 利用者は ID トークンの `sub` で識別され、Discord ID が無くてもログインできる。
-- 新しく作った利用者の通知先は「Web」になり、リマインドや定期通知は「アカウント › 時刻と通知」の通知一覧に届く。
-- Discord の Bot との会話・DM 通知・Discord 上の利用申請は使えない。あとで Discord を使うときは、Bot を動かし（`YUUKA_RUST_DISCORD=1` とトークン登録）、各自が「アカウント › プロフィール › Discord 連携」から連携する（`DISCORD_OAUTH_CLIENT_ID` / `_SECRET` が必要）。
+- 新しく作った利用者の通知先は「Web」になり、リマインドや定期通知は「あなたの設定 › 時刻と通知」の通知一覧に届く（PWA・Android のチャットにも「お知らせ」として残る）。
+- Discord の Bot との会話・DM 通知・Discord 上の利用申請は使えない。あとで Discord を使うときは、Bot を動かし（`YUUKA_RUST_DISCORD=1` とトークン登録）、各自が「連携サービス › 外部アカウント連携」から連携する（`DISCORD_OAUTH_CLIENT_ID` / `_SECRET` が必要）。
 
 ### 環境変数（機密設定）
 
