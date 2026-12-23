@@ -11,13 +11,11 @@ export const MODEL_VERSION = "irodori-v41-mf-fp16-3";
 export const MODEL_BASE = `/tts-models/${MODEL_VERSION}/`;
 const STORE_PREFIX = "tts-models-";
 
-/** `files` は最初にまとめて取得するもの、`optional` は使うときに取得するもの（声のサンプル用エンコーダ）。 */
+/** `files` はまとめて取得するもの（ファイル名とバイト数）。`optional`（声のサンプル用エンコーダ）は `server/tts` だけが使うので読まない。 */
 export type ModelManifest = {
 	version: string;
 	files: Record<string, number>;
-	optional?: Record<string, number>;
 };
-export type DownloadProgress = { loaded: number; total: number };
 
 async function storeDir(
 	create: boolean,
@@ -102,7 +100,7 @@ export async function loadModelFile(
 	name: string,
 	onProgress: (bytes: number) => void,
 ): Promise<Uint8Array> {
-	const size = manifest.files[name] ?? manifest.optional?.[name];
+	const size = manifest.files[name];
 	if (size === undefined) throw new Error(`音声モデルに ${name} がありません`);
 	const dir = await storeDir(true);
 	if (dir) {

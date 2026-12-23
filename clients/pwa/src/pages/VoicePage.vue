@@ -375,7 +375,6 @@ onBeforeUnmount(() => {
 .voice-head .muted { font-size: 12px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--text-medium); }
-.field input { padding: 9px 10px; border: 1px solid var(--field); border-radius: 4px; font-size: 14px; }
 .field select { padding: 9px 10px; border: 1px solid var(--field); border-radius: 4px; font-size: 14px; max-width: 220px; }
 .more { border-top: 1px solid var(--line); padding-top: 10px; }
 .more>summary { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; font-weight: 600; color: var(--primary); list-style: none; }
