@@ -91,5 +91,5 @@ export const botAttributeApi = {
 	decideMemberRequest: botApi.decideMemberRequest,
 	syncDiscord: botApi.syncDiscord,
 	updateBotProfile: botApi.updateProfile,
-	botList: botApi.list,
+	findBot: botApi.find,
 };

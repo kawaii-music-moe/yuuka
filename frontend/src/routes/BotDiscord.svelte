@@ -37,6 +37,7 @@ import DiscordTokenCard from "./config/DiscordTokenCard.svelte";
 import ChannelListSection from "./discord/ChannelListSection.svelte";
 import DiscordLinkHint from "./discord/DiscordLinkHint.svelte";
 import GuildsSection from "./discord/GuildsSection.svelte";
+import { clearGuildOptions } from "./discord/guildOptionsCache";
 import MembersSection from "./discord/MembersSection.svelte";
 import NoteSection from "./discord/NoteSection.svelte";
 import RequestsSection from "./discord/RequestsSection.svelte";
@@ -120,6 +121,7 @@ async function loadAssistant() {
 }
 
 function refresh() {
+	clearGuildOptions();
 	reloadKey++;
 }
 
