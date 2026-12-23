@@ -24,6 +24,8 @@ pub struct GoogleAccountSafe {
     pub calendar_id: Option<String>,
     pub calendars: Vec<String>,
     pub is_primary: bool,
+    /// 連携が切れていて、本人が連携し直すまで使えないか。
+    pub needs_reauth: bool,
 }
 
 /// primary アカウントの最小ビュー（`/api/status` の連携判定 + カレンダー ID 表示用）。
@@ -186,7 +188,8 @@ pub async fn list_accounts_safe(db: &Db, user_id: &str) -> Result<Vec<GoogleAcco
         .read(move |conn| {
             query_all(
                 conn,
-                "SELECT id, email, calendar_id, calendars, is_primary, display_name, picture_url \
+                "SELECT id, email, calendar_id, calendars, is_primary, display_name, picture_url, \
+                        EXISTS (SELECT 1 FROM google_account_reauth r WHERE r.account_id = user_google_accounts.id) \
                      FROM user_google_accounts WHERE user_id = ?1 ORDER BY is_primary DESC, id ASC",
                 params![user_id],
                 |r| {
@@ -199,6 +202,7 @@ pub async fn list_accounts_safe(db: &Db, user_id: &str) -> Result<Vec<GoogleAcco
                         is_primary: r.get::<_, i64>(4)? == 1,
                         display_name: r.get(5)?,
                         picture_url: r.get(6)?,
+                        needs_reauth: r.get(7)?,
                     })
                 },
             )
@@ -280,6 +284,12 @@ pub async fn add_or_update_account(
                          updated_at = datetime('now','localtime') \
                      WHERE id = ?5",
                     params![refresh_enc, refresh_iv, refresh_tag, calendar_id, id, display_name, picture_url],
+                )
+                .map_err(map_sqlite)?;
+                // 新しいトークンになったので、連携が切れた記録を消す（次に切れたら、また知らせる）。
+                tx.execute(
+                    "DELETE FROM google_account_reauth WHERE account_id = ?1",
+                    params![id],
                 )
                 .map_err(map_sqlite)?;
                 return Ok(id);

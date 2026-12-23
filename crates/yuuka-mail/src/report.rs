@@ -231,13 +231,13 @@ pub fn urgent_embed(mail: &StoredMail) -> EmbedPart {
     }
 }
 
-/// Google の連携が切れて、メールを確認できなくなったことの通知。
+/// Gmail の読み取りの許可が無く、メールを確認できなくなったことの通知。
 #[must_use]
 pub fn reauth_embed() -> EmbedPart {
     EmbedPart {
         title: Some("📭 メールを確認できなくなりました".to_owned()),
         description: Some(
-            "Google の連携が切れたか、Gmail の読み取りの許可が外れています。\
+            "Gmail の読み取りの許可が外れています。\
              管理画面の Bot設定にある「メールの要約」から、もう一度許可してください。\
              許可し直すと、止まっていた間のメールも確認します（最長で直近7日分）。"
                 .to_owned(),

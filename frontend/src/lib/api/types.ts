@@ -528,6 +528,8 @@ export interface IntegratedGoogleAccountView {
 	/** Google のアイコン URL（連携時に取得。古い連携は null） */
 	picture_url: string | null;
 	is_primary: boolean;
+	/** 連携が切れていて、連携し直すまで使えないか */
+	needs_reauth: boolean;
 	calendars: string[];
 	[k: string]: unknown;
 }

@@ -337,6 +337,7 @@ mod tests {
             calendar_id: None,
             calendars: Vec::new(),
             is_primary: true,
+            needs_reauth: false,
         }
     }
 

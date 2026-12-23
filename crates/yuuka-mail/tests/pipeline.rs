@@ -431,7 +431,7 @@ async fn expired_history_is_refilled_without_duplicates() {
 }
 
 #[tokio::test]
-async fn a_revoked_link_is_reported_only_once() {
+async fn a_revoked_link_is_left_to_the_account_notice_and_resumes_after_relinking() {
     let w = World::new().await;
     w.tick(0).await;
     w.gmail.fail_history(GmailError::NeedsReauth);
@@ -441,7 +441,10 @@ async fn a_revoked_link_is_reported_only_once() {
     w.tick(70).await;
     w.gmail.fail_history(GmailError::NeedsReauth);
     w.tick(135).await;
-    assert_eq!(w.sent_titles(), ["📭 メールを確認できなくなりました"]);
+    assert!(
+        w.sent_titles().is_empty(),
+        "連携切れはアカウントごとの通知が知らせるので、重ねて送らない"
+    );
 
     // 連携し直すと、止まった位置から続ける。
     yuuka_google::repo::set_gmail_granted(&w.db, 1, true)
@@ -452,6 +455,20 @@ async fn a_revoked_link_is_reported_only_once() {
     w.tick(136).await;
     assert_eq!(w.mails().await.len(), 1);
     assert_eq!(w.gmail.starts.lock().unwrap().last().unwrap(), "100");
+}
+
+#[tokio::test]
+async fn a_missing_gmail_permission_is_reported_only_once() {
+    let w = World::new().await;
+    w.tick(0).await;
+    w.gmail.fail_history(GmailError::NotGranted);
+    w.tick(5).await;
+    w.gmail
+        .fail_history(GmailError::Upstream("status 500".to_owned()));
+    w.tick(70).await;
+    w.gmail.fail_history(GmailError::NotGranted);
+    w.tick(135).await;
+    assert_eq!(w.sent_titles(), ["📭 メールを確認できなくなりました"]);
 }
 
 #[tokio::test]

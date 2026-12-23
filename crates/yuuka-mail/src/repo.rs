@@ -314,8 +314,8 @@ pub async fn finish_sync(
         .await
 }
 
-/// 同期の失敗を保存する（位置は変えない）。本人の操作が要る状態へ**変わった**ときだけ、お願いの通知を
-/// 1 件予定する。
+/// 同期の失敗を保存する（位置は変えない）。Gmail の許可が無い状態へ**変わった**ときだけ、お願いの
+/// 通知を 1 件予定する。Google の連携が切れたことは、アカウントごとの通知（`yuuka_google::reauth`）が知らせる。
 ///
 /// # Errors
 /// 書き込み失敗時 [`DbError`]。
@@ -346,7 +346,7 @@ pub async fn fail_sync(
                 params![u, b, status.key(), error, next_sync_at],
             )
             .map_err(map_sqlite)?;
-            if status.needs_user() && !SyncStatus::from_key(&before).needs_user() {
+            if status == SyncStatus::NotGranted && !SyncStatus::from_key(&before).needs_user() {
                 insert_delivery(tx, &u, &b, "reauth", &format!("reauth:{now}"), 0)?;
             }
             Ok(())

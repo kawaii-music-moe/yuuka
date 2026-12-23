@@ -406,7 +406,8 @@ async function onAssignChange(botId: string, enabled: boolean) {
 	}
 }
 
-// Google 連携開始（旧 int-google-connect → OAuth URL へ遷移）。
+// Google 連携の開始と、切れた連携のやり直し（旧 int-google-connect → OAuth URL へ遷移）。
+// Gmail を許可済みのアカウントなら、やり直しでもサーバーが Gmail の許可を求める。
 async function connectGoogle() {
 	try {
 		const r = await settingsApi.googleOAuthUrl();
@@ -629,9 +630,18 @@ async function connectGoogle() {
 						avatarUrl={a.picture_url}
 					>
 						{#snippet extra()}
-							<span class="int-ga-sub">同期対象: {a.calendars.length}件</span>
+							{#if a.needs_reauth}
+								<span class="int-ga-sub warn">連携が切れています</span>
+							{:else}
+								<span class="int-ga-sub">同期対象: {a.calendars.length}件</span>
+							{/if}
 						{/snippet}
 						{#snippet actions()}
+							{#if a.needs_reauth}
+								<Button variant="primary" small onclick={connectGoogle}
+									>連携し直す</Button
+								>
+							{/if}
 							{#if !a.is_primary}
 								<!-- 1 人 1 アカウントになる前の連携が複数残っている場合だけ出る -->
 								<Button variant="secondary" small onclick={() => setPrimary(a.id)}
@@ -646,6 +656,11 @@ async function connectGoogle() {
 							>
 						{/snippet}
 					</LinkedAccountRow>
+					{#if a.needs_reauth}
+						<p class="description-text">
+							連携し直すまで、カレンダーの同期・Google Drive へのバックアップ・メールの要約は止まります。同じ Google アカウントを選んで許可してください。
+						</p>
+					{/if}
 				{/each}
 				<!-- Google 連携は 1 人 1 アカウント。連携中なら追加ボタンは出さない。 -->
 				{#if googleAccounts.length === 0}
@@ -774,6 +789,9 @@ async function connectGoogle() {
 	.int-ga-sub {
 		font-size: 0.72rem;
 		color: var(--color-zinc-muted, #a1a1aa);
+	}
+	.int-ga-sub.warn {
+		color: #f59e0b;
 	}
 	.int-assign-heading {
 		margin-top: 16px;
