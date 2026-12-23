@@ -10,6 +10,7 @@ pub mod bot_package;
 pub mod gmail;
 pub mod http;
 pub mod ports;
+pub mod reauth;
 pub mod repo;
 
 pub use backup::{

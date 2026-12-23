@@ -204,12 +204,18 @@ impl GoogleBackupClient {
             .await
             .map_err(|e| GoogleError::Upstream(e.to_string()))?
             .ok_or(GoogleError::NotConfigured)?;
-        let (_id, enc, iv, tag) = tokens;
+        let (account_id, enc, iv, tag) = tokens;
         let refresh = self
             .crypto
             .decrypt_text(&enc, &iv, &tag)
             .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        self.refresh_access_token(&refresh).await
+        crate::reauth::guarded(
+            &self.db,
+            account_id,
+            &enc,
+            self.refresh_access_token(&refresh),
+        )
+        .await
     }
 
     /// リフレッシュトークンをアクセストークンへ交換する（`GoogleHttpClient` と同じ実装を共用）。

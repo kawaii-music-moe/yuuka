@@ -31,7 +31,7 @@ use crate::ports::{
     CalendarEventsPort, CalendarPort, CalendarSummary, GoogleError, GoogleEvent, GoogleEventInput,
     GoogleOAuthPort, GoogleProfile, GoogleTokens, LinkedGoogleAccount,
 };
-use crate::repo;
+use crate::{reauth, repo};
 
 /// カレンダーキャッシュの TTL（Node `CACHE_TTL = 5 * 60 * 1000`）。
 const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -144,7 +144,13 @@ impl GoogleHttpClient {
             .crypto
             .decrypt_text(&enc, &iv, &tag)
             .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        let access = self.refresh_access_token(&refresh).await?;
+        let access = reauth::guarded(
+            &self.db,
+            account_id,
+            &enc,
+            self.refresh_access_token(&refresh),
+        )
+        .await?;
         let mut guard = self.access_tokens.lock().unwrap_or_else(|e| e.into_inner());
         guard.insert(account_id, (access.clone(), Instant::now()));
         Ok(access)
@@ -213,12 +219,18 @@ impl GoogleHttpClient {
             .await
             .map_err(|e| GoogleError::Upstream(e.to_string()))?
             .ok_or(GoogleError::NotConfigured)?;
-        let (_id, enc, iv, tag) = tokens;
+        let (account_id, enc, iv, tag) = tokens;
         let refresh = self
             .crypto
             .decrypt_text(&enc, &iv, &tag)
             .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        let access = self.refresh_access_token(&refresh).await?;
+        let access = reauth::guarded(
+            &self.db,
+            account_id,
+            &enc,
+            self.refresh_access_token(&refresh),
+        )
+        .await?;
         self.fetch_calendar_list(&access).await
     }
 }
@@ -479,7 +491,13 @@ impl CalendarPort for GoogleHttpClient {
             .crypto
             .decrypt_text(&enc, &iv, &tag)
             .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        let access = self.refresh_access_token(&refresh).await?;
+        let access = reauth::guarded(
+            &self.db,
+            account_id,
+            &enc,
+            self.refresh_access_token(&refresh),
+        )
+        .await?;
         self.fetch_calendar_list(&access).await
     }
 

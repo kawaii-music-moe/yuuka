@@ -663,6 +663,11 @@ async fn run() -> Result<(), String> {
             Arc::new(memory_service),
             service_ctx.clone(),
         )));
+        // Google の連携が切れたことを、本人へ 1 回だけ知らせる（issue #365）。
+        supervisor = supervisor.service(Arc::new(yuuka_supervisor::CronSupervised::new(
+            Arc::new(yuuka_supervisor::google_reauth::GoogleReauthNoticeService),
+            service_ctx.clone(),
+        )));
         // メールの確認・要約・報告（有効にした利用者 × Bot だけ・issue #263）。
         let mail_service = yuuka_supervisor::mail::MailDigestService::new(
             db.clone(),
@@ -738,6 +743,12 @@ impl yuuka_services::CalendarSyncRunner for CalendarSyncAdapter {
                 Ok(summary) => {
                     tracing::debug!(bot_id = %target.bot_id, ?summary, "Google カレンダーを取り込みました")
                 }
+                // 切れたことは見つけたときに 1 度ログへ出し、本人にも知らせる。周期ごとには繰り返さない。
+                Err(yuuka_schedule::google_sync::PullError::Google(
+                    yuuka_google::GoogleError::InvalidGrant,
+                )) => {
+                    tracing::debug!(bot_id = %target.bot_id, "Google の連携が切れているため、カレンダーを取り込みません")
+                }
                 Err(e) => {
                     tracing::warn!(bot_id = %target.bot_id, error = %e, "Google カレンダーの取り込みに失敗しました")
                 }
@@ -799,10 +810,12 @@ struct BackupRunnerAdapter {
 impl yuuka_services::BackupRunner for BackupRunnerAdapter {
     async fn run_backup(&self, user_id: &str) -> Result<String, String> {
         use yuuka_google::BackupPort as _;
-        self.client
-            .run_backup(user_id)
-            .await
-            .map_err(|e| format!("{e:?}"))
+        self.client.run_backup(user_id).await.map_err(|e| match e {
+            yuuka_google::GoogleError::InvalidGrant => {
+                "Google の連携が切れています（本人の再連携が必要です）".to_owned()
+            }
+            e => format!("{e:?}"),
+        })
     }
 }
 
