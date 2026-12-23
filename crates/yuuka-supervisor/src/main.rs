@@ -197,12 +197,12 @@ async fn run() -> Result<(), String> {
     // Google OAuth/Calendar クライアント（A3・reqwest）。暗号鍵 + GOOGLE_CLIENT_ID/SECRET があれば
     // GoogleHttpClient、無ければ Null へ縮退する。ChatEngine の systemInstruction（連携カレンダー一覧・
     // P2-E-2）と settings/integrated ルートで同一 Arc を共有するため、ツールレジストリ（予定の Google 同期）・ChatEngine 構築前にここで 1 度だけ生成する。
-    let (google_oauth, google_calendar, google_events, google_mail): (
-        Arc<dyn yuuka_google::GoogleOAuthPort>,
-        Arc<dyn yuuka_google::CalendarPort>,
-        Arc<dyn yuuka_google::CalendarEventsPort>,
-        Arc<dyn yuuka_google::GmailPort>,
-    ) = if let Some(crypto) = crypto.clone() {
+    let GooglePorts {
+        oauth: google_oauth,
+        calendar: google_calendar,
+        events: google_events,
+        mail: google_mail,
+    } = if let Some(crypto) = crypto.clone() {
         let client = Arc::new(yuuka_google::GoogleHttpClient::new(
             cfg.google_client_id.clone().unwrap_or_default(),
             cfg.google_client_secret.clone().unwrap_or_default(),
@@ -210,14 +210,19 @@ async fn run() -> Result<(), String> {
             db.clone(),
             http_client.clone(),
         ));
-        (client.clone(), client.clone(), client.clone(), client)
+        GooglePorts {
+            oauth: client.clone(),
+            calendar: client.clone(),
+            events: client.clone(),
+            mail: client,
+        }
     } else {
-        (
-            Arc::new(yuuka_google::NullGoogleOAuth),
-            Arc::new(yuuka_google::NullCalendar),
-            Arc::new(yuuka_google::NullCalendarEvents),
-            Arc::new(yuuka_google::NullGmail),
-        )
+        GooglePorts {
+            oauth: Arc::new(yuuka_google::NullGoogleOAuth),
+            calendar: Arc::new(yuuka_google::NullCalendar),
+            events: Arc::new(yuuka_google::NullCalendarEvents),
+            mail: Arc::new(yuuka_google::NullGmail),
+        }
     };
     // runPeriodicReportNow（`deliver: true`）のテスト配信 runner（issue #136）。実 runner が使う Messenger は
     // 会話エンジン（＝このレジストリ）を受け取る Discord マネージャから作られるため、ここでは空の
@@ -684,6 +689,14 @@ async fn run() -> Result<(), String> {
     }
     tracing::info!("yuuka supervisor stopped");
     Ok(())
+}
+
+/// Google の各ポート。連携を使えるときは同じ `GoogleHttpClient` を、使えないときは Null 実装を指す。
+struct GooglePorts {
+    oauth: Arc<dyn yuuka_google::GoogleOAuthPort>,
+    calendar: Arc<dyn yuuka_google::CalendarPort>,
+    events: Arc<dyn yuuka_google::CalendarEventsPort>,
+    mail: Arc<dyn yuuka_google::GmailPort>,
 }
 
 /// [`yuuka_services::CalendarSyncRunner`] を Google クライアント + 予定の取り込み処理へ橋渡しするアダプタ。
