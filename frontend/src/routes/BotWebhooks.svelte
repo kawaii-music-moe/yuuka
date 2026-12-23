@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 // Webhook タブ（旧 app.js fetchWebhooksList / fetchWebhookDeliveries +
 //  index.html #tab-webhooks を移植）。webhookApi 使用（一覧・作成・受信履歴は選択中 Bot）。
@@ -15,6 +13,7 @@ import type {
 	WebhookDeliveryRecord,
 	WebhookEndpointView,
 } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Badge,
 	Button,
@@ -125,12 +124,8 @@ async function createEndpoint(payload: WebhookFormPayload) {
 
 setHeaderExtra(headerTabs);
 
-const loadEndpointsRequest = asyncState();
-const loadDeliveriesRequest = asyncState();
-onDestroy(() => {
-	loadEndpointsRequest.cancel();
-	loadDeliveriesRequest.cancel();
-});
+const loadEndpointsRequest = componentAsyncState();
+const loadDeliveriesRequest = componentAsyncState();
 </script>
 
 {#snippet headerTabs()}

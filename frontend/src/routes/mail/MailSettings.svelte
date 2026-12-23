@@ -1,10 +1,9 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // メールの要約の設定と状態。初めて有効にするときは、本文の送り先と保存を説明して同意をもらう。
 
 import { mailApi } from "$lib/api/services";
 import type { MailSettingsInput, MailSettingsView } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Button,
 	Checkbox,
@@ -43,8 +42,7 @@ const statuses = $derived(
 		: [],
 );
 
-const request = asyncState();
-onDestroy(() => request.cancel());
+const request = componentAsyncState();
 
 async function load() {
 	await request.run(

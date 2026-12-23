@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // 除外ルールの登録・編集・下見と一覧。優先順位の小さい順に見て、最初に一致したルールを使う。
 
 import { mailApi } from "$lib/api/services";
@@ -10,6 +8,7 @@ import type {
 	MailRuleInput,
 	MailRulePreviewResponse,
 } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Button,
 	confirmDialog,
@@ -49,8 +48,7 @@ const incomplete = $derived(
 	!name.trim() || conditions.some((c) => !c.value.trim()),
 );
 
-const request = asyncState();
-onDestroy(() => request.cancel());
+const request = componentAsyncState();
 
 async function load() {
 	await request.run(

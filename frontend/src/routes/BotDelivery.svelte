@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 // 定期報告タブ。天気・ニュース・タスクなどから載せる内容を選んで、名前を付けた報告を定時配信する。
 // deliveryApi 使用（scope:'bot'）。
@@ -18,6 +16,7 @@ import type {
 	ReportSection,
 } from "$lib/api/types";
 import { parseCommaList } from "$lib/commaList";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Button,
 	Checkbox,
@@ -277,10 +276,7 @@ $effect(() => {
 	loadReports();
 });
 
-const loadReportsRequest = asyncState();
-onDestroy(() => {
-	loadReportsRequest.cancel();
-});
+const loadReportsRequest = componentAsyncState();
 </script>
 
 <section class="tab-view delivery-tab">

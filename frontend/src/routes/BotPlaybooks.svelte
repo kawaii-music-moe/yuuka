@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 // Playbook タブ（旧 app.js playbook 系 + index.html #tab-playbooks を移植）。
 // 一度に出す量を減らすため、次の 3 つをページ内タブで切り替える:
@@ -17,6 +15,7 @@ import type {
 	PlaybookScheduleRecord,
 } from "$lib/api/types";
 import { parseCommaList } from "$lib/commaList";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Button,
 	confirmDialog,
@@ -250,14 +249,9 @@ async function deleteSchedule(s: PlaybookScheduleRecord) {
 // タブはシェルのヘッダーに出す（Discord ページと同じ）。
 setHeaderExtra(headerTabs);
 
-const loadPlaybooksRequest = asyncState();
-const loadSchedulesRequest = asyncState();
-const loadRunsRequest = asyncState();
-onDestroy(() => {
-	loadPlaybooksRequest.cancel();
-	loadSchedulesRequest.cancel();
-	loadRunsRequest.cancel();
-});
+const loadPlaybooksRequest = componentAsyncState();
+const loadSchedulesRequest = componentAsyncState();
+const loadRunsRequest = componentAsyncState();
 </script>
 
 {#snippet headerTabs()}
