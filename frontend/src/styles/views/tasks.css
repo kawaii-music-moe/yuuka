@@ -1,7 +1,7 @@
-/* タスク / 予定: フィルタ・リストカード・チェックボックス・進捗バー・サブタスク。 */
+/* 一覧の行（カード）・チェックボックス・一覧で使う小さなボタン。 */
 
 /* ==============================================================================
-   2. TASKS & SCHEDULES LIST CARDS & FILTERS
+   2. LIST CARDS & CHECKBOXES
    ============================================================================== */
 .view-actions-card {
 	display: flex;
@@ -13,43 +13,6 @@
 	border: none;
 	border-bottom: 1px solid var(--border-divider);
 	border-radius: 0;
-}
-
-.filters-group {
-	display: flex;
-	gap: 8px;
-	align-items: center;
-}
-
-.label-text {
-	font-size: 0.8rem;
-	color: var(--text-secondary);
-	margin-right: 4px;
-}
-
-.btn-filter {
-	background-color: transparent;
-	border: 1px solid var(--border-divider);
-	color: var(--text-medium);
-	padding: 6px 14px;
-	border-radius: 4px;
-	font-size: 0.8rem;
-	cursor: pointer;
-	font-weight: 600;
-	transition: var(--transition-smooth);
-}
-
-.btn-filter:hover {
-	color: var(--text-high);
-	border-color: var(--color-primary);
-	background-color: rgba(187, 134, 252, 0.08);
-}
-
-.btn-filter.active {
-	background-color: var(--color-primary);
-	border-color: var(--color-primary);
-	color: var(--color-on-primary);
-	font-weight: 700;
 }
 
 /* Lists grid containers */
@@ -157,12 +120,6 @@ input[type="checkbox"]:disabled,
 	font-weight: 700;
 }
 
-.card-desc {
-	font-size: 0.8rem;
-	color: var(--text-secondary);
-	line-height: 1.4;
-}
-
 .card-meta-row {
 	display: flex;
 	gap: 10px;
@@ -204,25 +161,7 @@ input[type="checkbox"]:disabled,
 	color: var(--color-red);
 }
 
-/* Checked state */
-.card-item.done .card-title {
-	text-decoration: line-through;
-	color: var(--color-zinc-muted);
-}
-
-.card-item.done {
-	opacity: 0.55;
-}
-
-/* ─── タスク進捗管理（v12: 進捗バー・サブタスク・ガント） ───────────────── */
-
-/* タスクカードのアクションボタン群 */
-.task-card-buttons {
-	display: flex;
-	gap: 4px;
-	align-items: center;
-	flex-wrap: wrap;
-}
+/* 一覧の行で使う小さなボタン */
 .btn-mini {
 	display: inline-flex;
 	align-items: center;
@@ -244,41 +183,6 @@ input[type="checkbox"]:disabled,
 	font-size: 0.95rem;
 }
 
-/* サブタスクの入れ子表示 */
-.subtask-toggle {
-	background: none;
-	border: none;
-	color: var(--color-zinc-muted);
-	cursor: pointer;
-	font-size: 0.78rem;
-	padding: 2px 0;
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-}
-.subtask-toggle .material-symbols-outlined {
-	font-size: 1rem;
-	transition: transform 0.15s ease;
-}
-.subtask-list {
-	margin-top: 8px;
-	padding-left: 14px;
-	border-left: 2px solid var(--border-divider);
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-}
-.subtask-row {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	font-size: 0.85rem;
-	padding: 4px 0;
-}
-.subtask-row.done .subtask-title {
-	text-decoration: line-through;
-	opacity: 0.6;
-}
 .btn-icon-sm {
 	background: transparent;
 	border: 1px solid var(--border-matte);
@@ -299,18 +203,4 @@ input[type="checkbox"]:disabled,
 }
 .btn-icon-sm .material-symbols-outlined {
 	font-size: 0.9rem;
-}
-.subtask-title {
-	flex: 1;
-}
-.subtask-due {
-	font-family: var(--font-family-mono);
-	font-size: 0.7rem;
-	color: var(--color-zinc-muted);
-}
-
-/* ガントチャート領域 */
-#tasks-gantt-scroll {
-	width: 100%;
-	min-height: 200px;
 }

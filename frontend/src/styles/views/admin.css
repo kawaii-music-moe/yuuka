@@ -44,45 +44,6 @@
 	letter-spacing: 0.06em;
 }
 
-/* Admin Section (replaces config-card for admin tab) */
-.admin-section {
-	padding: 28px 0;
-	border-bottom: 1px solid var(--border-divider);
-}
-
-/* details 化したセクション：summary をクリック行に。閉時は下余白を詰める */
-summary.admin-section-header {
-	cursor: pointer;
-	user-select: none;
-	list-style: none; /* Firefox の三角を消す */
-}
-summary.admin-section-header::-webkit-details-marker {
-	display: none; /* WebKit/Blink の三角を消す */
-}
-details.admin-section[open] > summary.admin-section-header {
-	margin-bottom: 12px;
-}
-
-.admin-section-header {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	margin-bottom: 0;
-}
-
-/* タイトル左のシェブロン（開閉で回転） */
-.admin-section-title::before {
-	content: "▸";
-	display: inline-block;
-	font-size: 0.85rem;
-	line-height: 1;
-	color: var(--color-zinc-muted);
-	transition: transform 0.18s ease;
-}
-details.admin-section[open] > summary > .admin-section-title::before {
-	transform: rotate(90deg);
-}
-
 /* 個別設定ページの見出し。バッジはタイトルの反対側へ寄せる。 */
 .column-header.badge-right {
 	display: flex;
@@ -113,80 +74,6 @@ details.admin-section[open] > summary > .admin-section-title::before {
 }
 .column-header.action-right > h3 {
 	margin: 0;
-}
-
-.admin-section-title {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	font-size: 0.8rem;
-	font-weight: 700;
-	color: var(--color-white);
-	letter-spacing: 0.05em;
-	text-transform: uppercase;
-}
-
-.admin-section-title .material-symbols-outlined {
-	font-size: 1.1rem !important;
-	color: var(--color-zinc-muted);
-}
-
-/* Admin Stats Grid (legacy, kept for compatibility) */
-.admin-stats-grid {
-	display: grid;
-	grid-template-columns: repeat(4, 1fr);
-	gap: 20px;
-	margin-bottom: 8px;
-}
-
-.admin-stat-card {
-	display: flex;
-	align-items: center;
-	gap: 16px;
-	padding: 16px 20px 16px 0;
-	background-color: transparent;
-	border: none;
-	border-right: 1px solid var(--border-divider);
-	border-radius: 0;
-}
-
-.admin-stat-icon {
-	width: 44px;
-	height: 44px;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	border-radius: 8px;
-	background-color: rgba(255, 255, 255, 0.06);
-	border: 1px solid var(--border-matte);
-	flex-shrink: 0;
-}
-
-.admin-stat-icon .material-symbols-outlined {
-	font-size: 1.3rem;
-	color: var(--color-zinc-muted);
-}
-
-.admin-stat-info {
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-}
-
-.admin-stat-label {
-	font-size: 0.7rem;
-	font-weight: 600;
-	color: var(--color-zinc-muted);
-	letter-spacing: 0.04em;
-	text-transform: uppercase;
-}
-
-.admin-stat-value {
-	font-size: 1.5rem;
-	font-weight: 800;
-	font-family: var(--font-family-mono);
-	color: var(--color-white);
-	line-height: 1;
 }
 
 /* Admin Table Styles */
@@ -327,16 +214,4 @@ details.admin-section[open] > summary > .admin-section-title::before {
 	font-family: var(--font-family-mono);
 	font-size: 0.8rem;
 	color: var(--text-secondary);
-}
-
-@media (max-width: 900px) {
-	.admin-stats-grid {
-		grid-template-columns: repeat(2, 1fr);
-	}
-}
-
-@media (max-width: 600px) {
-	.admin-stats-grid {
-		grid-template-columns: 1fr;
-	}
 }

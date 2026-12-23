@@ -1,4 +1,4 @@
-/* 共通 @keyframes（tab-view / spinner / ステータスドット等から参照）。 */
+/* 共通 @keyframes（tab-view / 一覧の行 / ステータスドットから参照）。 */
 
 /* ==============================================================================
    DYNAMIC ANIMATION KEYFRAMES
@@ -22,22 +22,6 @@
 	to {
 		opacity: 1;
 		transform: translateX(0);
-	}
-}
-
-@keyframes logo-float {
-	0%,
-	100% {
-		transform: translateY(0);
-	}
-	50% {
-		transform: translateY(-4px);
-	}
-}
-
-@keyframes spin {
-	to {
-		transform: rotate(360deg);
 	}
 }
 

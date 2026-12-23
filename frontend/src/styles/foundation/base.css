@@ -65,43 +65,8 @@ body {
 	font-size: 1.15rem !important;
 }
 
-.icon-display-large {
-	font-size: 2.8rem !important;
-	color: var(--color-white);
-}
-
-.dropzone-icon-symbol {
-	font-size: 2.5rem !important;
-	color: var(--color-zinc-muted);
-	margin-bottom: 8px;
-}
-
-.modal-icon-symbol {
-	font-size: 2.5rem !important;
-	color: var(--color-white);
-	margin-bottom: 8px;
-}
-
-.trend-icon-symbol {
-	font-size: 0.8rem !important;
-	vertical-align: middle;
-}
-
-.source-icon {
-	font-size: 0.85rem !important;
-	vertical-align: middle;
-	margin-right: 4px;
-}
-
 .list-card-icon {
 	font-size: 1.5rem !important;
-	color: var(--color-zinc-muted);
-}
-
-.meta-icon {
-	font-size: 0.9rem !important;
-	vertical-align: middle;
-	margin-right: 4px;
 	color: var(--color-zinc-muted);
 }
 
