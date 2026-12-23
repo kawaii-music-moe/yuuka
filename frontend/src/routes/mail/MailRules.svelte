@@ -37,7 +37,7 @@ let rules = $state<MailRule[]>([]);
 let editingId = $state<number | null>(null);
 let editingEnabled = $state(true);
 let name = $state("");
-let effect = $state<MailRule["effect"]>("skip_ai");
+let ruleEffect = $state<MailRule["effect"]>("skip_ai");
 let matchType = $state<MailRule["match_type"]>("all");
 let priority = $state(100);
 let conditions = $state<MailCondition[]>([newCondition()]);
@@ -66,7 +66,7 @@ function resetForm() {
 	editingId = null;
 	editingEnabled = true;
 	name = "";
-	effect = "skip_ai";
+	ruleEffect = "skip_ai";
 	matchType = "all";
 	priority = 100;
 	conditions = [newCondition()];
@@ -77,7 +77,7 @@ function edit(rule: MailRule) {
 	editingId = rule.id;
 	editingEnabled = rule.enabled;
 	name = rule.name;
-	effect = rule.effect;
+	ruleEffect = rule.effect;
 	matchType = rule.match_type;
 	priority = rule.priority;
 	conditions = rule.conditions.map((c) => ({ ...c }));
@@ -96,7 +96,7 @@ function input(): MailRuleInput {
 		name: name.trim(),
 		enabled: editingEnabled,
 		priority: Number(priority),
-		effect,
+		effect: ruleEffect,
 		match_type: matchType,
 		conditions: conditions.map((c) => ({ ...c, value: c.value.trim() })),
 	};
@@ -184,7 +184,7 @@ $effect(() => {
 		<div class="row">
 			<div class="form-group grow">
 				<label for="mail-rule-effect">一致したメールの扱い</label>
-				<Select id="mail-rule-effect" options={EFFECT_OPTIONS} bind:value={effect} />
+				<Select id="mail-rule-effect" options={EFFECT_OPTIONS} bind:value={ruleEffect} />
 			</div>
 			<div class="form-group grow">
 				<label for="mail-rule-match">一致の条件</label>
