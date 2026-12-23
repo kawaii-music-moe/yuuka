@@ -64,6 +64,15 @@ const OAUTH_SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/drive.file",
 ];
 
+/// 同意画面で要求するスコープ（空白区切り）。Gmail の読み取りは、メールの要約を使う人にだけ求める。
+fn requested_scopes(gmail: bool) -> String {
+    let mut scopes = OAUTH_SCOPES.to_vec();
+    if gmail {
+        scopes.push(crate::gmail::GMAIL_SCOPE);
+    }
+    scopes.join(" ")
+}
+
 /// Google の実 HTTP クライアント（OAuth + Calendar）。
 ///
 /// `Db` は `Clone`・`Arc<SystemCrypto>` / `reqwest::Client` は共有安価。カレンダーキャッシュは
@@ -115,7 +124,10 @@ impl GoogleHttpClient {
     ///
     /// # Errors
     /// アカウント不在 / 復号失敗 / 上流失敗時 [`GoogleError`]。
-    async fn access_token_for_account(&self, account_id: i64) -> Result<String, GoogleError> {
+    pub(crate) async fn access_token_for_account(
+        &self,
+        account_id: i64,
+    ) -> Result<String, GoogleError> {
         {
             let guard = self.access_tokens.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((token, fetched)) = guard.get(&account_id) {
@@ -136,6 +148,17 @@ impl GoogleHttpClient {
         let mut guard = self.access_tokens.lock().unwrap_or_else(|e| e.into_inner());
         guard.insert(account_id, (access.clone(), Instant::now()));
         Ok(access)
+    }
+
+    /// アカウントのアクセストークンのキャッシュを捨てる（連携し直した・401 が返ったとき）。
+    pub(crate) fn forget_access_token(&self, account_id: i64) {
+        let mut guard = self.access_tokens.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&account_id);
+    }
+
+    /// 共有の HTTP クライアント（Gmail の呼び出しで使う）。
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.http
     }
 
     /// 上流の失敗をログ用の文言にする（本文の先頭だけ添える）。
@@ -201,7 +224,8 @@ impl GoogleHttpClient {
 }
 
 /// `encodeURIComponent` 相当（クエリ値用の最小パーセントエンコード・`search.rs` と同一規則）。
-fn encode_component(value: &str) -> String {
+#[must_use]
+pub fn encode_component(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         match byte {
@@ -218,7 +242,8 @@ fn encode_component(value: &str) -> String {
 /// [`GoogleHttpClient`] と Drive バックアップ（`crate::backup`）で共用する。
 ///
 /// # Errors
-/// 上流 HTTP 失敗 / `access_token` 不在時 [`GoogleError::Upstream`]。
+/// 上流 HTTP 失敗 / `access_token` 不在時 [`GoogleError::Upstream`]。トークンが失効・取り消し済みなら
+/// [`GoogleError::InvalidGrant`]。
 pub(crate) async fn exchange_refresh_token(
     http: &reqwest::Client,
     client_id: &str,
@@ -238,7 +263,19 @@ pub(crate) async fn exchange_refresh_token(
         .send()
         .await
         .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-    let body = success_text(resp, "token refresh").await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(if is_invalid_grant(&body) {
+            GoogleError::InvalidGrant
+        } else {
+            GoogleError::Upstream(format!("token refresh status {status}"))
+        });
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| GoogleError::Upstream(e.to_string()))?;
     parse_access_token(&body)
         .ok_or_else(|| GoogleError::Upstream("no access_token in refresh response".to_owned()))
 }
@@ -262,6 +299,14 @@ pub(crate) async fn success_text(
         .map_err(|e| GoogleError::Upstream(e.to_string()))
 }
 
+/// トークン更新の失敗応答が `{"error":"invalid_grant"}` か（HTTP ステータスには頼らない）。
+fn is_invalid_grant(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+        .is_some_and(|e| e == "invalid_grant")
+}
+
 /// トークン応答 JSON から `access_token` を抜く（`None` = 不在/非文字列）。
 fn parse_access_token(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
@@ -283,6 +328,9 @@ fn parse_tokens(body: &str) -> Option<GoogleTokens> {
     Some(GoogleTokens {
         access_token: field("access_token"),
         refresh_token: field("refresh_token"),
+        scopes: field("scope")
+            .map(|s| s.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default(),
     })
 }
 
@@ -337,8 +385,8 @@ impl GoogleOAuthPort for GoogleHttpClient {
         !self.client_id.is_empty() && !self.client_secret.is_empty()
     }
 
-    fn auth_url(&self, redirect_uri: &str, state: &str) -> String {
-        let scope = OAUTH_SCOPES.join(" ");
+    fn auth_url(&self, redirect_uri: &str, state: &str, gmail: bool) -> String {
+        let scope = requested_scopes(gmail);
         format!(
             "{AUTH_ENDPOINT}?client_id={}&redirect_uri={}&response_type=code&access_type=offline&prompt=consent&scope={}&state={}",
             encode_component(&self.client_id),
@@ -440,7 +488,9 @@ impl CalendarPort for GoogleHttpClient {
         guard.remove(user_id);
     }
 
-    fn invalidate_account(&self, _account_id: i64) {
+    fn invalidate_account(&self, account_id: i64) {
+        // 連携し直すと許可の範囲が変わりうるので、古いアクセストークンは使い回さない。
+        self.forget_access_token(account_id);
         // キャッシュは user 単位（Node は accountId 単位だが本移植は primary 一覧のみキャッシュする）。
         // accountId → user の逆引きは持たないため、安全側で全キャッシュを掃く。
         let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -710,9 +760,10 @@ mod tests {
     use jiff::tz::{Offset, TimeZone};
 
     use super::{
-        cache_entry_is_fresh, encode_component, google_time_to_local, local_to_rfc3339,
-        one_hour_after, parse_access_token, parse_calendar_list, parse_events, parse_profile,
-        parse_tokens, CalendarSummary, GoogleProfile, CACHE_TTL, OAUTH_SCOPES,
+        cache_entry_is_fresh, encode_component, google_time_to_local, is_invalid_grant,
+        local_to_rfc3339, one_hour_after, parse_access_token, parse_calendar_list, parse_events,
+        parse_profile, parse_tokens, requested_scopes, CalendarSummary, GoogleProfile, CACHE_TTL,
+        OAUTH_SCOPES,
     };
 
     fn hours(h: i8) -> TimeZone {
@@ -854,6 +905,34 @@ mod tests {
         let t = parse_tokens(body).expect("parsed");
         assert_eq!(t.access_token.as_deref(), Some("at-only"));
         assert_eq!(t.refresh_token, None);
+    }
+
+    #[test]
+    fn gmail_scope_is_requested_only_when_asked() {
+        assert_eq!(requested_scopes(false), OAUTH_SCOPES.join(" "));
+        assert!(!requested_scopes(false).contains("gmail"));
+        assert_eq!(
+            requested_scopes(true),
+            format!("{} {}", OAUTH_SCOPES.join(" "), crate::gmail::GMAIL_SCOPE)
+        );
+    }
+
+    #[test]
+    fn parse_tokens_reads_the_granted_scopes() {
+        let body = r#"{"access_token":"at","scope":"openid https://www.googleapis.com/auth/gmail.readonly"}"#;
+        assert!(parse_tokens(body).expect("parsed").gmail_granted());
+        // scope が無い応答では、許可されたとみなさない。
+        let body = r#"{"access_token":"at"}"#;
+        assert!(!parse_tokens(body).expect("parsed").gmail_granted());
+    }
+
+    #[test]
+    fn invalid_grant_is_told_apart_from_other_failures() {
+        assert!(is_invalid_grant(
+            r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#
+        ));
+        assert!(!is_invalid_grant(r#"{"error":"invalid_client"}"#));
+        assert!(!is_invalid_grant("<html>502</html>"));
     }
 
     #[test]

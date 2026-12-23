@@ -56,10 +56,33 @@ fn host_header(headers: &HeaderMap) -> Option<&str> {
 
 // ─── GET /api/settings/google/oauth/url ──────────────────────────────────────
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct OAuthUrlQuery {
+    /// `gmail=1` なら、通常の許可に Gmail の読み取りを足す（メールの要約を使う人だけ）。
+    gmail: Option<String>,
+}
+
+/// Gmail の読み取りも求めるか。連携中のアカウントで許可済みなら、通常の再連携でも求める
+/// （求めないと、新しいトークンから Gmail の許可だけが落ちてメールの確認が止まる）。
+async fn wants_gmail(
+    state: &AppState,
+    user_id: &str,
+    requested: bool,
+) -> Result<bool, yuuka_core::DbError> {
+    if requested {
+        return Ok(true);
+    }
+    match yuuka_google::repo::get_primary_account(&state.db, user_id).await? {
+        Some(account) => yuuka_google::repo::gmail_granted(&state.db, account.id).await,
+        None => Ok(false),
+    }
+}
+
 pub(crate) async fn oauth_url(
     user: AuthenticatedUser,
     Extension(rt): Extension<Arc<SettingsRuntime>>,
     State(state): State<AppState>,
+    Query(q): Query<OAuthUrlQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if !rt.oauth.is_configured() {
@@ -79,12 +102,13 @@ pub(crate) async fn oauth_url(
         )
             .into_response());
     };
+    let gmail = wants_gmail(&state, &user.0.user_id, q.gmail.as_deref() == Some("1")).await?;
     // CSRF 対策: セッションユーザーに束縛した一回限りの state nonce を発行する。
     let state_nonce = rt
         .oauth_state
-        .create(&user.0.user_id)
+        .create(&user.0.user_id, gmail)
         .map_err(|_| ApiError(yuuka_core::WebError::Internal))?;
-    let url = rt.oauth.auth_url(&redirect_uri, &state_nonce);
+    let url = rt.oauth.auth_url(&redirect_uri, &state_nonce, gmail);
     Ok(Json(json!({ "success": true, "url": url })).into_response())
 }
 
@@ -119,10 +143,10 @@ pub(crate) async fn oauth_callback(
 
     // CSRF 対策: state を消費し、フロー開始時のセッションユーザーと一致するか確認する。
     let state_param = q.state.unwrap_or_default();
-    match rt.oauth_state.consume(&state_param) {
-        Some(uid) if uid == user_id => {}
+    let gmail_requested = match rt.oauth_state.consume(&state_param) {
+        Some(request) if request.user_id == user_id => request.gmail,
         _ => return redirect(&oauth_landing("oauth=error&msg=invalid_state")),
-    }
+    };
 
     let Some(code) = q.code.filter(|c| !c.is_empty()) else {
         return redirect(&oauth_landing("oauth=error&msg=missing_code"));
@@ -155,6 +179,7 @@ pub(crate) async fn oauth_callback(
         Err(_) => return redirect(&oauth_landing("oauth=error&msg=token_exchange_failed")),
     }
 
+    let gmail_granted = tokens.gmail_granted();
     let Some(refresh_token) = tokens.refresh_token else {
         // refresh_token が来ない（再同意なし）→ 明示エラー（URL 生成側で prompt=consent 済み）。
         return redirect(&oauth_landing("oauth=error&msg=no_refresh_token"));
@@ -184,6 +209,13 @@ pub(crate) async fn oauth_callback(
         Err(_) => return redirect(&oauth_landing("oauth=error&msg=token_exchange_failed")),
     };
     rt.calendar.invalidate_account(account_id);
+    // 同意画面で Gmail だけ外されることがあるので、求めたかどうかではなく応答の scope で決める。
+    if yuuka_google::repo::set_gmail_granted(&state.db, account_id, gmail_granted)
+        .await
+        .is_err()
+    {
+        return redirect(&oauth_landing("oauth=error&msg=token_exchange_failed"));
+    }
     yuuka_auth::audit::add_audit_log(
         &state.db,
         &user_id,
@@ -192,7 +224,11 @@ pub(crate) async fn oauth_callback(
         None,
     )
     .await;
-    redirect(&oauth_landing("oauth=success"))
+    redirect(&oauth_landing(match (gmail_requested, gmail_granted) {
+        (true, false) => "oauth=error&msg=gmail_not_granted",
+        (true, true) => "oauth=success&msg=gmail",
+        (false, _) => "oauth=success",
+    }))
 }
 
 // ─── POST /api/settings/calendars ────────────────────────────────────────────
