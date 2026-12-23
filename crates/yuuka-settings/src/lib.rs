@@ -20,7 +20,7 @@ use std::sync::Arc;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
-use yuuka_admin::BotRuntime;
+use yuuka_admin::{BotRuntime, BrowserProfiles};
 use yuuka_auth::SessionStore;
 use yuuka_crypto::SystemCrypto;
 use yuuka_google::{BackupPort, CalendarPort, GoogleOAuthPort, OAuthStateStore};
@@ -45,6 +45,8 @@ pub struct SettingsRuntime {
     crypto: Option<Arc<SystemCrypto>>,
     /// 所有 Bot 停止/再起動の runtime シーム（Discord gateway 未配線時は `NullBotRuntime`）。
     bots: Arc<dyn BotRuntime>,
+    /// アカウント削除で一緒に消すブラウザのデータ（admin と同じ実体）。
+    browser_profiles: Arc<dyn BrowserProfiles>,
     /// Google OAuth2 認可フローのシーム（未配線時は `NullGoogleOAuth`＝未設定扱い）。
     oauth: Arc<dyn GoogleOAuthPort>,
     /// Google Calendar 取得/無効化のシーム（未配線時は `NullCalendar`＝空一覧）。
@@ -64,6 +66,7 @@ impl SettingsRuntime {
         session_ttl_days: u32,
         crypto: Option<Arc<SystemCrypto>>,
         bots: Arc<dyn BotRuntime>,
+        browser_profiles: Arc<dyn BrowserProfiles>,
         oauth: Arc<dyn GoogleOAuthPort>,
         calendar: Arc<dyn CalendarPort>,
         backup: Arc<dyn BackupPort>,
@@ -74,6 +77,7 @@ impl SettingsRuntime {
             session_ttl_secs: u64::from(session_ttl_days) * 24 * 60 * 60,
             crypto,
             bots,
+            browser_profiles,
             oauth,
             calendar,
             backup,

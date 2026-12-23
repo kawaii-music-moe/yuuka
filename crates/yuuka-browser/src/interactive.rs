@@ -12,7 +12,7 @@
 //!   （Node は per-session タイマ）。完全無活動時のみ掃除が遅れるが、暴走 chrome の蓄積は防ぐ。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -35,6 +35,10 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
     (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const AUTO_CLOSE: Duration = Duration::from_secs(5 * 60);
 const MARKDOWN_LIMIT: usize = 30_000;
+/// 利用者ごとのプロファイル（Cookie・ログイン状態など）の置き場所。
+const PROFILE_ROOT: &str = "data/browser_profiles";
+/// プロファイルを消す前に、chromium が自分で終わるのを待つ時間。
+const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// ユーザー 1 人ぶんの対話セッション（chromium プロセス + ページ）。
 struct Session {
@@ -133,6 +137,30 @@ impl BrowserManager {
             let _ = sess.browser.close().await;
         }
         Ok(json!({ "success": true, "message": "ブラウザセッションを正常に終了しました。" }))
+    }
+
+    /// 利用者のプロファイル（Cookie・ログイン状態など）を消す（アカウント削除用）。
+    ///
+    /// 開いているブラウザは先に終了させる（動いたまま消すと、終了時に書き戻される）。
+    ///
+    /// # Errors
+    /// 利用者 ID がフォルダー名として使えない場合と、ファイルを消せなかった場合に理由を返す。
+    pub async fn delete_profile(&self, user: &str) -> Result<(), String> {
+        let dir = profile_dir(Path::new(PROFILE_ROOT), user)?;
+        let open = self.map().remove(user);
+        if let Some(arc) = open {
+            let mut sess = arc.lock().await;
+            let _ = sess.browser.close().await;
+            if tokio::time::timeout(EXIT_TIMEOUT, sess.browser.wait())
+                .await
+                .is_err()
+            {
+                let _ = sess.browser.kill().await;
+            }
+        }
+        tokio::task::spawn_blocking(move || remove_dir(&dir))
+            .await
+            .map_err(|e| e.to_string())?
     }
 
     /// browserInteractiveWait（Node）。
@@ -345,13 +373,28 @@ impl SiteCredentialFiller for BrowserManager {
     }
 }
 
+/// 利用者のプロファイルの場所。`root` の直下に収まらない ID（空・`..`・区切り文字入り）は断る。
+fn profile_dir(root: &Path, user: &str) -> Result<PathBuf, String> {
+    let mut parts = Path::new(user).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(name)), None) if name == user => Ok(root.join(name)),
+        _ => Err("利用者 ID をブラウザのデータの保存先に使えません。".to_owned()),
+    }
+}
+
+/// フォルダーを中身ごと消す。もともと無ければ何もしない。
+fn remove_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
 /// 新規 chromium を起動してページを整える（viewport/UA/Accept-Language）。
 async fn launch_session(user: &str) -> Result<Session, String> {
     let chrome = find_chrome()?;
     let slot = crate::limit::acquire().await?;
-    let profile = std::path::Path::new("data")
-        .join("browser_profiles")
-        .join(user);
+    let profile = profile_dir(Path::new(PROFILE_ROOT), user)?;
     let proxy_args = crate::proxy::chromium_proxy_args()?;
     let mut builder = BrowserConfig::builder()
         .chrome_executable(chrome)
@@ -547,6 +590,31 @@ const EXTRACT_INTERACTIVE_JS: &str = "(() => { \
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_dir_stays_directly_under_the_root() {
+        let root = Path::new("root");
+        for ok in ["123456789", "u_0f3a", "a.b"] {
+            assert_eq!(profile_dir(root, ok), Ok(root.join(ok)));
+        }
+        for ng in ["", ".", "..", "../x", "a/b", "/etc", "a/", "./a"] {
+            assert!(profile_dir(root, ng).is_err(), "{ng:?}");
+        }
+    }
+
+    #[test]
+    fn remove_dir_deletes_only_that_user_and_ignores_missing() {
+        let root = tempfile::tempdir().unwrap();
+        for user in ["gone", "kept"] {
+            std::fs::create_dir_all(root.path().join(user).join("Default")).unwrap();
+            std::fs::write(root.path().join(user).join("Default/Cookies"), "x").unwrap();
+        }
+        let gone = profile_dir(root.path(), "gone").unwrap();
+        assert_eq!(remove_dir(&gone), Ok(()));
+        assert!(!gone.exists());
+        assert!(root.path().join("kept/Default/Cookies").exists());
+        assert_eq!(remove_dir(&gone), Ok(()), "無くても失敗にしない");
+    }
 
     #[test]
     fn resolve_selector_maps_ids() {

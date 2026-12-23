@@ -9,12 +9,13 @@
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
+use axum::http::StatusCode;
 use axum::response::Response;
 use axum::{Extension, Json};
 use serde_json::json;
 use yuuka_core::text::parse_int_prefix;
 use yuuka_core::WebError;
-use yuuka_web::error::{bad_request, not_found};
+use yuuka_web::error::{bad_request, not_found, status_json};
 use yuuka_web::response::{json_ok, ok_message};
 use yuuka_web::{AdminUser, ApiError, Db};
 
@@ -164,9 +165,23 @@ pub(crate) async fn users_delete(
     if target == admin_id {
         return Ok(bad_request("自分自身は削除できません。"));
     }
+    if yuuka_auth::users::get_user_by_discord_id(&db, target)
+        .await?
+        .is_none()
+    {
+        return Ok(not_found("ユーザーが見つかりません。"));
+    }
     // 対象ユーザーがオーナーの起動中 Bot を停止（system_default を除く・runtime シーム）。
     for bot_id in repo::bot_ids_owned_by(&db, target).await? {
         rt.bots.stop(&bot_id).await;
+    }
+    // 先に消す（失敗したら利用者を残し、やり直せるようにする）。
+    if let Err(error) = rt.browser_profiles.delete(target).await {
+        tracing::error!(%error, "利用者のブラウザのデータを削除できない");
+        return Ok(status_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ブラウザのデータを削除できなかったため、ユーザーの削除を中止しました。",
+        ));
     }
     if !repo::delete_user(&db, target).await? {
         return Ok(not_found("ユーザーが見つかりません。"));
@@ -291,5 +306,90 @@ fn is_valid_setting_url(value: &str) -> bool {
                 && !rest.is_empty()
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::http::StatusCode;
+    use yuuka_test_support::{admin, FakeAuth, TestApp, TestDb};
+
+    use crate::{AdminRuntime, NullBotRuntime};
+
+    /// 消した利用者を記録する。`fail` なら失敗させる。
+    #[derive(Default)]
+    struct FakeProfiles {
+        fail: bool,
+        deleted: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::BrowserProfiles for FakeProfiles {
+        async fn delete(&self, user_id: &str) -> Result<(), String> {
+            if self.fail {
+                return Err("busy".to_owned());
+            }
+            self.deleted.lock().unwrap().push(user_id.to_owned());
+            Ok(())
+        }
+    }
+
+    fn app(profiles: Arc<FakeProfiles>) -> TestApp {
+        let db = TestDb::migrated();
+        db.seed_admin("boss");
+        db.seed_users(&["u"]);
+        let runtime = AdminRuntime::new(
+            yuuka_auth::SessionStore::in_memory(),
+            None,
+            Arc::new(NullBotRuntime),
+            profiles,
+            String::new(),
+            String::new(),
+        );
+        let auth = FakeAuth::none().session("boss", admin("boss"));
+        TestApp::with_auth(crate::routes(Arc::new(runtime)), auth, db)
+    }
+
+    async fn delete(app: &TestApp, target: &str) -> StatusCode {
+        let body = format!(r#"{{"targetUserId":"{target}"}}"#);
+        yuuka_test_support::send(app, "POST", "/api/admin/users/delete", "boss", &body)
+            .await
+            .0
+    }
+
+    fn user_exists(app: &TestApp) -> bool {
+        let count: i64 = app
+            .db()
+            .conn()
+            .query_row("SELECT COUNT(*) FROM users WHERE id = 'u'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        count == 1
+    }
+
+    #[tokio::test]
+    async fn deleting_a_user_also_deletes_the_browser_profile() {
+        let profiles = Arc::new(FakeProfiles::default());
+        let app = app(profiles.clone());
+        // 居ない利用者では何も消さない。
+        assert_eq!(delete(&app, "nobody").await, StatusCode::NOT_FOUND);
+        assert!(profiles.deleted.lock().unwrap().is_empty());
+
+        assert_eq!(delete(&app, "u").await, StatusCode::OK);
+        assert_eq!(*profiles.deleted.lock().unwrap(), ["u"]);
+        assert!(!user_exists(&app));
+    }
+
+    #[tokio::test]
+    async fn the_user_is_kept_when_the_browser_profile_cannot_be_deleted() {
+        let app = app(Arc::new(FakeProfiles {
+            fail: true,
+            ..Default::default()
+        }));
+        assert_eq!(delete(&app, "u").await, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(user_exists(&app));
     }
 }

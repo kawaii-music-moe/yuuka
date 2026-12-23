@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::header::SET_COOKIE;
-use axum::http::HeaderValue;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::{Extension, Json};
 use serde_json::{json, Value};
@@ -21,7 +21,7 @@ use yuuka_auth::{build_session_cookie, SessionCookieToken};
 use yuuka_core::WebError;
 use yuuka_db::query_opt;
 use yuuka_types::SessionUser;
-use yuuka_web::error::{bad_request, conflict, not_found};
+use yuuka_web::error::{bad_request, conflict, not_found, status_json};
 use yuuka_web::response::{json_ok, ok_message};
 use yuuka_web::{ApiError, AppState, AuthenticatedUser};
 
@@ -83,6 +83,14 @@ pub(crate) async fn delete_account(
     // 所有する起動中の独自 Bot を停止（system_default は対象外・runtime シーム）。
     for bot_id in repo::bot_ids_owned_by(&state.db, &user.0.user_id).await? {
         rt.bots.stop(&bot_id).await;
+    }
+    // 先に消す（失敗したらアカウントを残し、やり直せるようにする）。
+    if let Err(error) = rt.browser_profiles.delete(&user.0.user_id).await {
+        tracing::error!(%error, "退会する利用者のブラウザのデータを削除できない");
+        return Ok(status_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ブラウザのデータを削除できなかったため、アカウントの削除を中止しました。",
+        ));
     }
     if !repo::delete_user(&state.db, &user.0.user_id).await? {
         return Ok(not_found("アカウントが見つかりません。"));
@@ -459,5 +467,71 @@ mod tests {
         assert_eq!(js_number_or(Some(&json!("abc")), 24.0), 24.0);
         // 未指定 → fallback。
         assert_eq!(js_number_or(None, 7.0), 7.0);
+    }
+}
+
+#[cfg(test)]
+mod delete_account_tests {
+    use std::sync::Arc;
+
+    use axum::http::StatusCode;
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb, GOOD_TOKEN};
+
+    /// 消した利用者を記録する。`fail` なら失敗させる。
+    #[derive(Default)]
+    struct FakeProfiles {
+        fail: bool,
+        deleted: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl yuuka_admin::BrowserProfiles for FakeProfiles {
+        async fn delete(&self, user_id: &str) -> Result<(), String> {
+            if self.fail {
+                return Err("busy".to_owned());
+            }
+            self.deleted.lock().unwrap().push(user_id.to_owned());
+            Ok(())
+        }
+    }
+
+    async fn delete_account(profiles: Arc<FakeProfiles>) -> (StatusCode, i64) {
+        let db = TestDb::migrated();
+        db.seed_users(&["u"]);
+        let runtime = crate::SettingsRuntime::new(
+            yuuka_auth::SessionStore::in_memory(),
+            7,
+            None,
+            Arc::new(yuuka_admin::NullBotRuntime),
+            profiles,
+            Arc::new(yuuka_google::NullGoogleOAuth),
+            Arc::new(yuuka_google::NullCalendar),
+            Arc::new(yuuka_google::NullBackup),
+            Arc::new(yuuka_google::OAuthStateStore::new()),
+        );
+        let app = TestApp::with_auth(crate::routes(Arc::new(runtime)), FakeAuth::default(), db);
+        let uri = "/api/settings/delete-account";
+        let (status, _) = yuuka_test_support::send(&app, "POST", uri, GOOD_TOKEN, "{}").await;
+        let left = app
+            .db()
+            .conn()
+            .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+            .unwrap();
+        (status, left)
+    }
+
+    /// 退会でブラウザのデータも消す。消せなければアカウントを残す。
+    #[tokio::test]
+    async fn browser_profile_goes_with_the_account() {
+        let profiles = Arc::new(FakeProfiles::default());
+        assert_eq!(delete_account(profiles.clone()).await, (StatusCode::OK, 0));
+        assert_eq!(*profiles.deleted.lock().unwrap(), ["u"]);
+
+        let failing = Arc::new(FakeProfiles {
+            fail: true,
+            ..Default::default()
+        });
+        let want = (StatusCode::INTERNAL_SERVER_ERROR, 1);
+        assert_eq!(delete_account(failing).await, want);
     }
 }

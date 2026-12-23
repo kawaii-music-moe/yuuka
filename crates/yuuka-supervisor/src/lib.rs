@@ -28,8 +28,8 @@ pub use discord::DiscordTenantService;
 pub use services::{build_supervised_services, CronSupervised};
 pub use supervisor::{RestartPolicy, ServiceError, ShutdownToken, SupervisedService, Supervisor};
 pub use tenants::{
-    RegistryBotRuntime, RegistryBotViewRuntime, RegistryDiscordLive, RegistryLifecycle,
-    TenantRegistry,
+    ManagedBrowserProfiles, RegistryBotRuntime, RegistryBotViewRuntime, RegistryDiscordLive,
+    RegistryLifecycle, TenantRegistry,
 };
 pub use tool_registry::{build_native_provider, build_tool_registry};
 pub use webhook::{GeminiAuxText, MessengerWebhookNotifier};
@@ -187,6 +187,7 @@ mod tests {
             yuuka_auth::SessionStore::in_memory(),
             None,
             std::sync::Arc::new(yuuka_admin::NullBotRuntime),
+            std::sync::Arc::new(yuuka_admin::NullBrowserProfiles),
             String::new(),
             String::new(),
         ));
@@ -197,6 +198,7 @@ mod tests {
             7,
             None,
             std::sync::Arc::new(yuuka_admin::NullBotRuntime),
+            std::sync::Arc::new(yuuka_admin::NullBrowserProfiles),
             std::sync::Arc::new(yuuka_google::NullGoogleOAuth),
             std::sync::Arc::new(yuuka_google::NullCalendar),
             std::sync::Arc::new(yuuka_google::NullBackup),

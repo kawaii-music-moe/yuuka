@@ -27,9 +27,9 @@ use yuuka_orchestrator::{
 use yuuka_services::{MetricsRegistry, NotifierDeliveryRunner, ServiceContext};
 use yuuka_supervisor::{
     build_app, build_supervised_services, build_tool_registry, ws_routes_with_interactions,
-    GeminiAuxText, MessengerWebhookNotifier, RegistryBotRuntime, RegistryBotViewRuntime,
-    RegistryDiscordLive, RegistryLifecycle, ServiceError, ShutdownToken, SupervisedService,
-    Supervisor, TenantRegistry,
+    GeminiAuxText, ManagedBrowserProfiles, MessengerWebhookNotifier, RegistryBotRuntime,
+    RegistryBotViewRuntime, RegistryDiscordLive, RegistryLifecycle, ServiceError, ShutdownToken,
+    SupervisedService, Supervisor, TenantRegistry,
 };
 use yuuka_web::{AppState, Db, WebConfig};
 
@@ -225,6 +225,8 @@ async fn run() -> Result<(), String> {
         }
         Arc::new(tokio::sync::Mutex::new(engine))
     };
+    // 対話ブラウザの管理。ツールとアカウント削除（プロファイルを消す）で同じものを使う。
+    let browser_manager = Arc::new(yuuka_browser::BrowserManager::new());
     let tool_registry = build_tool_registry(
         &db,
         crypto.clone(),
@@ -232,6 +234,7 @@ async fn run() -> Result<(), String> {
         Some(google_events.clone()),
         Some(briefing_delivery.clone()),
         Some(synapse_engine.clone()),
+        browser_manager.clone(),
     )
     .map_err(|e| format!("build tool registry: {e}"))?;
     let mcp_client: Arc<dyn yuuka_mcp::McpClient> = match yuuka_mcp::RmcpClient::new(
@@ -321,10 +324,13 @@ async fn run() -> Result<(), String> {
     };
     // `http_client`（共有 reqwest）・`mcp_client`（共有 RmcpClient）は上（ChatEngine 構築前）で 1 度だけ
     // 生成済み。以降の Google クライアント・MCP ルートはそれを再利用する（接続プール/セッションキャッシュ統一）。
+    let browser_profiles: Arc<dyn yuuka_admin::BrowserProfiles> =
+        Arc::new(ManagedBrowserProfiles(browser_manager));
     let admin_runtime = Arc::new(yuuka_admin::AdminRuntime::new(
         sessions.clone(),
         crypto.clone(),
         bot_runtime.clone(),
+        browser_profiles.clone(),
         cfg.privacy_policy_url.clone(),
         cfg.terms_url.clone(),
     ));
@@ -366,6 +372,7 @@ async fn run() -> Result<(), String> {
         cfg.session_ttl_days,
         crypto.clone(),
         bot_runtime.clone(),
+        browser_profiles.clone(),
         google_oauth.clone(),
         google_calendar.clone(),
         google_backup.clone(),

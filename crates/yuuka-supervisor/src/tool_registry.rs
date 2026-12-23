@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 use yuuka_briefing::DeliveryRunner;
+use yuuka_browser::BrowserManager;
 use yuuka_core::{ActionRecorder, Tool, ToolError};
 use yuuka_crypto::SystemCrypto;
 use yuuka_google::CalendarEventsPort;
@@ -24,6 +25,7 @@ use yuuka_web::Db;
 /// （未配線なら `None`＝常に未配信）。
 /// `synapse` は会話記憶の RAM 索引（`forgetMemory` が DB から消した記憶を索引からも除くのに使う。
 /// 会話エンジンと同じ `Arc<Mutex>` を渡す。`None` なら forgetMemory は登録しない）。
+/// `browser` は対話ブラウザの共有マネージャ（アカウント削除でもプロファイルを消すのに使うため、呼び出し側が持つ）。
 ///
 /// # Errors
 /// ドメインの `tools(db)` 構築失敗、または名前重複時に [`ToolError`]。
@@ -34,9 +36,18 @@ pub fn build_native_provider(
     calendar: Option<Arc<dyn CalendarEventsPort>>,
     briefing_delivery: Option<Arc<dyn DeliveryRunner>>,
     synapse: Option<Arc<Mutex<SynapseEngine>>>,
+    browser: Arc<BrowserManager>,
 ) -> Result<NativeProvider, ToolError> {
     let mut provider = NativeProvider::new();
-    for tool in all_domain_tools(db, crypto, recorder, calendar, briefing_delivery, synapse)? {
+    for tool in all_domain_tools(
+        db,
+        crypto,
+        recorder,
+        calendar,
+        briefing_delivery,
+        synapse,
+        browser,
+    )? {
         provider.register(tool)?;
     }
     Ok(provider)
@@ -53,9 +64,17 @@ pub fn build_tool_registry(
     calendar: Option<Arc<dyn CalendarEventsPort>>,
     briefing_delivery: Option<Arc<dyn DeliveryRunner>>,
     synapse: Option<Arc<Mutex<SynapseEngine>>>,
+    browser: Arc<BrowserManager>,
 ) -> Result<ToolRegistry, ToolError> {
-    let provider =
-        build_native_provider(db, crypto, recorder, calendar, briefing_delivery, synapse)?;
+    let provider = build_native_provider(
+        db,
+        crypto,
+        recorder,
+        calendar,
+        briefing_delivery,
+        synapse,
+        browser,
+    )?;
     Ok(ToolRegistry::new().with_provider(Arc::new(provider)))
 }
 
@@ -72,11 +91,8 @@ fn all_domain_tools(
     calendar: Option<Arc<dyn CalendarEventsPort>>,
     briefing_delivery: Option<Arc<dyn DeliveryRunner>>,
     synapse: Option<Arc<Mutex<SynapseEngine>>>,
+    browser: Arc<BrowserManager>,
 ) -> Result<Vec<Arc<dyn Tool>>, ToolError> {
-    // 対話ブラウザの共有マネージャ。browser 対話 6 ツールと credential の browserFillCredential が
-    // **同一 chromium セッション**を共有するため、ここで 1 つ作って両方へ注入する。
-    let browser_manager = Arc::new(yuuka_browser::BrowserManager::new());
-
     let mut all: Vec<Arc<dyn Tool>> = Vec::new();
     all.extend(yuuka_todo::tools(db.clone())?);
     all.extend(yuuka_finance::tools(db.clone())?);
@@ -87,11 +103,11 @@ fn all_domain_tools(
     // 端末（Android アプリ）の位置情報・アラーム（端末連携のハブ経由・FCM で端末を起こす）。
     all.extend(yuuka_device::tools()?);
     all.extend(yuuka_personal::tools(db.clone())?);
-    // credential: browserFillCredential が復号値を対話ブラウザへ入力するため manager を注入。
+    // credential: browserFillCredential は、対話 6 ツールと**同じ chromium セッション**へ復号値を入力する。
     all.extend(yuuka_credential::tools(
         db.clone(),
         crypto.clone(),
-        Some(Arc::clone(&browser_manager) as Arc<dyn yuuka_browser::SiteCredentialFiller>),
+        Some(Arc::clone(&browser) as Arc<dyn yuuka_browser::SiteCredentialFiller>),
     )?);
     all.extend(yuuka_playbook::tools(db.clone(), recorder)?);
     // guild-assistant（汎用モード）ツール。露出は Tool::exposure（guild_assistant + memory 能力）で
@@ -116,7 +132,7 @@ fn all_domain_tools(
     // sendChart（secretary・image+ab_glyph でローカル PNG 生成・db 非依存）。
     all.extend(yuuka_chart::tools()?);
     // browser 系（secretary・chromium）。batch1（CLI）+ batch2（対話 6・CDP）。共有 manager 注入。
-    all.extend(yuuka_browser::tools(browser_manager)?);
+    all.extend(yuuka_browser::tools(browser)?);
     // persona はツール関数を持たない（web 管理）。
     Ok(all)
 }
@@ -149,7 +165,8 @@ mod tests {
     fn registry_aggregates_all_domains_without_name_collision() {
         let db = seed_db();
         // build_native_provider が Ok = 全ドメイン横断で重複ツール名が無いことの保証。
-        let provider = build_native_provider(&db, None, None, None, None, None).unwrap();
+        let provider =
+            build_native_provider(&db, None, None, None, None, None, Arc::default()).unwrap();
         let decls = provider.list(&ctx());
         let names: Vec<String> = decls.iter().map(|d| d.name.to_string()).collect();
 
@@ -204,7 +221,8 @@ mod tests {
         // ★Phase 2 全鎖の統合検証: gemini FC ループ → RegistrySnapshot → NativeProvider →
         //   yuuka-todo の addTodo ツール → TodoRepo → 実 SQLite。
         let db = seed_db();
-        let registry = build_tool_registry(&db, None, None, None, None, None).unwrap();
+        let registry =
+            build_tool_registry(&db, None, None, None, None, None, Arc::default()).unwrap();
         let snapshot = registry.snapshot(&ctx());
 
         let resp = |v: serde_json::Value| -> GenerateContentResponse {
