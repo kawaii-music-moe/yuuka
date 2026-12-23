@@ -2,6 +2,7 @@ package moe.kawaiimusic.agentdesk.alarm
 
 import kotlinx.serialization.Serializable
 import moe.kawaiimusic.agentdesk.util.DAY_LABELS
+import moe.kawaiimusic.agentdesk.util.monthDayLabel
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -33,6 +34,9 @@ data class Alarm(
     val repeating: Boolean get() = days.isNotEmpty()
 
     val timeText: String get() = "%02d:%02d".format(hour, minute)
+
+    /** 鳴動中の画面と通知に出す名前。 */
+    val displayLabel: String get() = label.ifBlank { "アラーム" }
 
     companion object {
         const val DEFAULT_SNOOZE_MINUTES = 10
@@ -84,11 +88,10 @@ private fun Alarm.regularNext(now: ZonedDateTime): Long? {
 /** 鳴り終えたあとの状態（1 回だけのアラームはオフにし、スヌーズを解く）。 */
 fun Alarm.afterRinging(): Alarm = copy(enabled = enabled && repeating, snoozedUntil = null)
 
-/** `epochMillis` を端末の時刻で「12/24(水) 07:00」に。 */
+/** `epochMillis` を端末の時刻で「12/24(木) 07:00」に。 */
 fun formatTrigger(epochMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String {
     val at = Instant.ofEpochMilli(epochMillis).atZone(zone)
-    val dow = DAY_LABELS[at.dayOfWeek.value - 1]
-    return "${at.monthValue}/${at.dayOfMonth}($dow) %02d:%02d".format(at.hour, at.minute)
+    return "${monthDayLabel(at.toLocalDate())} %02d:%02d".format(at.hour, at.minute)
 }
 
 /** ISO 8601（オフセット付き）。サーバーへ返す時刻。 */
