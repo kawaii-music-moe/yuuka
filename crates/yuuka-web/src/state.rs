@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::extract::FromRef;
-use yuuka_core::DbError;
+use yuuka_core::{DbError, Limits};
 use yuuka_db::{pool::init_db_enabled, ReadPool, WriterHandle};
 
 use crate::auth::AuthBackend;
@@ -20,6 +20,8 @@ pub struct Db {
     pub read: ReadPool,
     /// 単一 writer actor（全書き込みを直列化）。
     pub writer: WriterHandle,
+    /// 利用者ごとの上限。作成処理が INSERT と同じトランザクションで確かめる（既定は制限なし）。
+    pub limits: Limits,
 }
 
 impl Db {
@@ -43,7 +45,18 @@ impl Db {
             WriterHandle::spawn(path.to_path_buf())?
         };
         let read = ReadPool::open(path)?;
-        Ok(Self { read, writer })
+        Ok(Self {
+            read,
+            writer,
+            limits: Limits::default(),
+        })
+    }
+
+    /// 利用者ごとの上限を設定する（起動時に 1 回）。
+    #[must_use]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
     }
 }
 

@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use yuuka_core::DbError;
 use yuuka_google::bot_package::{self, BotPackageError};
 use yuuka_web::error::{bad_request, not_found, status_json};
 use yuuka_web::response::ok_message;
@@ -49,7 +50,8 @@ fn package_error(e: &BotPackageError) -> Response {
         BotPackageError::InvalidPin
         | BotPackageError::PinNotSet
         | BotPackageError::WrongPin
-        | BotPackageError::BadPackage(_) => bad_request(&e.to_string()),
+        | BotPackageError::BadPackage(_)
+        | BotPackageError::Db(DbError::LimitReached(_)) => bad_request(&e.to_string()),
         BotPackageError::Crypto | BotPackageError::Db(_) => {
             tracing::warn!(error = %e, "⚠️ [Backup] Bot バックアップの処理に失敗");
             status_json(

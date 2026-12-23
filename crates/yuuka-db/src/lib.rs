@@ -11,6 +11,7 @@
 //!   適用する（[`schema::run_migrations`]）。
 
 pub mod context_floor;
+pub mod limits;
 pub mod pool;
 pub mod query;
 pub mod schema;

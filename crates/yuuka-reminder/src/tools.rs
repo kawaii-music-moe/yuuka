@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use yuuka_core::cron_util;
 use yuuka_core::tool::FunctionDeclaration;
 use yuuka_core::tool_args::{arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of};
-use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
+use yuuka_core::{DbError, Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::Db;
 
 use crate::dto::{NewReminder, Reminder};
@@ -266,10 +266,11 @@ impl Tool for AddReminderTool {
             target_id: None,
         };
 
-        let reminder = ReminderRepo::new(&self.db)
-            .add(&scope_of(ctx), new)
-            .await
-            .map_err(exec_err)?;
+        let reminder = match ReminderRepo::new(&self.db).add(&scope_of(ctx), new).await {
+            Ok(reminder) => reminder,
+            Err(DbError::LimitReached(message)) => return Ok(fail_payload(message)),
+            Err(e) => return Err(exec_err(e)),
+        };
 
         let repeat_note = match &reminder.repeat_rule {
             Some(rule) => format!("、繰り返し: cron '{rule}'（送信後に次回へ自動再設定）"),
@@ -767,5 +768,46 @@ mod tests {
         let ctx_b = ToolContext::new(BotId::system_default(), UserId::new("userB"));
         let out = list.call(&ctx_b, json!({})).await.unwrap();
         assert_eq!(out.payload["reminders"].as_array().unwrap().len(), 0);
+    }
+
+    /// 件数は全 Bot の合計で、未送信だけを数える。断るときは理由を返す（ツールのエラーにしない）。
+    #[tokio::test]
+    async fn add_is_refused_at_the_limit() {
+        let db = seed_db().with_limits(yuuka_core::Limits {
+            reminders: Some(1),
+            schedule_min_interval_minutes: 30,
+            ..Default::default()
+        });
+        db.exec(
+            "INSERT INTO bots (id, user_id, name) VALUES ('b1', 'userA', 'B'); \
+             INSERT INTO reminders (user_id, bot_id, message, trigger_at, status) VALUES \
+               ('userA', 'b1', 'done', '2020-01-01 09:00:00', 'sent'), \
+               ('userB', 'b1', 'other', '2999-01-01 09:00:00', 'pending');",
+        );
+        let tools = tools(db.db()).unwrap();
+        let add = find(&tools, "addReminder");
+        let call = |ctx: ToolContext, rule: Option<&str>| {
+            let mut args = json!({"message": "m", "trigger_at": "2999-01-01 09:00:00"});
+            if let Some(rule) = rule {
+                args["repeat_rule"] = json!(rule);
+            }
+            async move { add.call(&ctx, args).await.unwrap().payload }
+        };
+
+        let out = call(ctx(), Some("*/5 * * * *")).await;
+        assert_eq!(out["success"], false);
+        assert!(out["message"].as_str().unwrap().contains("30 分"), "{out}");
+
+        // 送信済みと他人の分は数えない。
+        assert_eq!(call(ctx(), Some("0 9 * * *")).await["success"], true);
+
+        // 別の Bot からでも、合計で数える。
+        let other_bot = ToolContext::new(BotId::new("b1"), UserId::new("userA"));
+        let out = call(other_bot, None).await;
+        assert_eq!(out["success"], false);
+        assert!(
+            out["message"].as_str().unwrap().contains("1 件まで"),
+            "{out}"
+        );
     }
 }

@@ -13,6 +13,7 @@
 use croner::parser::{CronParser, Seconds, Year};
 use croner::Cron;
 use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, ZonedDateTime};
 
 use crate::datetime::local_to_db;
@@ -77,6 +78,52 @@ pub fn previous_before(expr: &str, before: &ZonedDateTime) -> Option<ZonedDateTi
         }
     }
     None
+}
+
+/// 続けて発火するときの最短の間隔。`0 9,12 * * *` なら 3 時間、`*/7 * * * *` なら 4 分（56 分 → 0 分）。
+///
+/// 発火する日の時刻の並びはどの日も同じなので、「1 日の中の間隔」と「発火する日の最後 → 次に
+/// 発火する日の最初」だけを見る。後者は暦が一巡する 28 年分までさかのぼらず前向きに調べ、隣り合う
+/// 日を見つけた時点（それより短くならない）で打ち切る。夏時間のずれは含めない（UTC で数える）。
+/// 壊れた式・その間に 2 回発火しない式は `None`。
+#[must_use]
+pub fn min_interval(expr: &str) -> Option<SignedDuration> {
+    const DAY: SignedDuration = SignedDuration::from_hours(24);
+    let cron = parse(expr)?;
+    let next = |after: &ZonedDateTime| cron.find_next_occurrence(after, false).ok();
+    let day = |y| {
+        jiff::civil::date(y, 1, 1)
+            .to_zoned_datetime(TimeZone::UTC)
+            .ok()
+    };
+    let start = day(2024)?.checked_sub(SignedDuration::from_mins(1)).ok()?;
+    let end = day(2052)?;
+
+    // 1 日の中の間隔。
+    let first = next(&start)?;
+    let mut last = first.clone();
+    let mut shortest: Option<SignedDuration> = None;
+    let mut following = next(&last);
+    while let Some(at) = following.as_ref().filter(|at| at.date() == first.date()) {
+        let gap = at.duration_since(&last);
+        shortest = Some(shortest.map_or(gap, |s| s.min(gap)));
+        last = at.clone();
+        following = next(&last);
+    }
+
+    // 日をまたぐ間隔。隣り合う日に発火するときの `overnight` が下限。
+    let span = last.duration_since(&first);
+    let overnight = DAY - span;
+    while let Some(at) = following.filter(|at| *at < end) {
+        if shortest.is_some_and(|s| s <= overnight) {
+            break;
+        }
+        let gap = at.duration_since(&last);
+        shortest = Some(shortest.map_or(gap, |s| s.min(gap)));
+        last = at.checked_add(span).ok()?;
+        following = next(&last);
+    }
+    shortest
 }
 
 /// cron 式が「この 1 分」にマッチするか（Node `reportService.cronMatchesNow` パリティ）。
@@ -152,7 +199,6 @@ pub fn next_recurring_due_date(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiff::tz::TimeZone;
 
     fn at(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> ZonedDateTime {
         jiff::civil::date(y, mo, d)
@@ -188,6 +234,35 @@ mod tests {
             Some(at(2026, 10, 27, 6, 59))
         );
         assert_eq!(previous_before("bad", &at(2026, 10, 27, 7, 0)), None);
+    }
+
+    #[test]
+    fn min_interval_finds_the_shortest_gap() {
+        let mins = SignedDuration::from_mins;
+        for (expr, want) in [
+            ("* * * * *", mins(1)),
+            ("*/15 * * * *", mins(15)),
+            // 端数: 56 分 → 次の時の 0 分。
+            ("*/7 * * * *", mins(4)),
+            ("0,1 0 1 1 *", mins(1)),
+            ("0 9,12 * * *", mins(180)),
+            ("30 9 * * *", mins(24 * 60)),
+            ("0 9 * * 1", mins(7 * 24 * 60)),
+            // 平日だけ: 月〜金は 1 日おき。
+            ("0 9 * * MON-FRI", mins(24 * 60)),
+            // 日をまたぐ間隔のほうが短い（23:55 → 翌 0:00）。
+            ("0,55 0,23 * * *", mins(5)),
+            // 隣り合わない日だけなら、日をまたぐ短い間隔は起きない（同じ日の 0:00 → 0:55 が最短）。
+            ("0,55 0,23 * * 1", mins(55)),
+            // 月末 → 翌月 1 日。
+            ("0 9 1,31 * *", mins(24 * 60)),
+            // うるう年の 2/29 → 3/1 だけが隣り合う。
+            ("0 0 1,29 2,3 *", mins(24 * 60)),
+        ] {
+            assert_eq!(min_interval(expr), Some(want), "{expr}");
+        }
+        assert_eq!(min_interval("not a cron"), None);
+        assert_eq!(min_interval("0 0 30 2 *"), None);
     }
 
     #[test]

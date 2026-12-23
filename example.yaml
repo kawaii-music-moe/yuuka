@@ -45,6 +45,16 @@ REDIS_URL: "redis://127.0.0.1:6379"
 # 不正な式は起動時に警告を出して既定（毎分）を使います。以下のチューニング値も同様です。
 REMINDER_CRON: "* * * * *"
 
+# 利用者ごとの上限（未設定なら制限なし。1 人が全 Bot 合計で持てる件数。管理者も対象）
+# 0 は「1 件も作れない」。数字でない値は起動時にエラーになります。既にあるものは消しません。
+# YUUKA_LIMIT_BOTS: 5
+# YUUKA_LIMIT_WEBHOOKS: 10
+# YUUKA_LIMIT_PLAYBOOK_SCHEDULES: 10
+# YUUKA_LIMIT_REMINDERS: 100
+# YUUKA_LIMIT_PERSONAS: 20
+# マクロの定期実行・繰り返しリマインド・定期報告の最短間隔（分。0 は制限なし）
+# YUUKA_SCHEDULE_MIN_INTERVAL_MINUTES: 5
+
 # 会話時に思い出す過去の記憶（シナプス）の件数（1 以上）
 # SYNAPSE_RECALL_K: 5
 # 最近の記憶を上位へ持ち上げる重み（0 で無効）と、その効果が半分になるまでの時間（時間・0 で無効）

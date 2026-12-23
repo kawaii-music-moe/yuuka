@@ -7,7 +7,8 @@
 
 use rusqlite::{params, Row};
 use yuuka_core::scope::ScopedRepo;
-use yuuka_core::{DbError, UserScope};
+use yuuka_core::{DbError, LimitedItem, Limits, UserScope};
+use yuuka_db::limits::ensure_can_add;
 use yuuka_db::{
     execute_changed, map_sqlite, query_all, query_opt, scope_keys, ReadPool, WriterHandle,
 };
@@ -24,6 +25,7 @@ const REMINDER_COLUMNS: &str = "id, message, trigger_at, repeat_rule, target_typ
 pub struct ReminderRepo<'a> {
     pub(crate) read: &'a ReadPool,
     pub(crate) writer: &'a WriterHandle,
+    limits: Limits,
 }
 
 impl ScopedRepo for ReminderRepo<'_> {}
@@ -35,6 +37,7 @@ impl<'a> ReminderRepo<'a> {
         Self {
             read: &db.read,
             writer: &db.writer,
+            limits: db.limits,
         }
     }
 
@@ -99,16 +102,24 @@ impl<'a> ReminderRepo<'a> {
     /// 正す）。
     /// cron 検証と過去日時の保護は addReminder ツール側で行う。
     ///
+    /// 利用者ごとの上限（件数・繰り返しの最短間隔）はここで確かめる。支払い予定の通知や Webhook 受信で
+    /// 自動的に作られるリマインドは別の経路で入り、断らない（黙って通知が来なくなるため）が、件数には数える。
+    ///
     /// # Errors
-    /// 既定送信先の取得・挿入・作成後の取得失敗時 [`DbError`]。
+    /// 上限に当たったら [`DbError::LimitReached`]、既定送信先の取得・挿入・作成後の取得失敗時 [`DbError`]。
     pub async fn add(&self, scope: &UserScope, input: NewReminder) -> Result<Reminder, DbError> {
         let (uid, bid) = scope_keys(scope);
         // trigger_at を DB 形式へ正規化（正規化不能な想定外入力は原文維持＝非破壊）。
         let trigger_at = yuuka_core::datetime::input_to_db_local(&input.trigger_at)
             .unwrap_or_else(|| input.trigger_at.clone());
+        let limits = self.limits;
+        if let Some(rule) = &input.repeat_rule {
+            limits.check_interval(rule)?;
+        }
         let id = self
             .writer
             .transaction(move |tx| {
+                ensure_can_add(tx, &limits, LimitedItem::Reminder, &uid)?;
                 let (target_type, target_id) = match input.target_type.as_deref() {
                     Some("channel") => ("channel", input.target_id),
                     Some("dm") => ("dm", input.target_id),

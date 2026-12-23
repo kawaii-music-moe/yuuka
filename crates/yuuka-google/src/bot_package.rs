@@ -15,11 +15,12 @@ use std::io::{Read as _, Write as _};
 use rusqlite::types::Value;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use yuuka_core::DbError;
+use yuuka_core::{DbError, Limits};
 use yuuka_crypto::{
     decrypt_bytes_with_key, derive_user_key, encrypt_bytes_with_key, generate_user_salt,
     SystemCrypto,
 };
+use yuuka_db::limits::CountsBefore;
 use yuuka_db::{map_sqlite, query_all, query_exists, query_opt};
 use yuuka_web::Db;
 
@@ -684,7 +685,8 @@ impl ImportState {
 /// バックアップ（SQLite バイト列）から新しい Bot を追加する。所有者は `importer_id`。
 ///
 /// # Errors
-/// ファイルが Bot 1 つ分になっていない場合 [`BotPackageError::BadPackage`]、書き込み失敗時 DB エラー。
+/// ファイルが Bot 1 つ分になっていない場合 [`BotPackageError::BadPackage`]、利用者ごとの上限を超える場合
+/// [`DbError::LimitReached`]（何も取り込まない）、書き込み失敗時 DB エラー。
 pub async fn import_bot_database(
     db: &Db,
     importer_id: &str,
@@ -697,17 +699,42 @@ pub async fn import_bot_database(
         .map_err(|e| BotPackageError::BadPackage(e.to_string()))?;
     let path = tmp.path().to_path_buf();
     let (importer, new_id) = (importer_id.to_owned(), new_bot_id.to_owned());
+    let limits = db.limits;
     let outcome = db
         .writer
         .transaction(move |tx| {
             let src =
                 Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                     .map_err(map_sqlite)?;
-            import_into(tx, &src, &importer, &new_id)
+            let before = CountsBefore::take(tx, &limits, &importer)?;
+            let imported = import_into(tx, &src, &importer, &new_id)?;
+            // 上限を超えたら、エラーを返してトランザクションごと取り消す。
+            before.ensure_within(tx, &importer)?;
+            check_imported_intervals(tx, &limits, &new_id)?;
+            Ok(imported)
         })
         .await?;
     drop(tmp);
     outcome.map_err(BotPackageError::BadPackage)
+}
+
+/// 取り込んだ定期実行（マクロ・リマインド・定期報告）が最短間隔を守っているか確かめる。
+fn check_imported_intervals(tx: &Connection, limits: &Limits, bot_id: &str) -> Result<(), DbError> {
+    if limits.schedule_min_interval_minutes == 0 {
+        return Ok(());
+    }
+    let exprs: Vec<String> = query_all(
+        tx,
+        "SELECT cron_expression FROM playbook_schedules WHERE bot_id = ?1 \
+         UNION SELECT repeat_rule FROM reminders \
+           WHERE bot_id = ?1 AND status = 'pending' AND repeat_rule IS NOT NULL \
+         UNION SELECT schedule_cron FROM periodic_reports WHERE bot_id = ?1",
+        [bot_id],
+        |r| r.get(0),
+    )?;
+    exprs
+        .iter()
+        .try_for_each(|expr| limits.check_interval(expr))
 }
 
 /// 取り込み本体。ファイルの形がおかしいときは書き込む前に `Ok(Err(理由))` を返す。
@@ -1089,7 +1116,9 @@ mod tests {
                      INSERT INTO todos(id,user_id,bot_id,title) VALUES(12,'u','other','not exported');
                      INSERT INTO task_progress_logs(user_id,bot_id,todo_id,progress) VALUES('u','b',11,50);
                      INSERT INTO message_logs(id,user_id,bot_id,role,content)
-                       VALUES(5,'u','b','user','hi'),(6,'guild-member','b','user','yo');",
+                       VALUES(5,'u','b','user','hi'),(6,'guild-member','b','user','yo');
+                     INSERT INTO reminders(user_id,bot_id,message,trigger_at,repeat_rule)
+                       VALUES('u','b','often','2999-01-01 09:00:00','* * * * *');",
                 )
                 .map_err(yuuka_db::map_sqlite)?;
                 Ok(())
@@ -1107,6 +1136,57 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+
+        // 上限を超える取り込みは、途中まで書いた行ごと取り消す。
+        for (limits, reason) in [
+            (
+                yuuka_core::Limits {
+                    bots: Some(0),
+                    ..Default::default()
+                },
+                "Bot",
+            ),
+            (
+                yuuka_core::Limits {
+                    reminders: Some(0),
+                    ..Default::default()
+                },
+                "リマインド",
+            ),
+            (
+                yuuka_core::Limits {
+                    schedule_min_interval_minutes: 5,
+                    ..Default::default()
+                },
+                "間隔",
+            ),
+        ] {
+            let limited = db.clone().with_limits(limits);
+            let refused =
+                super::import_bot_database(&limited, "v", export.database.clone(), "bot_ng").await;
+            assert!(
+                matches!(
+                    refused,
+                    Err(super::BotPackageError::Db(yuuka_core::DbError::LimitReached(m)))
+                        if m.contains(reason)
+                ),
+                "{reason} の上限で断られるはず"
+            );
+        }
+        let leftover: i64 = db
+            .read
+            .read(|c| {
+                c.query_row(
+                    "SELECT (SELECT COUNT(*) FROM bots WHERE user_id='v') \
+                          + (SELECT COUNT(*) FROM personas WHERE owner_id='v')",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(yuuka_db::map_sqlite)
+            })
+            .await
+            .unwrap();
+        assert_eq!(leftover, 0);
 
         let bot = super::import_bot_database(&db, "v", export.database, "bot_new")
             .await

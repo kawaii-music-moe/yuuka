@@ -6,7 +6,8 @@
 
 use base64::Engine as _;
 use rusqlite::{params, Row};
-use yuuka_core::DbError;
+use yuuka_core::{DbError, LimitedItem};
+use yuuka_db::limits::ensure_can_add;
 use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
 
@@ -124,7 +125,7 @@ fn row_to_endpoint(row: &Row) -> rusqlite::Result<WebhookEndpoint> {
 /// Bot（ルートが `resolve_scope` で解決済み）で、受信で作る通知・ToDo・リマインドの帰属先になる。
 ///
 /// # Errors
-/// 書き込み・取得失敗時 [`DbError`]。
+/// 件数の上限なら [`DbError::LimitReached`]、書き込み・取得失敗時 [`DbError`]。
 pub async fn create_endpoint(
     db: &Db,
     user_id: &str,
@@ -134,8 +135,10 @@ pub async fn create_endpoint(
     let uid = user_id.to_owned();
     let bid = bot_id.to_owned();
     let token = generate_token();
+    let limits = db.limits;
     db.writer
         .transaction(move |tx| {
+            ensure_can_add(tx, &limits, LimitedItem::Webhook, &uid)?;
             let (enc, iv, tag) = match input.secret {
                 Some(s) => (Some(s.encrypted), Some(s.iv), Some(s.tag)),
                 None => (None, None, None),

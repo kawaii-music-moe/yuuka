@@ -536,7 +536,10 @@ pub trait MembershipService: Send + Sync {
     async fn revoke_share(&self, bot_id: &BotId, shared_user: &UserId);
 
     /// 公開ペルソナをインポート（現行 `importPersona`）。成功なら true。
-    async fn import_persona(&self, user_id: &UserId, persona_id: i64) -> bool;
+    ///
+    /// # Errors
+    /// 利用者ごとの件数の上限に達しているとき、利用者へそのまま見せる理由。
+    async fn import_persona(&self, user_id: &UserId, persona_id: i64) -> Result<bool, String>;
 
     /// 公開ペルソナ（`is_public===1`）を引く（現行 `getPersonaById` フィルタ済み）。
     async fn get_public_persona(&self, persona_id: i64) -> Option<PersonaRecord>;

@@ -112,7 +112,9 @@ async fn run() -> Result<(), String> {
     // 2) SQLite を read pool + 単一 writer actor で開く（writer 起動時に migrations が適用
     //    される）。既定は DB ファイルが事前に用意されていることが前提（無ければ起動失敗）。
     //    新規インスタンスは `YUUKA_INIT_DB=1` で無ければ新規作成させる（issue #55）。
-    let db = Db::open(&cfg.db_path).map_err(|e| format!("open db {:?}: {e}", cfg.db_path))?;
+    let db = Db::open(&cfg.db_path)
+        .map_err(|e| format!("open db {:?}: {e}", cfg.db_path))?
+        .with_limits(cfg.limits);
 
     // 2.5) 鍵ローテーション（P1-5・Node `rotateSecretKey` パリティ）。`YUUKA_ENCRYPTION_SECRET_NEW`
     //      が設定されていれば、サービス起動前に **writer actor 上で 1 回だけ**全暗号化列を

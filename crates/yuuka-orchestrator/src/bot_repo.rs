@@ -7,7 +7,8 @@
 
 use rusqlite::{params, OptionalExtension};
 use yuuka_core::DbError;
-use yuuka_core::{BotId, CapabilitySet, UserId};
+use yuuka_core::{BotId, CapabilitySet, LimitedItem, UserId};
+use yuuka_db::limits::ensure_can_add;
 use yuuka_db::{execute_changed, map_sqlite, query_all, query_exists, query_opt};
 use yuuka_discord::{
     BotRecord, DecidedRequest, DmMessageRef, MemberDecision, PersonaRecord, ShareRecord,
@@ -288,7 +289,7 @@ pub async fn list_bots_for_user(db: &Db, user_id: &str) -> Result<Vec<BotDetail>
 /// Bot を作成する（Node `createBot`＝最小 INSERT・残りは既定）。作成後の詳細行を返す。
 ///
 /// # Errors
-/// 書き込み・取得失敗時 [`DbError`]。
+/// 件数の上限なら [`DbError::LimitReached`]、書き込み・取得失敗時 [`DbError`]。
 pub async fn create_bot(
     db: &Db,
     bot_id: &str,
@@ -296,8 +297,10 @@ pub async fn create_bot(
     name: &str,
 ) -> Result<BotDetail, DbError> {
     let (bid, uid, nm) = (bot_id.to_owned(), user_id.to_owned(), name.to_owned());
+    let limits = db.limits;
     db.writer
         .transaction(move |tx| {
+            ensure_can_add(tx, &limits, LimitedItem::Bot, &uid)?;
             tx.execute(
                 "INSERT INTO bots (id, user_id, name) VALUES (?1, ?2, ?3)",
                 params![bid, uid, nm],
@@ -1968,9 +1971,10 @@ pub async fn admin_delete_persona(db: &Db, id: i64) -> Result<bool, DbError> {
 /// 公開ペルソナをユーザーのコピーとしてインポート（Node `importPersona`・独立コピー）。成功なら true。
 ///
 /// # Errors
-/// 書き込み失敗時 [`DbError`]。
+/// 件数の上限なら [`DbError::LimitReached`]、書き込み失敗時 [`DbError`]。
 pub async fn import_persona(db: &Db, user_id: &str, persona_id: i64) -> Result<bool, DbError> {
     let user_id = user_id.to_owned();
+    let limits = db.limits;
     db.writer
         .transaction(move |tx| {
             let source: Option<(String, String)> = query_opt(
@@ -1982,6 +1986,7 @@ pub async fn import_persona(db: &Db, user_id: &str, persona_id: i64) -> Result<b
             let Some((name, prompt)) = source else {
                 return Ok(false);
             };
+            ensure_can_add(tx, &limits, LimitedItem::Persona, &user_id)?;
             tx.execute(
                 "INSERT INTO personas (owner_id, name, prompt) VALUES (?1, ?2, ?3)",
                 params![user_id, name, prompt],

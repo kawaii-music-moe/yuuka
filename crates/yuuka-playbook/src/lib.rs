@@ -554,4 +554,52 @@ mod tests {
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["runs"].as_array().unwrap().len(), 0);
     }
+
+    /// 件数は新規だけ、最短間隔は新規か式を変えるときだけ見る（既存の行の編集は止めない）。
+    #[tokio::test]
+    async fn schedule_limits_apply_to_new_rows_and_changed_exprs() {
+        let db = seed_db();
+        let repo = PlaybookRepo::new(&db);
+        for name in ["a", "b"] {
+            repo.save(&scope("u"), new_playbook(name, name, vec![]))
+                .await
+                .unwrap();
+        }
+        // 上限を設定する前からある、毎分のスケジュール。
+        repo.upsert_schedule(&scope("u"), new_schedule("a", "* * * * *", true))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let db = db.with_limits(yuuka_core::Limits {
+            playbook_schedules: Some(1),
+            schedule_min_interval_minutes: 10,
+            ..Default::default()
+        });
+        let repo = PlaybookRepo::new(&db);
+        let refused = |r| matches!(r, Err(yuuka_core::DbError::LimitReached(_)));
+
+        // 式を変えない編集（無効化）は通る。
+        let kept = repo
+            .upsert_schedule(&scope("u"), new_schedule("a", "* * * * *", false))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!kept.enabled);
+        // 短い式への変更と、2 件目は断る。
+        assert!(refused(
+            repo.upsert_schedule(&scope("u"), new_schedule("a", "*/5 * * * *", true))
+                .await
+        ));
+        assert!(refused(
+            repo.upsert_schedule(&scope("u"), new_schedule("b", "0 9 * * *", true))
+                .await
+        ));
+        // 十分に長い式へは変えられる。
+        assert!(repo
+            .upsert_schedule(&scope("u"), new_schedule("a", "*/10 * * * *", true))
+            .await
+            .unwrap()
+            .is_some());
+    }
 }

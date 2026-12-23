@@ -274,12 +274,16 @@ pub async fn decide_component(
                     followup: None,
                 };
             };
-            let ok = deps.membership.import_persona(invoker, persona_id).await;
-            let content = if ok {
-                "✅ ペルソナをインポートしました。管理画面の「ペルソナ」から適用できます。"
-                    .to_owned()
-            } else {
-                "ペルソナのインポートに失敗しました（非公開化された可能性があります）。".to_owned()
+            let content = match deps.membership.import_persona(invoker, persona_id).await {
+                Ok(true) => {
+                    "✅ ペルソナをインポートしました。管理画面の「ペルソナ」から適用できます。"
+                        .to_owned()
+                }
+                Ok(false) => {
+                    "ペルソナのインポートに失敗しました（非公開化された可能性があります）。"
+                        .to_owned()
+                }
+                Err(reason) => format!("ペルソナをインポートできませんでした。{reason}"),
             };
             InteractionPlan::Update {
                 content,
@@ -499,6 +503,7 @@ mod tests {
         submit_ok: bool,
         decide: Option<DecisionOutcome>,
         import_ok: bool,
+        import_refused: Option<String>,
         /// `record_request_dm` で控えた (request_id, DM 所在)。
         recorded_dms: Arc<Mutex<Vec<(i64, DmMessageRef)>>>,
     }
@@ -548,8 +553,12 @@ mod tests {
         }
         async fn accept_share(&self, _bot_id: &BotId, _shared_user: &UserId) {}
         async fn revoke_share(&self, _bot_id: &BotId, _shared_user: &UserId) {}
-        async fn import_persona(&self, _user_id: &UserId, _persona_id: i64) -> bool {
-            self.import_ok
+        async fn import_persona(
+            &self,
+            _user_id: &UserId,
+            _persona_id: i64,
+        ) -> Result<bool, String> {
+            self.import_refused.clone().map_or(Ok(self.import_ok), Err)
         }
         async fn get_public_persona(&self, _persona_id: i64) -> Option<PersonaRecord> {
             self.persona.clone()
@@ -814,6 +823,30 @@ mod tests {
         assert_eq!(
             plan,
             InteractionPlan::Reply("先にユーザー登録を完了してください。".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn persona_import_tells_the_reason_when_the_limit_is_reached() {
+        let d = deps(
+            FakeMembership {
+                import_refused: Some("ペルソナは 2 件までです。".to_owned()),
+                ..Default::default()
+            },
+            FakeDirectory {
+                registered: true,
+                ..Default::default()
+            },
+        );
+        let plan = decide(&d, "persona_import", "7", "", &UserId::new("u"), None, None).await;
+        assert_eq!(
+            plan,
+            InteractionPlan::Update {
+                content: "ペルソナをインポートできませんでした。ペルソナは 2 件までです。"
+                    .to_owned(),
+                embeds: Vec::new(),
+                followup: None,
+            }
         );
     }
 

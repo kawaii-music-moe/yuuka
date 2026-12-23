@@ -21,6 +21,7 @@ pub use yaml::YamlError;
 use yaml::{Mapping, Value};
 
 use crate::error::ConfigError;
+use crate::limits::Limits;
 use crate::secrets::{ExposeSecret, SecretString};
 
 /// 起動時に検証済みの型付き設定。以後サービスループへ不変で渡す。
@@ -98,6 +99,9 @@ pub struct Config {
     /// recency ブーストの半減期（時間・`SYNAPSE_RECENCY_HALFLIFE_HOURS`・既定 18・0 で無効・
     /// Node `config.synapseRecencyHalflifeHours`）。
     pub synapse_recency_halflife_hours: f32,
+    /// 利用者ごとの件数の上限と、定期実行の最短間隔（`YUUKA_LIMIT_*` /
+    /// `YUUKA_SCHEDULE_MIN_INTERVAL_MINUTES`・未設定は制限なし）。
+    pub limits: Limits,
     /// デスクトップトークンの TTL（日・`DESKTOP_TOKEN_TTL_DAYS`・既定 90・1〜36500・
     /// Node `config.desktopTokenTtlDays`）。最終利用からのスライディング期限。
     pub desktop_token_ttl_days: u32,
@@ -217,6 +221,7 @@ impl Config {
                 DEFAULT_SYNAPSE_RECENCY_HALFLIFE_HOURS,
                 parse_non_negative_f32,
             ),
+            limits: load_limits(get)?,
             desktop_token_ttl_days: tuning_or_default(
                 "DESKTOP_TOKEN_TTL_DAYS",
                 get("DESKTOP_TOKEN_TTL_DAYS"),
@@ -429,6 +434,23 @@ fn tuning_or_default<T: std::fmt::Debug>(
     })
 }
 
+/// 利用者ごとの上限を読む。書き間違いを「制限なし」と扱うと気づけないため、不正値は起動を止める。
+fn load_limits(get: impl Fn(&str) -> Option<String>) -> Result<Limits, ConfigError> {
+    let read = |field: &'static str| -> Result<Option<u32>, ConfigError> {
+        non_empty(get(field))
+            .map(|raw| parse_field(field, &raw))
+            .transpose()
+    };
+    Ok(Limits {
+        bots: read("YUUKA_LIMIT_BOTS")?,
+        webhooks: read("YUUKA_LIMIT_WEBHOOKS")?,
+        playbook_schedules: read("YUUKA_LIMIT_PLAYBOOK_SCHEDULES")?,
+        reminders: read("YUUKA_LIMIT_REMINDERS")?,
+        personas: read("YUUKA_LIMIT_PERSONAS")?,
+        schedule_min_interval_minutes: read("YUUKA_SCHEDULE_MIN_INTERVAL_MINUTES")?.unwrap_or(0),
+    })
+}
+
 /// 0 以上の有限な小数（`SYNAPSE_RECENCY_*`。0 は recency ブースト無効）。
 fn parse_non_negative_f32(raw: &str) -> Option<f32> {
     raw.parse::<f32>()
@@ -588,6 +610,32 @@ mod tests {
         assert_eq!(cfg.host.to_string(), "127.0.0.1");
         assert_eq!(cfg.session_ttl_days, 7);
         assert_eq!(cfg.redis_url, "redis://127.0.0.1:6379");
+    }
+
+    #[test]
+    fn limits_are_unlimited_unless_set() {
+        let defaults =
+            Config::load_and_validate(std::path::Path::new("/no/such/yuuka-config.yaml"))
+                .expect("defaults");
+        assert_eq!(defaults.limits, crate::Limits::default());
+
+        let f = write_yaml(
+            "YUUKA_LIMIT_BOTS: 3\nYUUKA_LIMIT_WEBHOOKS: 0\nYUUKA_LIMIT_REMINDERS: \"\"\n\
+             YUUKA_SCHEDULE_MIN_INTERVAL_MINUTES: 15\n",
+        );
+        let limits = Config::load_and_validate(f.path()).expect("load").limits;
+        assert_eq!(limits.bots, Some(3));
+        assert_eq!(limits.webhooks, Some(0), "0 は 1 件も作れない");
+        assert_eq!(limits.reminders, None, "空文字は未設定");
+        assert_eq!(limits.schedule_min_interval_minutes, 15);
+
+        // 書き間違いを黙って「制限なし」にしない。
+        for bad in ["YUUKA_LIMIT_BOTS: many\n", "YUUKA_LIMIT_PERSONAS: -1\n"] {
+            assert!(
+                Config::load_and_validate(write_yaml(bad).path()).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

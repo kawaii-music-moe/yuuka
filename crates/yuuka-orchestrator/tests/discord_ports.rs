@@ -362,7 +362,15 @@ async fn membership_share_and_persona_import() {
         )
         .unwrap();
     assert!(ms.get_public_persona(persona_id).await.is_some());
-    assert!(ms.import_persona(&UserId::new("guest"), persona_id).await);
+    let guest = UserId::new("guest");
+    assert_eq!(ms.import_persona(&guest, persona_id).await, Ok(true));
+    // 件数の上限なら、断る理由を返して何も作らない。
+    let limited = DbMembership::new(db.db().with_limits(yuuka_core::Limits {
+        personas: Some(1),
+        ..Default::default()
+    }));
+    let refused = limited.import_persona(&guest, persona_id).await;
+    assert_eq!(refused, Err("ペルソナは 1 件までです。".to_owned()));
     let copies: i64 = conn(&path)
         .query_row(
             "SELECT COUNT(*) FROM personas WHERE owner_id = 'guest' AND name = '公開ペルソナ'",

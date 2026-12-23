@@ -83,6 +83,10 @@ impl From<DbError> for ClientApiError {
         // それ以外は 500（`yuuka_web::ApiError` の `DbError` 写像と同方針）。バリデーション由来の
         // `DbError::Operation`（例: persona prompt 上限超過）はここでは判別せず 500 に丸める
         // （呼び出し側で事前に長さ検証し、到達しないようにする）。
+        // 利用者ごとの上限だけは利用者向けの文なので、400 でそのまま返す。
+        if let DbError::LimitReached(message) = e {
+            return Self::bad_request(message);
+        }
         let status = if e.is_busy() {
             StatusCode::BAD_GATEWAY
         } else {

@@ -20,7 +20,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use yuuka_core::WebError;
+use yuuka_core::{DbError, WebError};
 use yuuka_types::{EmptyData, Envelope};
 use yuuka_web::error::{bad_request, forbidden, not_found, status_json};
 use yuuka_web::response::{json_ok, ok_message, outcome_message};
@@ -202,6 +202,7 @@ async fn import_persona(
             })),
         )
             .into_response(),
+        Err(DbError::LimitReached(message)) => bad_request(&message),
         Err(_) => internal_error(),
     }
 }
