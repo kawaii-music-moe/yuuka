@@ -13,6 +13,7 @@ import FormField from "@/components/FormField.vue";
 import PageState from "@/components/PageState.vue";
 import PageTitle from "@/components/PageTitle.vue";
 import PushSettings from "@/components/PushSettings.vue";
+import SettingRow from "@/components/SettingRow.vue";
 import UiButton from "@/components/UiButton.vue";
 import { useAsyncState } from "@/composables/useAsyncState";
 import { useSavedNotice } from "@/composables/useSavedNotice";
@@ -67,13 +68,10 @@ async function authorize() {
       <p v-if="saved" class="saved">保存しました。</p>
       <p v-if="saveError" class="error save-error">{{ saveError }}</p>
       <ContentSection title="Google 連携">
-        <div class="integration">
-          <div>
-            <strong>{{ settings.googleConnected ? '接続済み' : '未接続' }}</strong>
-            <p>{{ settings.googleAccount ?? 'カレンダーとタスクの連携を有効にします。' }}</p>
-          </div>
-          <UiButton variant="secondary" @click="authorize">{{ settings.googleConnected ? '再認証' : '連携する' }}</UiButton>
-        </div>
+        <SettingRow :title="settings.googleConnected ? '接続済み' : '未接続'">
+          <p>{{ settings.googleAccount ?? 'カレンダーとタスクの連携を有効にします。' }}</p>
+          <template #action><UiButton variant="secondary" @click="authorize">{{ settings.googleConnected ? '再認証' : '連携する' }}</UiButton></template>
+        </SettingRow>
       </ContentSection>
       <ContentSection title="AI 応答">
         <div class="field-grid">
@@ -87,39 +85,28 @@ async function authorize() {
       </ContentSection>
       <PushSettings />
       <ContentSection title="共有ノート">
-        <div class="integration">
-          <div>
-            <strong>エージェントと共有する長期メモ</strong>
-            <p>好み・決まりごとなど、エージェントに覚えておいてほしいことを書いておけます。</p>
-          </div>
-          <UiButton variant="secondary" to="/notes?from=settings">開く</UiButton>
-        </div>
+        <SettingRow title="エージェントと共有する長期メモ">
+          <p>好み・決まりごとなど、エージェントに覚えておいてほしいことを書いておけます。</p>
+          <template #action><UiButton variant="secondary" to="/notes?from=settings">開く</UiButton></template>
+        </SettingRow>
       </ContentSection>
       <ContentSection title="Android アプリ">
-        <div class="integration">
-          <div>
-            <strong>{{ androidApp ? `バージョン ${androidApp.versionName}（${formatBytes(androidApp.size)}）` : '配信されていません' }}</strong>
-            <p v-if="androidApp">インストールして開き、「ログイン」からこのアカウントで承認してください。</p>
-            <p v-else-if="androidApp === null">このサーバーには APK が置かれていません（本番のデプロイ時に JDK と Android SDK があればビルドされます）。</p>
-          </div>
-          <UiButton v-if="androidApp" variant="secondary" icon="download" :href="ANDROID_APK_URL">ダウンロード</UiButton>
-        </div>
+        <SettingRow :title="androidApp ? `バージョン ${androidApp.versionName}（${formatBytes(androidApp.size)}）` : '配信されていません'">
+          <p v-if="androidApp">インストールして開き、「ログイン」からこのアカウントで承認してください。</p>
+          <p v-else-if="androidApp === null">このサーバーには APK が置かれていません（本番のデプロイ時に JDK と Android SDK があればビルドされます）。</p>
+          <template #action><UiButton v-if="androidApp" variant="secondary" icon="download" :href="ANDROID_APK_URL">ダウンロード</UiButton></template>
+        </SettingRow>
       </ContentSection>
     </form>
   </section>
 </template>
 <style scoped>
 .settings-form { max-width: 760px; }
-.integration { display: flex; justify-content: space-between; align-items: center; background: var(--primary-soft); border-left: 3px solid var(--primary); padding: 13px; }
-.integration strong { font-size: 14px; }
-.integration p { font-size: 12px; color: var(--text-medium); margin: 4px 0 0; }
 .field-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 14px; }
 .hint { font-size: 12px; color: var(--text-medium); margin: 8px 0 0; }
 .saved { color: var(--primary); font-size: 13px; margin: 0 0 14px; }
 .save-error { font-size: 13px; margin: 0 0 14px; }
 @media (max-width: 640px) {
   .field-grid { grid-template-columns: 1fr; }
-  .integration { gap: 12px; }
-  .integration .ui-button { flex-shrink: 0; }
 }
 </style>
