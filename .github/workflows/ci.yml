@@ -21,6 +21,7 @@ env:
 # 軽量ゲート: 整形・依存ポリシー・フロントの型検査/lint/テスト・スキーマ回帰だけを見る。
 # Rust の clippy/test/build、Android、フロントの本番ビルドは CI では実行しない。
 # マージ後に develop で scripts/run-build.sh 経由で確認する。
+# リリース用のビルドは release.yml（必須チェックではない）。
 #
 # develop への PR では、変更に関係ないステップを省く（判定は scripts/ci-scope.sh）。
 # push と main への PR では全部実行する。workflow の paths やジョブの if は使わない。
@@ -44,6 +45,9 @@ jobs:
           echo "Validated commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Validate gate and build-runner behavior
         run: bash scripts/test-pr-validation.sh
+      # 版は複数の生態系のファイルに書くので、どれを変えた PR でも毎回確かめる（ランナー標準の Node.js で動く）。
+      - name: Version consistency
+        run: node scripts/release.mjs check
       - name: Select validations for the changed files
         id: scope
         run: |

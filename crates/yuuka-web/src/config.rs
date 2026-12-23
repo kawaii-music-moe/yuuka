@@ -5,6 +5,9 @@
 /// web 層の実行時設定。
 #[derive(Debug, Clone, Default)]
 pub struct WebConfig {
+    /// 動いている yuuka の版（`/api/status` で返す）。ビルドの情報なので `from_core` では空のままにし、
+    /// バイナリ（yuuka-supervisor）が設定する。
+    pub version: String,
     /// プライバシーポリシー URL（`/api/me` 等で常に返す。未設定は空文字＝Node と一致）。
     pub privacy_policy_url: String,
     /// 利用規約 URL（同上）。
@@ -47,6 +50,7 @@ impl WebConfig {
     #[must_use]
     pub fn from_core(cfg: &yuuka_core::Config) -> Self {
         Self {
+            version: String::new(),
             privacy_policy_url: cfg.privacy_policy_url.clone(),
             terms_url: cfg.terms_url.clone(),
             operator_name: cfg.operator_name.clone(),

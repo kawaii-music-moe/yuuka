@@ -32,18 +32,25 @@ REMINDER_CRON: "* * * * *"
 
 # ログインは OIDC プロバイダーに委ねる（OIDC_ISSUER は必須。既定値は無い）。
 # シークレットは sk-account の `oidc new-secret` で作り、sk-account の oidc-clients.toml に登録する（機密）
-# OIDC_INTERNAL_URL は同じホストで sk-account を動かすときだけ書く。
 OIDC_ISSUER: ""  # 例: "https://auth.example.com"
 # sk-account では OIDC_SCOPE も要る（deploy/README.md）
 # OIDC_SCOPE: "openid profile discord"
 # OIDC_LABEL: "Example Account"
-OIDC_INTERNAL_URL: "http://127.0.0.1:3100"
+# サーバーからプロバイダーへ問い合わせる内部 URL。プロバイダーを同じホストで動かすときだけ書く。
+# OIDC_INTERNAL_URL: "http://127.0.0.1:3100"
 OIDC_CLIENT_ID: "yuuka"
 OIDC_CLIENT_SECRET: ""
 
-# Google OAuth2 システム共通設定（取得した値を設定。Secret は機密）
-GOOGLE_CLIENT_ID: "your-google-oauth-client-id.apps.googleusercontent.com"
-GOOGLE_CLIENT_SECRET: "your-google-oauth-client-secret"
+# 最初の管理者（どれか 1 つは必須）。既定は招待制で、ここで指定した人だけが招待なしで登録できる。
+# 初回ログインの前に書く。後から書いても、登録済みの利用者は管理者にならない。
+# ADMIN_EMAILS: "you@example.com"        # プロバイダーで確認済みのメールアドレス
+# ADMIN_OIDC_SUBJECTS: ""                # ID トークンの sub
+# ADMIN_DISCORD_IDS: "123456789012345678"
+# REGISTRATION_MODE: "invite"            # invite / open / closed
+
+# Google OAuth2 システム共通設定（カレンダー・Drive 連携。空欄なら無効。Secret は機密）
+GOOGLE_CLIENT_ID: ""
+GOOGLE_CLIENT_SECRET: ""
 
 PRIVACY_POLICY_URL: "/privacy"
 TERMS_URL: "/terms"
@@ -52,7 +59,7 @@ OPERATOR_NAME: ""
 OPERATOR_CONTACT: ""
 GOOGLE_SITE_VERIFICATION: ""
 # サーバーでの音声生成（GPU の無い端末向け・deploy/systemd/yuuka-tts.service.example）。未設定なら標準の読み上げになる。
-TTS_SERVER_URL: "http://127.0.0.1:3410"
+# TTS_SERVER_URL: "http://127.0.0.1:3410"
 # 音声生成サーバーへの要求の署名の秘密鍵（clients/pwa/server/tts/keygen.ts で作る）。別のマシンに置くときは必須。
 # TTS_SIGNING_KEY: ""
 

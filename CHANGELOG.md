@@ -1,0 +1,62 @@
+# 変更履歴
+
+リリースごとの変更点と、更新するときの注意です。更新する前に、今の版より新しいすべての版の「更新時の注意」を読んでください。
+手順は[リリースから更新する](docs/guide/deployment.md#リリースから更新する)にあります。
+
+- 版はリポジトリ全体で 1 つです。タグは `β2.0.0`、`yuuka --version` やファイル名では `2.0.0` と書きます。
+- 開発では、利用者や運営者に影響する変更を「未リリース」に足します（[CONTRIBUTING.md](CONTRIBUTING.md#変更履歴)）。
+
+## 未リリース
+
+### 更新時の注意
+
+#### 互換性のない変更
+
+- **β2.0.0 からデータを引き継ぐ更新には対応していません。** β2.0.0 の `data/yuuka.db` をこの版で開くと、起動に失敗するか、利用者と所有データが削除されます。新しいディレクトリに、新しい DB で立ててください。前の DB は消さずに保管してください。
+- バックエンドを Node.js から Rust に作り直しました。1 つの実行ファイル `yuuka` で動き、実行に Node.js は要りません。
+- `.env` は自動では読み込みません（`LLM_PROVIDER` と `LLM_MODEL` を除く）。`config.yaml` かプロセスの環境変数で渡します。
+- パスワードでのログインと `INVITE_CODES` を廃止しました。ログインには OIDC プロバイダーが必要です（`OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET`）。
+- 新しい利用者の登録は、既定で招待制です（`REGISTRATION_MODE`）。最初の管理者は `ADMIN_EMAILS`・`ADMIN_OIDC_SUBJECTS`・`ADMIN_DISCORD_IDS` のどれかで、初回ログインの前に指定します。最初にログインした人が自動で管理者になることはありません。
+- DB のファイルが無いと起動しません。新しく立てるときの初回だけ `YUUKA_INIT_DB=1` を渡します。
+- 管理画面の URL が `/manage/` になりました。`/` は PWA です。
+- 日時はサーバー全体で 1 つのタイムゾーン（環境変数 `TZ`、無ければホストの設定）で扱います。使い始める前に決めてください。
+- 汎用モードを Bot の選択肢から外しました。
+
+#### マイグレーション
+
+- スキーマは V48 です。起動時に自動で適用されます。前方専用なので、前の版へ戻すときは更新前の DB も一緒に戻します。
+- V22 以前の DB を開くと、V25 で sk-account に紐付いていない利用者が所有データごと削除されます（[詳細](docs/guide/setup.md#環境変数機密設定)）。
+- V47 で、利用者ごとに作った読み上げの声を削除します。管理画面の Bot の「声」ページで作り直してください。
+
+#### 設定キーの追加
+
+どれも `config.yaml` と環境変数の両方で指定できます（「環境変数のみ」を除く）。説明は [.env.example](.env.example) と [example.yaml](example.yaml) にあります。
+
+- ログイン: `OIDC_ISSUER`・`OIDC_INTERNAL_URL`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET`・`OIDC_SCOPE`・`OIDC_DISCORD_ID_CLAIM`・`OIDC_LABEL`
+- 登録と管理者: `REGISTRATION_MODE`・`ADMIN_OIDC_SUBJECTS`・`ADMIN_EMAILS`
+- Discord の後付け連携: `DISCORD_OAUTH_CLIENT_ID`・`DISCORD_OAUTH_CLIENT_SECRET`
+- 運営者の表示: `OPERATOR_NAME`・`OPERATOR_CONTACT`
+- 利用者ごとの上限: `YUUKA_LIMIT_BOTS`・`YUUKA_LIMIT_WEBHOOKS`・`YUUKA_LIMIT_PLAYBOOK_SCHEDULES`・`YUUKA_LIMIT_REMINDERS`・`YUUKA_LIMIT_PERSONAS`・`YUUKA_SCHEDULE_MIN_INTERVAL_MINUTES`
+- 記憶: `SYNAPSE_RECALL_K`・`SYNAPSE_RECENCY_WEIGHT`・`SYNAPSE_RECENCY_HALFLIFE_HOURS`
+- 音声生成サーバー: `TTS_SERVER_URL`・`TTS_SIGNING_KEY`
+- MCP Apps: `MCP_SANDBOX_ORIGIN`
+- Android への通知: `FCM_SERVICE_ACCOUNT_FILE`・`FCM_ANDROID_APP_ID`・`FCM_API_KEY`・`FCM_SENDER_ID`
+- デスクトップ: `DESKTOP_TOKEN_TTL_DAYS`・`DESKTOP_DEVICE_CODE_TTL_SEC`・`DESKTOP_MAX_UPLOAD_MB`・`DESKTOP_DOWNLOAD_DIR`（環境変数のみ）
+- 環境変数のみ: `YUUKA_INIT_DB`・`YUUKA_RUST_CRON`・`YUUKA_RUST_DISCORD`・`YUUKA_BROWSER_MAX_PROCESSES`・`YUUKA_BROWSER_NO_SANDBOX`・`YUUKA_CHART_FONT`・`LLM_PROVIDER`・`LLM_MODEL`
+
+### 新機能
+
+- ソースからビルドしなくても使える配布物（Linux x86_64 の実行ファイルと画面の一式）を、リリースに添付するようにしました。
+- `yuuka --version` と `GET /api/status` で、動いている版とリビジョンが分かります。
+- スマートフォン向けの PWA を追加しました。チャット・ToDo・カレンダー・家計・タイムラインと、音声での会話が使えます。
+- Android・Wear OS・デスクトップのクライアントを追加しました。配布物には含みません。使う人が各自でビルドします。
+- Discord のアカウントが無くても使えるようにしました。通知は Web の通知一覧に届きます。
+- 会話の記憶を評価して必要なものだけ残し、利用者が一覧で見て消せるようにしました。
+- 朝報・日報・週報を「定期報告」にまとめ、内容と時刻を選んで複数登録できるようにしました。
+- レシートの画像から家計の下書きを読み取れるようにしました。
+- MCP の認可（OAuth 2.1）と画面（MCP Apps）に対応しました。
+- `yuuka backup` で、サービスを止めずに DB のバックアップを取れるようにしました。Bot 単位のバックアップと移行にも対応しました。
+
+## β2.0.0（2026-06-22）
+
+変更点と更新の手順は[リリースのページ](https://github.com/kawaii-music-moe/yuuka/releases/tag/%CE%B22.0.0)にあります。これより前の版も[リリースの一覧](https://github.com/kawaii-music-moe/yuuka/releases)を参照してください。
