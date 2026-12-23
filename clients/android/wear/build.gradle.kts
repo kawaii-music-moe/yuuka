@@ -31,6 +31,11 @@ android {
         versionName = "2.0.0"
     }
 
+    // スマホとのメッセージの形と JSON の変換。スマホのアプリ（:app）と同じソースを使う。
+    sourceSets.getByName("main") {
+        java.srcDir(rootProject.file("wear-protocol/src/main/java"))
+    }
+
     signingConfigs {
         if (releaseKeystore != null) {
             create("release") {

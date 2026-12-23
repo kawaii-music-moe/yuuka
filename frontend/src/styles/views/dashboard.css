@@ -116,16 +116,6 @@
 	color: var(--text-medium);
 }
 
-.stat-card-badge-trend.positive {
-	color: var(--color-primary);
-	border-color: rgba(187, 134, 252, 0.3);
-}
-
-.stat-card-badge-trend.negative {
-	color: var(--color-error);
-	border-color: rgba(207, 102, 121, 0.3);
-}
-
 .stat-card-header {
 	margin-bottom: 8px;
 	padding-right: 72px; /* 絶対配置のトレンドバッジとラベルの重なりを防ぐ */
@@ -281,31 +271,12 @@
 	transform: rotate(-90deg);
 }
 
-#donut-segment {
-	stroke: var(--color-secondary) !important;
-}
-
-#trend-line-path {
-	stroke: var(--color-primary) !important;
-}
-
-#trend-area-path {
-	fill: rgba(187, 134, 252, 0.1) !important;
-}
-
 .chart-center-label {
 	position: absolute;
 	top: 50%;
 	left: 50%;
 	transform: translate(-50%, -50%);
 	text-align: center;
-}
-
-#chart-center-percentage {
-	font-size: 1.25rem;
-	font-weight: 800;
-	color: var(--color-white);
-	font-family: var(--font-family-mono);
 }
 
 .chart-center-sub {

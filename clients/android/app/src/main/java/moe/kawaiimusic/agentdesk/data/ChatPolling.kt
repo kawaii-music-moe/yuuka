@@ -1,6 +1,7 @@
 package moe.kawaiimusic.agentdesk.data
 
 import kotlinx.coroutines.delay
+import moe.kawaiimusic.agentdesk.util.ignoringFailure
 import kotlin.coroutines.cancellation.CancellationException
 
 /*
@@ -61,12 +62,7 @@ suspend fun pollForChatReply(
         sleep(minOf(delayMs.toLong(), maxOf(0L, maxWaitMs - elapsedMs)))
         if (getActivity != null && onActivity != null) {
             // 進行状況は表示のためだけなので、取れなくても応答待ちは続ける（古いサーバーは 404）。
-            try {
-                onActivity.onActivity(getActivity())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
+            ignoringFailure { onActivity.onActivity(getActivity()) }
         }
         try {
             val reply = listMessages().firstOrNull { isReplyAfter(it, sinceId) }

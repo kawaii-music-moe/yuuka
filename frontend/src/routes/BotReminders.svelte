@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 // リマインダー タブ（旧 app.js fetchRemindersList / reminder-form + index.html
 // #tab-reminders を移植）。reminderApi 使用（bot-scoped）。
@@ -14,6 +12,7 @@ import { asyncState } from "$lib/asyncState";
 
 import { reminderApi, settingsApi } from "$lib/api/services";
 import type { ReminderRecord } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { confirmDialog, EmptyState } from "$lib/components/ui";
 import { activeBot } from "$lib/stores/activeBot";
 import { pushToast, toastError } from "$lib/stores/toast";
@@ -140,16 +139,10 @@ async function onCancel(id: number) {
 	}
 }
 
-const loadRemindersRequest = asyncState((value) => {
+const loadRemindersRequest = componentAsyncState((value) => {
 	loading = value;
 });
-onDestroy(() => {
-	loadRemindersRequest.cancel();
-});
-const loadDefaultTargetRequest = asyncState();
-onDestroy(() => {
-	loadDefaultTargetRequest.cancel();
-});
+const loadDefaultTargetRequest = componentAsyncState();
 </script>
 
 <section class="tab-view">

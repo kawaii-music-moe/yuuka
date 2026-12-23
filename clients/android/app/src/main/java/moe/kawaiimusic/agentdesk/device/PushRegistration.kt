@@ -3,11 +3,9 @@ package moe.kawaiimusic.agentdesk.device
 import android.content.Context
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailabilityLight
-import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.messaging.FirebaseMessaging
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,14 +13,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.tasks.await
 import moe.kawaiimusic.agentdesk.appContainer
 import moe.kawaiimusic.agentdesk.data.AppJson
+import moe.kawaiimusic.agentdesk.util.attempt
 import moe.kawaiimusic.agentdesk.util.ignoringFailure
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * FCM（Google Play 開発者サービス）への登録。
@@ -80,13 +77,7 @@ object PushRegistration {
             return@withLock
         }
         _status.value = Status.Registering
-        _status.value = try {
-            register(app, settings)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            Status.Failed
-        }
+        _status.value = attempt(onFailure = { Status.Failed }) { register(app, settings) }
     }
 
     /** サーバーから登録を外す（ログアウトの前に呼ぶ）。失敗しても続ける。 */
@@ -107,7 +98,7 @@ object PushRegistration {
         }
         saveOptions(app, config)
         ensureFirebase(app, options)
-        val token = FirebaseMessaging.getInstance().token.awaitResult()
+        val token = FirebaseMessaging.getInstance().token.await()
         // 初めてならカーソルを覚え、届いているイベントがあれば処理する（登録より前に積まれた分の取りこぼし防止）。
         DeviceEventProcessor(app).fetchAndHandle()
         container.api.request(
@@ -162,14 +153,4 @@ object PushRegistration {
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences("push", Context.MODE_PRIVATE)
 
     private const val KEY_CONFIG = "config"
-}
-
-private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
-    addOnCompleteListener { task ->
-        if (task.isSuccessful) {
-            cont.resume(task.result)
-        } else {
-            cont.resumeWithException(task.exception ?: IllegalStateException("Firebase の処理に失敗しました"))
-        }
-    }
 }

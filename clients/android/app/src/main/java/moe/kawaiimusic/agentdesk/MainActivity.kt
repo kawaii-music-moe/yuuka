@@ -46,7 +46,6 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_AGENT_ID = "agentId"
         const val OPEN_CHAT = "chat"
         const val OPEN_ALARMS = "alarms"
-        const val OPEN_SETTINGS = "settings"
     }
 }
 

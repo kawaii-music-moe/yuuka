@@ -12,6 +12,7 @@ import {
 	savePushSettings,
 } from "@/api/push";
 import ContentSection from "./ContentSection.vue";
+import SettingRow from "./SettingRow.vue";
 import UiButton from "./UiButton.vue";
 
 // プッシュ通知の設定。変更はすぐに反映する（設定画面の「保存」とは別）。
@@ -65,16 +66,15 @@ const isChecked = (event: Event) => (event.target as HTMLInputElement).checked;
       </label>
       <p v-if="state.discordLinked" class="hint">Discord と連携しているため、最初はオフになっています。オンにすると、Discord とこの通知の両方に届きます。</p>
       <template v-if="state.enabled">
-        <div class="push-device">
-          <div>
-            <strong>{{ registered ? 'この端末で受け取っています' : 'この端末では受け取っていません' }}</strong>
-            <p v-if="support === 'install'">iPhone・iPad では、共有メニューの「ホーム画面に追加」で追加した Yuuka を開くと設定できます。</p>
-            <p v-else-if="support === 'unsupported'">このブラウザはプッシュ通知に対応していません。</p>
-            <p v-else>登録済みの端末: {{ state.endpoints.length }} 台</p>
-          </div>
-          <UiButton v-if="registered" variant="secondary" :disabled="busy" @click="change(disableOnThisDevice)">受け取らない</UiButton>
-          <UiButton v-else-if="support === 'ok'" variant="secondary" :disabled="busy" @click="change(() => enableOnThisDevice(state?.publicKey ?? ''))">この端末で受け取る</UiButton>
-        </div>
+        <SettingRow class="push-device" :title="registered ? 'この端末で受け取っています' : 'この端末では受け取っていません'">
+          <p v-if="support === 'install'">iPhone・iPad では、共有メニューの「ホーム画面に追加」で追加した Yuuka を開くと設定できます。</p>
+          <p v-else-if="support === 'unsupported'">このブラウザはプッシュ通知に対応していません。</p>
+          <p v-else>登録済みの端末: {{ state.endpoints.length }} 台</p>
+          <template #action>
+            <UiButton v-if="registered" variant="secondary" :disabled="busy" @click="change(disableOnThisDevice)">受け取らない</UiButton>
+            <UiButton v-else-if="support === 'ok'" variant="secondary" :disabled="busy" @click="change(() => enableOnThisDevice(state?.publicKey ?? ''))">この端末で受け取る</UiButton>
+          </template>
+        </SettingRow>
         <label class="push-check">
           <input type="checkbox" :checked="state.hideContent" :disabled="busy" @change="change(() => savePushSettings({ hideContent: isChecked($event) }))" />
           <span>通知の内容を隠す</span>
@@ -90,10 +90,7 @@ const isChecked = (event: Event) => (event.target as HTMLInputElement).checked;
 .push { display: grid; gap: 10px; }
 .push-check { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-high); }
 .push-check input { width: 18px; height: 18px; accent-color: var(--primary); }
-.push-device { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--primary-soft); border-left: 3px solid var(--primary); padding: 13px; }
-.push-device strong { font-size: 14px; }
-.push-device p { font-size: 12px; color: var(--text-medium); margin: 4px 0 0; }
-.push-device .ui-button { flex-shrink: 0; }
+.push-device { gap: 12px; }
 .hint { font-size: 12px; color: var(--text-medium); margin: 0; }
 .push-error { font-size: 13px; margin: 0 0 10px; }
 .push-remove { justify-self: start; }

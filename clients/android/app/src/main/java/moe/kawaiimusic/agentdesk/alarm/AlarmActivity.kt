@@ -49,7 +49,7 @@ class AlarmActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically),
                     ) {
                         Text(current.timeText, fontSize = 72.sp, fontWeight = FontWeight.Light)
-                        Text(current.label.ifBlank { "アラーム" }, fontSize = 22.sp, color = AgentColors.TextMedium)
+                        Text(current.displayLabel, fontSize = 22.sp, color = AgentColors.TextMedium)
                         Row(Modifier.fillMaxWidth().padding(top = 32.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             OutlinedButton(
                                 onClick = { AlarmRingService.snooze(this@AlarmActivity, current.id) },

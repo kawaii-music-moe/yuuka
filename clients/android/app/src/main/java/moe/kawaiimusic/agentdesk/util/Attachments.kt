@@ -36,7 +36,7 @@ data class LocalFile(val uri: Uri, val name: String, val mimeType: String, val s
 
 /** 送信できる形式か（サーバーの CHAT_ATTACHMENT_MIME_* と同じ）。 */
 fun isSupportedChatAttachment(mimeType: String): Boolean =
-    Regex("^(image|audio|video)/").containsMatchIn(mimeType) || mimeType in listOf("application/pdf", "text/plain")
+    mediaKind(mimeType) != MediaKind.File || mimeType in listOf("application/pdf", "text/plain")
 
 /** ファイルの種類（表示の出し分け用）。 */
 enum class MediaKind { Image, Audio, Video, File }
@@ -89,7 +89,8 @@ private fun guessMimeType(name: String): String = when (name.substringAfterLast(
     else -> "application/octet-stream"
 }
 
-private fun base64(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
+/** JSON の本文に入れて送るための base64（改行なし）。 */
+fun base64(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
 
 private fun readBytes(resolver: ContentResolver, uri: Uri): ByteArray =
     resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("ファイルを読み込めませんでした。")

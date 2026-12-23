@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 // 人格（Bot設定 › このBot。旧 app.js persona 系 + index.html #tab-personas を移植）。
 //   - マイペルソナ一覧（適用中ID をハイライト）: GET /api/personas
@@ -15,6 +13,7 @@ import { asyncState } from "$lib/asyncState";
 
 import { integratedApi, personaApi } from "$lib/api/services";
 import type { PersonaRecord, PublicPersonaView } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Badge,
 	Button,
@@ -207,12 +206,8 @@ async function clearHistory() {
 	}
 }
 
-const loadPersonasRequest = asyncState();
-const loadMarketplaceRequest = asyncState();
-onDestroy(() => {
-	loadPersonasRequest.cancel();
-	loadMarketplaceRequest.cancel();
-});
+const loadPersonasRequest = componentAsyncState();
+const loadMarketplaceRequest = componentAsyncState();
 </script>
 
 <section class="tab-view">

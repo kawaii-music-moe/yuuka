@@ -13,6 +13,11 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import moe.kawaiimusic.agentdesk.wear.WatchChatReply
+import moe.kawaiimusic.agentdesk.wear.WatchChatRequest
+import moe.kawaiimusic.agentdesk.wear.WatchChatStatus
+import moe.kawaiimusic.agentdesk.wear.WearCodec
+import moe.kawaiimusic.agentdesk.wear.WearPaths
 import java.util.UUID
 
 /**
@@ -83,7 +88,7 @@ class WatchChatViewModel(private val app: Application, private val mode: ChatMod
         _turns += Turn(fromUser = true, text = text)
         phase = Phase.Sending
         watchdog = viewModelScope.launch {
-            if (!PhoneLink.send(app, WearPaths.CHAT_SEND, encode(WatchChatRequest.serializer(), request))) {
+            if (!PhoneLink.send(app, WearPaths.CHAT_SEND, WearCodec.encode(WatchChatRequest.serializer(), request))) {
                 fail(request.requestId, "スマホにつながりません。スマホの Bluetooth と Yuuka アプリを確認してください。")
                 return@launch
             }

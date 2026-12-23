@@ -79,31 +79,6 @@
 	color: var(--color-white);
 }
 
-/* Receipt AI result layout */
-.receipt-result-body {
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-	margin-bottom: 20px;
-}
-
-.receipt-result-icon {
-	font-size: 2.5rem;
-	text-align: center;
-}
-
-.receipt-ai-comment {
-	background-color: var(--bg-primary);
-	border: 1px solid var(--border-matte);
-	padding: 16px;
-	border-radius: 10px;
-	font-size: 0.8rem;
-	line-height: 1.5;
-	white-space: pre-wrap;
-	max-height: 300px;
-	overflow-y: auto;
-}
-
 .modal-footer {
 	display: flex;
 	justify-content: flex-end;

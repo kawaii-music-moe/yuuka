@@ -52,12 +52,6 @@
 	color: var(--color-primary);
 }
 
-.home-greeting-sub {
-	font-size: 0.88rem;
-	color: var(--text-secondary);
-	margin-bottom: 24px;
-}
-
 /* ── Botセクション ── */
 .home-section {
 	margin-top: 36px;
@@ -284,11 +278,6 @@
 	color: #ffffff;
 	border-color: var(--color-primary);
 	background-color: var(--color-primary);
-}
-
-.btn-sync-discord.syncing {
-	animation: spin 0.8s linear infinite;
-	pointer-events: none;
 }
 /* ==============================================================================
    HOME DASHBOARD — レスポンシブ

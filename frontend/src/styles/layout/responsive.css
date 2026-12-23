@@ -98,20 +98,6 @@
 		text-overflow: ellipsis;
 	}
 
-	.profile-switch {
-		flex: 1 1 auto;
-		min-width: 0;
-		justify-content: space-between;
-		padding: 6px 10px;
-		gap: 6px;
-	}
-
-	.user-select-dropdown {
-		min-width: 0;
-		max-width: 100%;
-		flex: 1 1 0;
-	}
-
 	/* Layout Grids Stacking to 1 Column */
 	.stats-grid {
 		grid-template-columns: 1fr;
@@ -132,30 +118,6 @@
 	.expense-actions-columns {
 		grid-template-columns: 1fr;
 		gap: 20px;
-	}
-
-	.expense-hud-grid {
-		grid-template-columns: 1fr;
-		gap: 16px;
-		border-bottom: none !important;
-		padding-bottom: 0 !important;
-	}
-
-	.col-span-2 {
-		grid-column: span 1;
-	}
-
-	.hud-card {
-		border-right: none !important;
-		border-bottom: 1px solid var(--border-divider) !important;
-		padding: 16px 0 !important;
-	}
-	.hud-card:last-child {
-		border-bottom: none !important;
-	}
-
-	.config-items-grid {
-		grid-template-columns: 1fr;
 	}
 
 	.welcome-card {
@@ -221,20 +183,12 @@
 		font-size: 1.7rem;
 	}
 
-	.hud-card h2 {
-		font-size: 1.7rem;
-	}
-
 	/* View actions card may overflow with many filter buttons */
 	.view-actions-card {
 		flex-direction: column;
 		align-items: stretch;
 		gap: 12px;
 		padding: 14px 0;
-	}
-
-	.filters-group {
-		flex-wrap: wrap;
 	}
 
 	/* Card item content stack to prevent action button overflow */
@@ -283,22 +237,6 @@
 
 	.wide-modal {
 		max-width: 100%;
-	}
-
-	/* MCP管理ダッシュボードは全画面モーダル内をiframeで縦いっぱいに埋める */
-	#modal-mcp-dashboard .modal-content {
-		display: flex;
-		flex-direction: column;
-	}
-
-	#mcp-dashboard-container {
-		flex: 1 1 auto;
-		min-height: 0 !important; /* index.html のインライン min-height:70vh を上書き */
-		border-radius: 0;
-	}
-
-	#mcp-dashboard-container > iframe {
-		height: 100% !important; /* app.js のインライン height:75vh を上書き */
 	}
 
 	/* Theme options - allow wrapping & full width */

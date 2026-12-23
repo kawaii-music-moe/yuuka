@@ -39,6 +39,11 @@ android {
         versionName = "2.0.0"
     }
 
+    // 時計とのメッセージの形と JSON の変換。時計のアプリ（:wear）と同じソースを使う。
+    sourceSets.getByName("main") {
+        java.srcDir(rootProject.file("wear-protocol/src/main/java"))
+    }
+
     signingConfigs {
         if (releaseKeystore != null) {
             create("release") {

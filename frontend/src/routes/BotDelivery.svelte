@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 // 定期報告タブ。天気・ニュース・タスクなどから載せる内容を選んで、名前を付けた報告を定時配信する。
 // deliveryApi 使用（scope:'bot'）。
@@ -17,11 +15,12 @@ import type {
 	PeriodicReportInput,
 	ReportSection,
 } from "$lib/api/types";
+import { parseCommaList } from "$lib/commaList";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Button,
 	Checkbox,
 	confirmDialog,
-	EmptyState,
 	Icon,
 	Select,
 } from "$lib/components/ui";
@@ -29,50 +28,14 @@ import { activeBot } from "$lib/stores/activeBot";
 import { pushToast, toastError } from "$lib/stores/toast";
 import CronField from "./delivery/CronField.svelte";
 import HelpTip from "./delivery/HelpTip.svelte";
+import ReportList from "./delivery/ReportList.svelte";
+import {
+	OTHER_SECTIONS,
+	PRIVATE_SECTIONS,
+	SECTION_ORDER,
+	sectionFlags,
+} from "./delivery/reportSections";
 import TargetField from "./delivery/TargetField.svelte";
-
-// ── 載せる内容 ──
-// 並びは保存・表示の順。天気・ニュースは各設定欄の見出しに、残りは「そのほかの内容」に置く。
-const SECTION_ORDER: ReportSection[] = [
-	"weather",
-	"news",
-	"tasks",
-	"schedules",
-	"payments",
-	"finance",
-	"topics",
-];
-/** 本人だけが見るべき内容。1 つでも選ぶと DM にだけ送る */
-const PRIVATE_SECTIONS: ReportSection[] = [
-	"tasks",
-	"schedules",
-	"payments",
-	"finance",
-];
-const OTHER_SECTIONS: { value: ReportSection; label: string }[] = [
-	{ value: "tasks", label: "タスク（完了・持ち越し）" },
-	{ value: "schedules", label: "これからの予定" },
-	{ value: "payments", label: "支払い予定" },
-	{ value: "finance", label: "家計（収入・支出）" },
-	{ value: "topics", label: "会話のトピック" },
-];
-/** 一覧に出す短い名前 */
-const SECTION_SHORT: Record<ReportSection, string> = {
-	weather: "天気",
-	news: "ニュース",
-	tasks: "タスク",
-	schedules: "予定",
-	payments: "支払い予定",
-	finance: "家計",
-	topics: "会話トピック",
-};
-
-function noSections(): Record<ReportSection, boolean> {
-	return Object.fromEntries(SECTION_ORDER.map((s) => [s, false])) as Record<
-		ReportSection,
-		boolean
-	>;
-}
 
 // ── 登録・編集フォーム state ──
 let editingId = $state<number | null>(null);
@@ -80,7 +43,7 @@ let fName = $state("");
 let fCron = $state("");
 let fTargetType = $state<"dm" | "channel">("dm");
 let fTargetId = $state("");
-let fSections = $state<Record<ReportSection, boolean>>(noSections());
+let fSections = $state<Record<ReportSection, boolean>>(sectionFlags());
 // 天気予報の地域は地点名か緯度経度のどちらで指定するか
 type RegionMode = "name" | "coords";
 const REGION_OPTIONS: { value: RegionMode; label: string }[] = [
@@ -127,7 +90,7 @@ function resetForm() {
 	fCron = "";
 	fTargetType = "dm";
 	fTargetId = "";
-	fSections = noSections();
+	fSections = sectionFlags();
 	regionMode = "name";
 	fLocation = "";
 	fLat = "";
@@ -143,9 +106,7 @@ function editReport(r: PeriodicReport) {
 	fCron = r.schedule_cron;
 	fTargetType = r.target_type;
 	fTargetId = r.target_id ?? "";
-	fSections = Object.fromEntries(
-		SECTION_ORDER.map((s) => [s, r.sections.includes(s)]),
-	) as Record<ReportSection, boolean>;
+	fSections = sectionFlags(r.sections);
 	fLat = r.weather_lat != null ? String(r.weather_lat) : "";
 	fLng = r.weather_lng != null ? String(r.weather_lng) : "";
 	regionMode = fLat !== "" || fLng !== "" ? "coords" : "name";
@@ -210,10 +171,7 @@ async function saveReport(e: SubmitEvent) {
 			weather_lat: regionMode === "coords" && fLat !== "" ? Number(fLat) : null,
 			weather_lng: regionMode === "coords" && fLng !== "" ? Number(fLng) : null,
 			news_feeds: feeds,
-			news_keywords: fKeywords
-				.split(",")
-				.map((k) => k.trim())
-				.filter((k) => k.length > 0),
+			news_keywords: parseCommaList(fKeywords),
 		};
 		const res =
 			editingId == null
@@ -268,10 +226,6 @@ async function runTest() {
 	}
 }
 
-function describeTarget(r: PeriodicReport): string {
-	return r.target_type === "channel" && !r.private ? "チャンネル" : "DM";
-}
-
 // activeBot 切替に追従して一覧を再取得し、フォームを空に戻す
 $effect(() => {
 	void $activeBot?.id;
@@ -279,10 +233,7 @@ $effect(() => {
 	loadReports();
 });
 
-const loadReportsRequest = asyncState();
-onDestroy(() => {
-	loadReportsRequest.cancel();
-});
+const loadReportsRequest = componentAsyncState();
 </script>
 
 <section class="tab-view delivery-tab">
@@ -497,57 +448,13 @@ onDestroy(() => {
 				<span class="material-symbols-outlined header-icon-symbol">summarize</span>登録済みの定期報告
 			</h3>
 		</div>
-		<div class="report-list">
-			{#if reports.length > 0}
-				{#each reports as r (r.id)}
-					<div class="card-item glass report-item" class:editing={editingId === r.id}>
-						<div class="report-item-body">
-							<span class="report-name">{r.name}</span>
-							<div class="report-meta">
-								<span class="report-cron">{r.schedule_cron}</span>
-								<span>{describeTarget(r)}</span>
-								<span>{r.sections.map((s) => SECTION_SHORT[s]).join("・")}</span>
-							</div>
-						</div>
-						<div class="entry-actions">
-							<button
-								type="button"
-								class="icon-plain"
-								aria-label="「{r.name}」を編集"
-								title="編集"
-								onclick={() => editReport(r)}
-							>
-								<Icon name="edit" />
-							</button>
-							<button
-								type="button"
-								class="btn-mini"
-								class:is-on={r.enabled}
-								aria-pressed={r.enabled}
-								title={r.enabled ? "クリックで無効にする" : "クリックで有効にする"}
-								onclick={() => toggleEnabled(r)}
-							>
-								{r.enabled ? "有効" : "無効"}
-							</button>
-							<button
-								type="button"
-								class="icon-plain danger"
-								aria-label="「{r.name}」を削除"
-								title="削除"
-								onclick={() => deleteReport(r)}
-							>
-								<Icon name="delete" />
-							</button>
-						</div>
-					</div>
-				{/each}
-			{:else}
-				<EmptyState
-					icon="summarize"
-					message="定期報告はまだありません。上のフォームから登録できます。"
-				/>
-			{/if}
-		</div>
+		<ReportList
+			{reports}
+			{editingId}
+			onedit={editReport}
+			ontoggle={toggleEnabled}
+			ondelete={deleteReport}
+		/>
 	</div>
 
 	<!-- テスト配信 -->
@@ -781,46 +688,6 @@ onDestroy(() => {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-}
-/* 登録済みの一覧: [名前 + 概要] [編集] [有効/無効] [削除] */
-.report-list {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	margin-top: 16px;
-}
-.report-item {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 10px;
-	/* 共通 .card-item の左右 -12px をやめ、セクションの罫線より横に出ないようにする */
-	margin: 0;
-}
-/* 一番下の項目はセクション（カード）の枠線と重なるので、下罫線を消す */
-.report-item:last-child {
-	border-bottom: none;
-}
-.report-item.editing {
-	outline: 1px solid var(--color-primary);
-}
-.report-item-body {
-	flex: 1;
-	min-width: 0;
-}
-.report-name {
-	font-weight: 600;
-}
-.report-meta {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 4px 12px;
-	margin-top: 4px;
-	font-size: 0.78rem;
-	color: var(--color-zinc-muted);
-}
-.report-cron {
-	font-family: var(--font-family-mono);
 }
 /* テスト配信: [定期報告] + ボタン */
 .test-row {

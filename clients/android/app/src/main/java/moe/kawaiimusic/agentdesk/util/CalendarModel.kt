@@ -2,9 +2,8 @@ package moe.kawaiimusic.agentdesk.util
 
 import moe.kawaiimusic.agentdesk.data.CalendarEvent
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
-import java.time.format.TextStyle
-import java.util.Locale
 
 // カレンダー画面の日付計算（clients/pwa/src/utils/calendar.ts と同じ）。日付の比較はすべて端末のローカル日付で行う
 // （UTC 基準で比較すると、JST の 09:00〜23:59 の予定が翌日の枠に表示されてしまう・issue #43）。
@@ -56,24 +55,20 @@ fun containsToday(view: CalendarView, anchor: LocalDate, today: LocalDate): Bool
         today in visibleDays(view, anchor)
     }
 
-fun weekdayLabel(day: LocalDate): String = day.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.JAPAN)
-
-private fun ymd(day: LocalDate) = "${day.year}年${day.monthValue}月${day.dayOfMonth}日"
-
 /** 期間の見出し（例: 2026年10月 / 2026年10月4日〜10日 / 2026年10月6日(火)）。 */
 fun periodLabel(view: CalendarView, anchor: LocalDate): String = when (view) {
-    CalendarView.Month -> "${anchor.year}年${anchor.monthValue}月"
-    CalendarView.Day -> "${ymd(anchor)}(${weekdayLabel(anchor)})"
+    CalendarView.Month -> monthLabel(YearMonth.from(anchor))
+    CalendarView.Day -> "${yearMonthDayLabel(anchor)}(${weekdayLabel(anchor)})"
     CalendarView.Week -> {
         val days = weekDays(anchor)
         val first = days.first()
         val last = days.last()
         val end = when {
-            first.year != last.year -> ymd(last)
+            first.year != last.year -> yearMonthDayLabel(last)
             first.monthValue != last.monthValue -> "${last.monthValue}月${last.dayOfMonth}日"
             else -> "${last.dayOfMonth}日"
         }
-        "${ymd(first)}〜$end"
+        "${yearMonthDayLabel(first)}〜$end"
     }
 }
 

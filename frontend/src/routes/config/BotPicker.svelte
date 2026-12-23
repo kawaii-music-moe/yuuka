@@ -1,8 +1,19 @@
 <script module lang="ts">
+import type { BotView } from "$lib/api/types";
+
 export interface BotPickerItem {
 	id: string;
 	name: string;
 	avatarUrl?: string | null;
+}
+
+/** Bot 一覧（GET /api/bots）の 1 件を選択肢にする。 */
+export function toBotPickerItem(bot: BotView): BotPickerItem {
+	return {
+		id: bot.id,
+		name: bot.name || bot.id,
+		avatarUrl: bot.discord_avatar_url,
+	};
 }
 </script>
 
