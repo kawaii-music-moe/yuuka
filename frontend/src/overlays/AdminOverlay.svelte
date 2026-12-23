@@ -605,7 +605,6 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 		font-size: 0.8rem;
 		color: var(--color-zinc-muted);
 	}
-	.admin-td-muted,
 	.admin-td-actions {
 		text-align: right;
 	}
@@ -637,13 +636,5 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 		display: flex;
 		justify-content: flex-end;
 		margin-top: 16px;
-	}
-	.admin-section-last {
-		border-bottom: none;
-	}
-	.admin-tag-system {
-		background-color: rgba(59, 130, 246, 0.15);
-		border-color: rgba(59, 130, 246, 0.4);
-		color: #60a5fa;
 	}
 </style>
