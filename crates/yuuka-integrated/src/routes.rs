@@ -21,7 +21,7 @@ use yuuka_core::BotId;
 use yuuka_db::context_floor;
 use yuuka_web::error::{conflict, forbidden, not_found};
 use yuuka_web::response::{json_ok, ok_message};
-use yuuka_web::{resolve_scope, ApiError, AppState, AuthenticatedUser};
+use yuuka_web::{has_bot_access, resolve_scope, ApiError, AppState, AuthenticatedUser};
 
 use crate::repo::{self, js_int};
 use crate::IntegratedRuntime;
@@ -178,7 +178,7 @@ pub(crate) async fn bots_clear_history(
     let bot_id = body_bot_id(&body);
     let bot = repo::get_bot(db, &bot_id).await?;
     // 自分が会話できる Bot のみ。
-    let accessible = bot.is_some() && repo::has_bot_access(db, user_id, &bot_id).await?;
+    let accessible = bot.is_some() && has_bot_access(db, user_id, &bot_id).await?;
     if !accessible {
         return Ok(forbidden("このBotへのアクセス権がありません。"));
     }
@@ -571,7 +571,7 @@ async fn can_manage_bot_mcp(
     if bot_id == BotId::SYSTEM_DEFAULT {
         return Ok(false);
     }
-    Ok(repo::has_bot_access(db, user_id, bot_id).await?)
+    Ok(has_bot_access(db, user_id, bot_id).await?)
 }
 
 /// start/restart の成否から `(200|502, {success, message, running, connected})` を組む。

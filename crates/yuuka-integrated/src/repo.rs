@@ -182,29 +182,6 @@ fn map_bot_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotRow> {
     })
 }
 
-/// ユーザーが指定 Bot へアクセス可能か（Node `hasBotAccess`）。`system_default` も特別扱いせず、
-/// 所有 or `bot_shares` の active 共有を持つ場合に `true`。
-///
-/// # Errors
-/// 読み取り失敗時 [`DbError`]。
-pub async fn has_bot_access(db: &Db, user_id: &str, bot_id: &str) -> Result<bool, DbError> {
-    let user_id = user_id.to_owned();
-    let bot_id = bot_id.to_owned();
-    db.read
-        .read(move |conn| {
-            let row: Option<i64> = query_opt(
-                conn,
-                "SELECT 1 FROM bots b \
-                     LEFT JOIN bot_shares s ON s.bot_id = b.id AND s.shared_user_id = ?1 AND s.status = 'active' \
-                     WHERE b.id = ?2 AND (b.user_id = ?1 OR s.id IS NOT NULL)",
-                params![user_id, bot_id],
-                |r| r.get::<_, i64>(0),
-            )?;
-            Ok(row.is_some())
-        })
-        .await
-}
-
 /// Bot が管理者停止処分中か（Node `isBotSuspended`）。不在は `false`。
 ///
 /// # Errors
