@@ -335,12 +335,29 @@ LLM_MODEL=gemini-3.5-flash-lite
 
 ### Google OAuth（カレンダー・Drive）
 
-Yuuka は `calendar` と `drive.file` に加えてプロフィール用のスコープを要求します（`crates/yuuka-google/src/http.rs` の `OAUTH_SCOPES`）。公開するプロジェクトには同意画面の運営者情報・ドメイン・規約・プライバシーポリシーと、実際に要求するスコープを登録し、必要な審査を受けてください。
+Yuuka は `calendar` と `drive.file` に加えてプロフィール用のスコープを要求します（`crates/yuuka-google/src/http.rs` の `OAUTH_SCOPES`）。Gmail の読み取りは、「メールの要約」を使う利用者にだけ追加で求めます（下の「Gmail」）。公開するプロジェクトには同意画面の運営者情報・ドメイン・規約・プライバシーポリシーと、実際に要求するスコープを登録し、必要な審査を受けてください。
 
 - External / Testing は登録済みのテストユーザー最大 100 人に限られ、認可とリフレッシュトークンは原則 7 日で失効します。Yuuka の Calendar / Drive スコープは基本プロフィールだけの例外に該当しません。継続運用で Testing のままにすると同期やバックアップが止まり、再連携が必要になります。
 - In production への公開と、機密・制限付きスコープの審査完了は別です。未承認スコープで未確認アプリの警告が出る場合は、プロジェクトの累計新規利用者数にも上限があります。
 
 公式: [利用対象・公開状態・上限](https://support.google.com/cloud/answer/15549945?hl=en)、[OAuth 2.0 のトークン失効条件](https://developers.google.com/identity/protocols/oauth2/)、[本番公開と審査](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview)。
+
+### Gmail（メールの要約）
+
+「メールの要約」は既定で無効です。使わせる場合だけ、次を準備します。準備しなくても、カレンダーと Drive の連携には影響しません。以下は 2026-12-23 に公式資料を確認した内容です。
+
+1. OAuth クライアントと同じ Google Cloud プロジェクトで Gmail API を有効にする。
+2. 同意画面のスコープに `https://www.googleapis.com/auth/gmail.readonly` を加える。戻り先の URL は、いまの連携と同じです。
+3. 利用者が管理画面の Bot設定 › 自動化 › メールの要約 で Gmail の読み取りを許可し、説明に同意して有効にする。Gmail の権限を求めるのは、この操作をした利用者だけです。
+
+定期処理なので、`YUUKA_RUST_CRON=1` のときだけ動きます。Pub/Sub の設定は要りません。
+
+- **審査**: `gmail.readonly` は制限付きスコープです。サーバーに保存して扱う公開アプリには、審査に加えて第三者によるセキュリティ評価が毎年必要です。個人利用や、知り合いだけの少人数（100 人未満）の利用などは審査の例外ですが、その場合も [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy) は適用されます。
+- **連携の失効**: External / Testing のままだと、リフレッシュトークンは 7 日で失効します。Gmail の権限を含むトークンは、利用者が Google のパスワードを変えたときにも失効します。失効すると利用者へ 1 度だけ通知し、管理画面から連携し直すと、止まっていた間のメールから続けます（長く止まったときは直近 7 日分まで）。
+- **Gemini の無料枠**: 無料枠に送った内容は、製品の改善と人によるレビューに使われることがあり、規約は個人情報や機密情報を送らないよう求めています。メール本文を無料枠へ送ると、上のポリシーの制限（人による閲覧やモデルの学習への利用の禁止）に合わないおそれがあります。有効にする画面でも警告しますが、Yuuka は API キーが無料枠かどうかを判定できません。有料の API キーだけで使うよう案内してください。
+- **保存**: メールの本文は、`data/yuuka.db` に暗号化せずに保存します。保存日数（はじめは 30 日）が過ぎるか、Google の連携を解除すると消えます。Bot 単位のバックアップにメールは入りませんが、届いた通知の文面は会話の記録として入ります。サーバー全体のバックアップには、メールも通知も入ります。
+
+公式: [Gmail API のスコープ](https://developers.google.com/workspace/gmail/api/auth/scopes)、[制限付きスコープの審査](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification)。
 
 ### Gemini API（入力データ・年齢・地域）
 

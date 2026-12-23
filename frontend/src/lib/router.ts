@@ -95,6 +95,7 @@ export type BotTab =
 	| "access"
 	| "playbooks"
 	| "delivery"
+	| "mail"
 	| "webhooks"
 	| "discord"
 	| "settings";
@@ -108,7 +109,7 @@ export interface ResolvedRoute {
 }
 
 /**
- * Bot タブ: 日常機能（ダッシュボード等）+ 設定ハブ配下 10（$lib/botTabs）+ 設定ハブ自身。
+ * Bot タブ: 日常機能（ダッシュボード等）+ 設定ハブ配下 11（$lib/botTabs）+ 設定ハブ自身。
  * タスク・予定・家計・タイムラインの画面は PWA へ一本化したため管理画面には持たない（旧 URL は既定タブへ）。
  * 未知タブ（再構成で無くなった旧 /bot/config・/bot/devices・/bot/mcp を含む）→ DEFAULT_BOT_TAB。
  */
@@ -124,6 +125,7 @@ export const BOT_TABS: BotTab[] = [
 	"access",
 	"playbooks",
 	"delivery",
+	"mail",
 	"webhooks",
 	"discord",
 	"settings",

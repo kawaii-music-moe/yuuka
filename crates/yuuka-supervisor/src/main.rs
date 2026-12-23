@@ -197,10 +197,11 @@ async fn run() -> Result<(), String> {
     // Google OAuth/Calendar クライアント（A3・reqwest）。暗号鍵 + GOOGLE_CLIENT_ID/SECRET があれば
     // GoogleHttpClient、無ければ Null へ縮退する。ChatEngine の systemInstruction（連携カレンダー一覧・
     // P2-E-2）と settings/integrated ルートで同一 Arc を共有するため、ツールレジストリ（予定の Google 同期）・ChatEngine 構築前にここで 1 度だけ生成する。
-    let (google_oauth, google_calendar, google_events): (
+    let (google_oauth, google_calendar, google_events, google_mail): (
         Arc<dyn yuuka_google::GoogleOAuthPort>,
         Arc<dyn yuuka_google::CalendarPort>,
         Arc<dyn yuuka_google::CalendarEventsPort>,
+        Arc<dyn yuuka_google::GmailPort>,
     ) = if let Some(crypto) = crypto.clone() {
         let client = Arc::new(yuuka_google::GoogleHttpClient::new(
             cfg.google_client_id.clone().unwrap_or_default(),
@@ -209,12 +210,13 @@ async fn run() -> Result<(), String> {
             db.clone(),
             http_client.clone(),
         ));
-        (client.clone(), client.clone(), client)
+        (client.clone(), client.clone(), client.clone(), client)
     } else {
         (
             Arc::new(yuuka_google::NullGoogleOAuth),
             Arc::new(yuuka_google::NullCalendar),
             Arc::new(yuuka_google::NullCalendarEvents),
+            Arc::new(yuuka_google::NullGmail),
         )
     };
     // runPeriodicReportNow（`deliver: true`）のテスト配信 runner（issue #136）。実 runner が使う Messenger は
@@ -654,6 +656,17 @@ async fn run() -> Result<(), String> {
         );
         supervisor = supervisor.service(Arc::new(yuuka_supervisor::CronSupervised::new(
             Arc::new(memory_service),
+            service_ctx.clone(),
+        )));
+        // メールの確認・要約・報告（有効にした利用者 × Bot だけ・issue #263）。
+        let mail_service = yuuka_supervisor::mail::MailDigestService::new(
+            db.clone(),
+            crypto.clone(),
+            google_mail,
+            service_ctx.notifier.clone(),
+        );
+        supervisor = supervisor.service(Arc::new(yuuka_supervisor::CronSupervised::new(
+            Arc::new(mail_service),
             service_ctx.clone(),
         )));
     } else {

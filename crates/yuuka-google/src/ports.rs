@@ -25,6 +25,16 @@ pub struct CalendarSummary {
 pub struct GoogleTokens {
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
+    /// 利用者が実際に許可したスコープ（応答の `scope`）。同意画面で一部だけ外されることがある。
+    pub scopes: Vec<String>,
+}
+
+impl GoogleTokens {
+    /// Gmail の読み取りが許可されたか。
+    #[must_use]
+    pub fn gmail_granted(&self) -> bool {
+        self.scopes.iter().any(|s| s == crate::gmail::GMAIL_SCOPE)
+    }
 }
 
 /// userinfo から取れる利用者のプロフィール（取れなかった項目は `None`）。
@@ -40,6 +50,8 @@ pub struct GoogleProfile {
 pub enum GoogleError {
     /// システムに Google OAuth2 クライアント設定が無い（`isGoogleOAuthConfigured=false`）。
     NotConfigured,
+    /// リフレッシュトークンが使えない（失効・取り消し。`invalid_grant`）。連携し直すまで直らない。
+    InvalidGrant,
     /// 上流 HTTP / トークン交換 / ファイル I/O の失敗。
     Upstream(String),
 }
@@ -50,7 +62,8 @@ pub trait GoogleOAuthPort: Send + Sync {
     /// システムに OAuth2 クライアント設定（ID/Secret）が登録されているか。
     fn is_configured(&self) -> bool;
     /// 同意画面の認可 URL を生成する（`access_type=offline` / `prompt=consent` / スコープ + state）。
-    fn auth_url(&self, redirect_uri: &str, state: &str) -> String;
+    /// `gmail` が true のときだけ、通常のスコープに Gmail の読み取りを足す。
+    fn auth_url(&self, redirect_uri: &str, state: &str, gmail: bool) -> String;
     /// 認可コードをトークンへ交換する。
     async fn exchange_code(
         &self,
@@ -69,7 +82,7 @@ impl GoogleOAuthPort for NullGoogleOAuth {
     fn is_configured(&self) -> bool {
         false
     }
-    fn auth_url(&self, _redirect_uri: &str, _state: &str) -> String {
+    fn auth_url(&self, _redirect_uri: &str, _state: &str, _gmail: bool) -> String {
         String::new()
     }
     async fn exchange_code(
@@ -97,7 +110,7 @@ pub trait CalendarPort: Send + Sync {
     ) -> Result<Vec<CalendarSummary>, GoogleError>;
     /// ユーザー単位のカレンダーキャッシュを無効化する。
     fn invalidate_user(&self, user_id: &str);
-    /// アカウント単位のカレンダーキャッシュを無効化する。
+    /// アカウント単位のキャッシュ（カレンダー一覧・アクセストークン）を無効化する。連携し直したときに呼ぶ。
     fn invalidate_account(&self, account_id: i64);
 }
 
@@ -239,12 +252,21 @@ impl BackupPort for NullBackup {
     }
 }
 
+/// state nonce に束ねる、認可を始めたときの情報。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuthRequest {
+    /// 認可を始めたセッションの利用者。
+    pub user_id: String,
+    /// Gmail の読み取りの許可を求めたか。
+    pub gmail: bool,
+}
+
 /// OAuth の CSRF 対策 state nonce ストア（Node `oauthStateStore` の in-memory フォールバック相当）。
 ///
 /// 一回限りの nonce をセッションユーザーへ束縛して発行し、コールバックで消費して照合する。TTL 経過で
 /// 掃除される。web 再起動を跨ぐよう main で 1 度生成し `Extension` 注入する（`DeviceAuthStore` 同方式）。
 pub struct OAuthStateStore {
-    state: Mutex<HashMap<String, (String, Instant)>>,
+    state: Mutex<HashMap<String, (OAuthRequest, Instant)>>,
     ttl: Duration,
 }
 
@@ -268,43 +290,64 @@ impl OAuthStateStore {
     ///
     /// # Errors
     /// CSPRNG 失敗時 [`getrandom::Error`]。
-    pub fn create(&self, user_id: &str) -> Result<String, getrandom::Error> {
+    pub fn create(&self, user_id: &str, gmail: bool) -> Result<String, getrandom::Error> {
         let mut bytes = [0u8; 32];
         getrandom::getrandom(&mut bytes)?;
         let nonce = hex::encode(bytes);
         let now = Instant::now();
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|_, (_, exp)| *exp > now);
-        guard.insert(nonce.clone(), (user_id.to_owned(), now + self.ttl));
+        let request = OAuthRequest {
+            user_id: user_id.to_owned(),
+            gmail,
+        };
+        guard.insert(nonce.clone(), (request, now + self.ttl));
         Ok(nonce)
     }
 
-    /// state を消費して束縛ユーザー ID を返す（一回限り・不在/期限切れは `None`）。
+    /// state を消費して、束縛した利用者と求めた許可を返す（一回限り・不在/期限切れは `None`）。
     #[must_use]
-    pub fn consume(&self, nonce: &str) -> Option<String> {
+    pub fn consume(&self, nonce: &str) -> Option<OAuthRequest> {
         if nonce.is_empty() {
             return None;
         }
         let now = Instant::now();
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|_, (_, exp)| *exp > now);
-        guard.remove(nonce).map(|(user_id, _)| user_id)
+        guard.remove(nonce).map(|(request, _)| request)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::OAuthStateStore;
+    use super::{GoogleTokens, OAuthRequest, OAuthStateStore};
 
     #[test]
     fn state_is_single_use_and_user_bound() {
         let store = OAuthStateStore::new();
-        let nonce = store.create("alice").expect("nonce");
-        // 消費で束縛ユーザーが返る。
-        assert_eq!(store.consume(&nonce).as_deref(), Some("alice"));
+        let nonce = store.create("alice", true).expect("nonce");
+        // 消費で束縛した利用者と、求めた許可が返る。
+        assert_eq!(
+            store.consume(&nonce),
+            Some(OAuthRequest {
+                user_id: "alice".to_owned(),
+                gmail: true,
+            })
+        );
         // 二度目は不在（一回限り）。
         assert_eq!(store.consume(&nonce), None);
         // 空文字は常に None。
         assert_eq!(store.consume(""), None);
+    }
+
+    #[test]
+    fn gmail_is_granted_only_when_the_response_scope_says_so() {
+        let tokens = |scopes: &[&str]| GoogleTokens {
+            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            ..GoogleTokens::default()
+        };
+        assert!(tokens(&["openid", crate::gmail::GMAIL_SCOPE]).gmail_granted());
+        assert!(!tokens(&["openid"]).gmail_granted());
+        assert!(!tokens(&[]).gmail_granted());
     }
 }

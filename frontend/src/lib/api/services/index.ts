@@ -9,6 +9,7 @@ export { deliveryApi } from "./deliveryApi";
 export { deviceApi } from "./deviceApi";
 export { financeApi } from "./financeApi";
 export { integratedApi } from "./integratedApi";
+export { mailApi } from "./mailApi";
 export { mcpApi } from "./mcpApi";
 export { memoryApi } from "./memoryApi";
 export { personaApi } from "./personaApi";

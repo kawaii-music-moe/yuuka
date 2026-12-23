@@ -16,6 +16,7 @@ use yuuka_web::{
 pub mod backup;
 pub mod desktop_dist;
 pub mod discord;
+pub mod mail;
 pub mod memory;
 pub mod services;
 pub mod supervisor;
@@ -106,6 +107,7 @@ pub fn build_app(
         .merge(yuuka_reminder::routes())
         .merge(yuuka_personal::routes())
         .merge(yuuka_playbook::routes())
+        .merge(yuuka_mail::routes())
         .merge(yuuka_persona::routes())
         .merge(briefing_routes)
         .merge(yuuka_auth::device_routes())
@@ -288,6 +290,8 @@ mod tests {
             ("GET", "/api/contacts"),
             ("GET", "/api/clipboard"),
             ("GET", "/api/credentials"),
+            ("GET", "/api/mail/settings"),
+            ("GET", "/api/mail/messages/1"),
             ("GET", "/api/timeline/day?date=2026-07-06"),
             ("POST", "/api/timeline/plan"),
         ] {

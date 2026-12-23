@@ -45,6 +45,7 @@ const TAB_LOADERS: Record<BotTab, Loader> = {
 	access: () => import("./BotAccess.svelte"),
 	playbooks: () => import("./BotPlaybooks.svelte"),
 	delivery: () => import("./BotDelivery.svelte"),
+	mail: () => import("./BotMail.svelte"),
 	webhooks: () => import("./BotWebhooks.svelte"),
 	discord: () => import("./BotDiscord.svelte"),
 	settings: () => import("./BotSettingsHub.svelte"),

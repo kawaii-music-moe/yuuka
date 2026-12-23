@@ -45,6 +45,11 @@ import LegalPage from "./LegalPage.svelte";
 				メールアドレス、表示名、画像の URL、同期するカレンダーの設定。
 			</li>
 			<li>
+				<strong>Gmail のメール（「メールの要約」を有効にした場合）:</strong>
+				有効にしたあとに届いたメールの差出人・宛先・件名・日時・本文の文字・添付ファイルの名前と、AI
+				による分類と要約。添付ファイルの中身は保存しません。Gmail のメールは読み取るだけで、変更や送信はしません。
+			</li>
+			<li>
 				<strong>自動操作ブラウザ:</strong>
 				Yuuka が操作するブラウザの Cookie・ログイン状態などのデータと、画面の画像。
 			</li>
@@ -82,7 +87,8 @@ import LegalPage from "./LegalPage.svelte";
 				<strong>Google Gemini API:</strong>
 				会話、会話の記憶、ToDo・予定・家計・連絡先などの記録、画像や音声を、登録された API
 				キーで送ります。API
-				の契約によっては、送った内容が Google の製品の改善に使われ、人が確認することがあります。
+				の契約によっては、送った内容が Google の製品の改善に使われ、人が確認することがあります。「メールの要約」を有効にした場合は、Gmail
+				のメールの差出人・宛先・件名・本文・添付ファイルの名前も送ります（除外したメールは、利用者が要約し直さない限り送りません）。
 			</li>
 			<li>
 				<strong>ログインサービス（OIDC プロバイダー）:</strong>
@@ -90,7 +96,7 @@ import LegalPage from "./LegalPage.svelte";
 			</li>
 			<li>
 				<strong>Discord:</strong>
-				Bot の返答と通知。
+				Bot の返答と通知（「メールの要約」を有効にした場合は、メールの要約を含みます）。
 			</li>
 			<li>
 				<strong>Google カレンダー・Google ドライブ（連携した場合）:</strong>
@@ -123,6 +129,14 @@ import LegalPage from "./LegalPage.svelte";
 		<p>
 			このほか、利用者の同意がある場合と法令に基づく場合を除き、運営者は個人情報を第三者に提供しません。
 		</p>
+		<p>
+			Google の API から受け取った情報の利用と他のアプリへの転送は、<a
+				href="https://developers.google.com/terms/api-services-user-data-policy"
+				target="_blank"
+				rel="noopener noreferrer">Google API Services User Data Policy</a
+			>（Limited Use の要件を含む）に従います。Gmail
+			のメールは、利用者に要約と報告を届けるためだけに使い、広告には使いません。
+		</p>
 	</div>
 
 	<div class="usage-section">
@@ -143,6 +157,11 @@ import LegalPage from "./LegalPage.svelte";
 		<ul>
 			<li>
 				会話の記録に保存期限はありません。会話の記憶は、使われないまま時間がたつと自動で消えることがあります。
+			</li>
+			<li>
+				Gmail
+				から保存したメールと要約は、設定した日数（7〜365日、はじめは30日）が過ぎると自動で消えます。すぐに消すこともでき、Google
+				の連携を解除したときにも消えます。届いた通知の文面は、会話の記録と通知一覧に残ります。
 			</li>
 			<li>
 				ToDo や予定、会話の記憶などは、管理画面や会話から個別に削除できます。

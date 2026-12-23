@@ -376,6 +376,48 @@ pub async fn set_user_calendars(
         .await
 }
 
+/// アカウントで Gmail の読み取りが許可されているか（アカウントが無ければ `false`）。
+///
+/// # Errors
+/// 読み取り失敗時 [`DbError`]。
+pub async fn gmail_granted(db: &Db, account_id: i64) -> Result<bool, DbError> {
+    db.read
+        .read(move |conn| {
+            query_exists(
+                conn,
+                "SELECT 1 FROM user_google_accounts WHERE id = ?1 AND gmail_granted = 1",
+                params![account_id],
+            )
+        })
+        .await
+}
+
+/// 連携・再連携の結果として、Gmail の読み取りの許可の有無を保存する。
+///
+/// 更新トークンが替わったので、止まっていたメールの同期（失効・許可なし・失敗）も次の周期でやり直す。
+/// 同期の位置は変えない（止まっていた間のメールは、そこから取り直す）。
+///
+/// # Errors
+/// 書き込み失敗時 [`DbError`]。
+pub async fn set_gmail_granted(db: &Db, account_id: i64, granted: bool) -> Result<(), DbError> {
+    db.writer
+        .transaction(move |tx| {
+            tx.execute(
+                "UPDATE user_google_accounts SET gmail_granted = ?1 WHERE id = ?2",
+                params![i64::from(granted), account_id],
+            )
+            .map_err(map_sqlite)?;
+            tx.execute(
+                "UPDATE mail_sync_states SET status = 'active', failures = 0, last_error = NULL, \
+                 next_sync_at = NULL, updated_at = datetime('now','localtime') WHERE account_id = ?1",
+                params![account_id],
+            )
+            .map_err(map_sqlite)?;
+            Ok(())
+        })
+        .await
+}
+
 /// アカウントを削除する（Node `deleteGoogleAccount`・owner 本人のみ）。削除対象が primary だった場合は
 /// 残りの最古（id 昇順）を primary へ昇格する。本人所有でなければ `Ok(false)`。
 ///
@@ -613,6 +655,13 @@ mod tests {
             id(resolve_account_for_bot(&db, "u1", "mine").await.unwrap()),
             Some(2)
         );
+        // Gmail の許可は既定で無し。保存した値がそのまま読める。
+        assert!(!gmail_granted(&db, 1).await.unwrap());
+        set_gmail_granted(&db, 1, true).await.unwrap();
+        assert!(gmail_granted(&db, 1).await.unwrap());
+        assert!(!gmail_granted(&db, 2).await.unwrap());
+        set_gmail_granted(&db, 1, false).await.unwrap();
+        assert!(!gmail_granted(&db, 1).await.unwrap());
         // 他人のアカウントが割り当てられた共有エージェントは、発話ユーザー本人のメインを使う。
         assert_eq!(
             id(resolve_account_for_bot(&db, "u1", "others").await.unwrap()),

@@ -36,6 +36,7 @@ members = [
     "crates/yuuka-settings",
     "crates/yuuka-google",
     "crates/yuuka-integrated",
+    "crates/yuuka-mail",
     "crates/yuuka-mcp",
     "crates/yuuka-botassistant",
     "crates/yuuka-briefing",
@@ -167,6 +168,7 @@ yuuka-admin      = { path = "crates/yuuka-admin" }
 yuuka-settings   = { path = "crates/yuuka-settings" }
 yuuka-google     = { path = "crates/yuuka-google" }
 yuuka-integrated = { path = "crates/yuuka-integrated" }
+yuuka-mail       = { path = "crates/yuuka-mail" }
 yuuka-mcp        = { path = "crates/yuuka-mcp" }
 yuuka-botassistant = { path = "crates/yuuka-botassistant" }
 yuuka-briefing   = { path = "crates/yuuka-briefing" }

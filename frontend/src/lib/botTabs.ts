@@ -118,6 +118,16 @@ export const SETTINGS_HUB_ITEMS: SettingsHubItem[] = [
 		only: "secretary",
 	},
 	{
+		tab: "mail",
+		label: "メールの要約",
+		desc: "Gmail に届いたメールの分類・要約と、まとめの報告",
+		category: "automation",
+		only: "secretary",
+		scope: "bot",
+		// システムの案内役 Bot は個人のデータを扱わない。
+		visible: (ctx) => !ctx.systemDefaultBot,
+	},
+	{
 		tab: "webhooks",
 		label: "Webhook",
 		desc: "外部サービスからの通知の受け口",
