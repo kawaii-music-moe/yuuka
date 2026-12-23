@@ -3,9 +3,9 @@ package moe.kawaiimusic.agentdesk.wear
 import android.content.Context
 import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.Wearable
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 import moe.kawaiimusic.agentdesk.alarm.Alarm
+import moe.kawaiimusic.agentdesk.util.attempt
 
 /**
  * スマホから時計へメッセージを送る。時計が無い・Google Play 開発者サービスが無い端末では何もしない
@@ -13,14 +13,11 @@ import moe.kawaiimusic.agentdesk.alarm.Alarm
  */
 object WatchLink {
     /** 特定の時計（メッセージをくれた時計）へ送る。届けられたら true。 */
-    suspend fun send(context: Context, nodeId: String, path: String, data: ByteArray): Boolean = try {
-        Wearable.getMessageClient(context.applicationContext).sendMessage(nodeId, path, data).await()
-        true
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        false
-    }
+    suspend fun send(context: Context, nodeId: String, path: String, data: ByteArray): Boolean =
+        attempt(onFailure = { false }) {
+            Wearable.getMessageClient(context.applicationContext).sendMessage(nodeId, path, data).await()
+            true
+        }
 
     /** つながっている時計（時計アプリが入っているもの）すべてへ、結果を待たずに送る。 */
     fun broadcast(context: Context, path: String, data: ByteArray) {
