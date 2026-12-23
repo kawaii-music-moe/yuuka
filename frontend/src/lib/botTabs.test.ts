@@ -20,7 +20,7 @@ function shape(ctx: HubContext) {
 }
 
 describe("hubGroups", () => {
-	it("secretary bot shows 9 rows in 3 categories", () => {
+	it("secretary bot shows 10 rows in 3 categories", () => {
 		expect(shape(owned)).toEqual([
 			{
 				category: "bot",
@@ -28,7 +28,7 @@ describe("hubGroups", () => {
 			},
 			{
 				category: "automation",
-				tabs: ["playbooks", "delivery", "webhooks"],
+				tabs: ["playbooks", "delivery", "mail", "webhooks"],
 			},
 			{ category: "discord", tabs: ["discord"] },
 		]);
@@ -45,7 +45,7 @@ describe("hubGroups", () => {
 		]);
 	});
 
-	it("system default bot hides profile and discord for non-admins", () => {
+	it("system default bot hides profile, mail and discord for non-admins", () => {
 		const ctx = { ...owned, defaultBot: true, systemDefaultBot: true };
 		expect(shape(ctx)).toEqual([
 			{
@@ -82,6 +82,7 @@ describe("hubGroups", () => {
 			"access",
 			"playbooks",
 			"delivery",
+			"mail",
 			"webhooks",
 			"discord",
 		]);

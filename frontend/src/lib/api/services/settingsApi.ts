@@ -92,9 +92,12 @@ export const settingsApi = {
 		api.post<ApiResponse>("/api/settings/discord", body, BOT),
 
 	// ── Google 連携 ──
-	/** GET /api/settings/google/oauth/url — OAuth 開始 URL 取得 */
-	googleOAuthUrl: () =>
-		api.get<GoogleOAuthUrlResponse>("/api/settings/google/oauth/url", USER),
+	/** GET /api/settings/google/oauth/url — OAuth 開始 URL 取得。gmail は Gmail の読み取りも求めるとき */
+	googleOAuthUrl: (opts: { gmail?: boolean } = {}) =>
+		api.get<GoogleOAuthUrlResponse>("/api/settings/google/oauth/url", {
+			...USER,
+			query: { gmail: opts.gmail ? 1 : undefined },
+		}),
 	// GET /api/settings/google/oauth/callback はリダイレクト応答（ブラウザ遷移）のため
 	// fetch 経由では叩かない（ここでは提供しない）。
 	/** POST /api/settings/calendars — 同期対象カレンダー設定 */

@@ -131,6 +131,8 @@ $effect(() => {
 const GOOGLE_OAUTH_ERRORS: Record<string, string> = {
 	already_linked:
 		"Google アカウントは 1 つだけ連携できます。別のアカウントにするには、いまの連携を解除してください。",
+	gmail_not_granted:
+		"Google アカウントは連携しましたが、Gmail の読み取りが許可されていません。メールの要約を使うには、もう一度許可してください。",
 };
 $effect(() => {
 	const params = new URLSearchParams(window.location.search);
@@ -139,7 +141,9 @@ $effect(() => {
 	const msg = params.get("msg") ?? "";
 	pushToast(
 		result === "success"
-			? "Google アカウントを連携しました。"
+			? msg === "gmail"
+				? "Gmail の読み取りを許可しました。Bot設定の「メールの要約」から有効にできます。"
+				: "Google アカウントを連携しました。"
 			: (GOOGLE_OAUTH_ERRORS[msg] ??
 					"Google アカウントを連携できませんでした。"),
 		result === "success" ? "success" : "error",

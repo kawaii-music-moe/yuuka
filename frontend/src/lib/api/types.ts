@@ -361,6 +361,121 @@ export type PeriodicReportsResponse = ApiResponse<{
 }>;
 export type PeriodicReportResponse = ApiResponse<{ report: PeriodicReport }>;
 
+// ─── mail（/api/mail/*） ─────────────────────────────────────────────────────
+
+export type MailStatus = "new" | "pending" | "done" | "skipped" | "review";
+
+export interface MailSyncView {
+	status: "active" | "error" | "needs_reauth" | "not_granted";
+	lastSyncedAt: string | null;
+	lastError: string | null;
+}
+
+export interface MailSettingsView {
+	settings: {
+		enabled: boolean;
+		digestCron: string;
+		urgentEnabled: boolean;
+		retentionDays: number;
+	};
+	/** この Bot が使う Google アカウント（無ければ null） */
+	account: { email: string | null; gmailGranted: boolean } | null;
+	sync: MailSyncView | null;
+	geminiReady: boolean;
+	nextDigestAt: string | null;
+	/** 状態ごとの保存件数（0 件の状態は含まない） */
+	counts: Record<string, number>;
+	deliveries: {
+		kind: string;
+		status: string;
+		createdAt: string;
+		sentAt: string | null;
+	}[];
+}
+export type MailSettingsResponse = ApiResponse<MailSettingsView>;
+
+/** 変えるキーだけ送る */
+export interface MailSettingsInput {
+	enabled?: boolean;
+	/** 有効にするときに必要（説明への同意） */
+	consent?: boolean;
+	digestCron?: string;
+	urgentEnabled?: boolean;
+	retentionDays?: number;
+}
+
+export type MailRuleField = "from" | "to" | "subject" | "list_id";
+export type MailRuleOp = "domain" | "contains" | "equals";
+export interface MailCondition {
+	field: MailRuleField;
+	op: MailRuleOp;
+	value: string;
+}
+export interface MailRuleInput {
+	name: string;
+	enabled: boolean;
+	/** 小さい順に見て、最初に一致したルールを使う */
+	priority: number;
+	effect: "skip_ai" | "process";
+	match_type: "all" | "any";
+	conditions: MailCondition[];
+}
+export interface MailRule extends MailRuleInput {
+	id: number;
+	version: number;
+}
+export type MailRulesResponse = ApiResponse<{ rules: MailRule[] }>;
+export type MailRulePreviewResponse = ApiResponse<{
+	checked: number;
+	matched: number;
+	samples: {
+		id: number;
+		subject: string | null;
+		senderAddress: string | null;
+		receivedAt: string | null;
+	}[];
+}>;
+
+export interface MailSummary {
+	id: number;
+	status: MailStatus;
+	senderName: string | null;
+	senderAddress: string | null;
+	subject: string | null;
+	receivedAt: string | null;
+	category: string | null;
+	urgent: boolean;
+	summary: string | null;
+	skipReason: string | null;
+	lastError: string | null;
+	reported: boolean;
+	attachmentCount: number;
+	gmailUrl: string | null;
+}
+export interface MailDetail extends MailSummary {
+	recipients: string[];
+	attachments: { name: string; mime: string; size: number }[];
+	bodyText: string | null;
+	bodyTruncated: boolean;
+	analysis: {
+		summary: string;
+		urgent_reason: string | null;
+		items: {
+			category: string;
+			summary: string;
+			request: string | null;
+			due: string | null;
+			due_quote: string | null;
+		}[];
+		uncertainties: string[];
+	} | null;
+}
+export type MailListResponse = ApiResponse<{
+	messages: MailSummary[];
+	hasMore: boolean;
+}>;
+export type MailDetailResponse = ApiResponse<{ mail: MailDetail }>;
+
 // ─── settings（userRepo / status / discord / google） ────────────────────────
 
 export type StatusResponse = ApiResponse<{ [k: string]: unknown }>;
