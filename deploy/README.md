@@ -2,7 +2,8 @@
 
 本番も dev も、ユーザー systemd のサービスとしてホストで直接動かす（コンテナは使わない）。
 本番はリポジトリのチェックアウトを作業ディレクトリにしてビルド済みのバイナリを動かし、dev は Vite の HMR で
-画面を配信する。初めて立てる手順は [docs/guide/deployment.md](../docs/guide/deployment.md) を参照。
+画面を配信する。初めて立てる手順と、リリースの配布物で動かす・更新する手順は
+[docs/guide/deployment.md](../docs/guide/deployment.md) を参照。ここの「本番のデプロイ」は、develop を追う運用（開発者向け）の説明。
 
 ## 構成
 
@@ -34,7 +35,7 @@ DB の定期バックアップと戻し方は [docs/guide/deployment.md](../docs
 
 ## 本番のデプロイ
 
-main には出さず、develop の最新版を本番へ反映する。
+ソースから立てた本番へ、develop の最新版を反映する（リリースの配布物で立てた場合は使わない）。
 
 ```bash
 pnpm run deploy                       # = deploy/prod/deploy-develop.sh（origin/develop を fast-forward して本番へ）

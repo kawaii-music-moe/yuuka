@@ -37,8 +37,8 @@ pnpm dev:start      # dev API（yuuka-dev.service）+ PWA・管理画面の Vite
 
 ## ブランチ運用
 
-- `develop` … 統合ブランチ。**機能・修正の PR はここへ向けて作成します。** 本番も develop から反映します。
-- `main` … 旧リリースブランチ。現在は更新していません（本番への反映に main は使いません）。
+- `develop` … 統合ブランチ。**機能・修正の PR はここへ向けて作成します。** このリポジトリの本番も develop から反映します。
+- `main` … リリース元。リリースのときだけ develop から取り込み、`β<版>` のタグを打ちます（[リリース](#リリース)）。
 - 作業ブランチ … `develop` から切り、用途に応じた接頭辞を付けます。
   - `feat/...` 新機能
   - `fix/...` バグ修正
@@ -71,9 +71,10 @@ develop への PR では、変更したファイルに関係する検証だけ�
 | 管理画面 | 型検査、テスト | `frontend/` |
 | リポジトリ全体 | Biome の lint | JS / TS / JSON / CSS / HTML / Vue / Svelte など（場所を問わない） |
 | PWA | 型検査、テスト | `clients/pwa/` |
-| dev スクリプト | 既存テスト | 下記の「全部実行」に当たる変更 |
+| dev・リリースのスクリプト | 既存テスト | 下記の「全部実行」に当たる変更 |
 | DB / 添付スキーマ | verify-sd07.py、verify-r13.mjs | `crates/yuuka-db/`・`*.sql` |
 | 検証制御 | 共通ランナー・ゲート・変更判定の回帰テスト | 毎回 |
+| 版の表記 | `scripts/release.mjs check`（全ファイルの版がそろっているか） | 毎回 |
 
 `clients/android/`・`docs/`・`*.md` には CI の検証がありません。これらにも上の表にも当てはまらないファイル（`.github/`・`scripts/`・ルートの `package.json` など）が一つでもあれば、全部実行します。判定は [scripts/ci-scope.sh](scripts/ci-scope.sh) にあり、結果は実行サマリーに出ます。CI のステップを足すときは、ここも更新してください。
 
@@ -114,6 +115,23 @@ pnpm run deploy:rollback -- <退避先>
 - DB マイグレーションは起動時に自動で適用されます。確認に失敗しても自動では戻らないので、表示される `rollback` で戻すかを判断します。
 - 音声モデル（`data/tts-models`）はリポジトリに含めず、手で配置します（[`tools/irodori-onnx/README.md`](tools/irodori-onnx/README.md)）。
 - 新しく本番を立てる手順は [`docs/guide/deployment.md`](docs/guide/deployment.md) を参照してください。
+
+## 変更履歴
+
+利用者や運営者に影響する変更（機能・設定・マイグレーション・互換性のない変更）は、同じ PR で [CHANGELOG.md](CHANGELOG.md) の「未リリース」に書きます。「更新時の注意」は、互換性のない変更・マイグレーション・設定キーの追加に分けます。内部のリファクタやテストだけの変更は書きません。
+
+## リリース
+
+配布するのは、Linux x86_64 の実行ファイルと画面の一式（tar.gz）だけです。コンテナは出さず、クライアントは使う人が各自でビルドします。配布物は [release.yml](.github/workflows/release.yml) が GitHub-hosted ランナーで作ります。手元のビルドは添付しません。
+
+1. 作業ブランチで `node scripts/release.mjs set 2.1.0` を実行します。全ファイルの版が変わり、CHANGELOG の「未リリース」がその版の節になります。develop へ PR を出してマージします。
+2. develop から main へ PR を出してマージします。
+3. main のマージコミットにタグを打って push します: `git tag β2.1.0 origin/main && git push origin β2.1.0`
+4. release.yml が、タグと版の一致・CHANGELOG の節・コミットが main にあることを確かめ、配布物を作ります。別の VM で新規の起動・更新・前の版へ戻す手順を実行し、通ったら**下書き**のリリースに添付します。
+5. 下書きの本文と添付ファイルを確認して、GitHub の画面で公開します。
+
+- 公開したタグと配布物は差し替えません。直すときは版を上げます。
+- ビルドは 1 ジョブで動かすので時間がかかります。配布の仕組みを変える PR でも、同じビルドと確認が動きます（添付はしません）。
 
 ## セキュリティ
 

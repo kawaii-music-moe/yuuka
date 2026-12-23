@@ -56,6 +56,13 @@ expect 0 hosted env GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/develop bash "$
 expect 0 hosted env GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main bash "$fixture/runner.sh" true
 expect 2 hosted env GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/feature bash "$fixture/runner.sh" true
 expect 2 hosted env GITHUB_EVENT_NAME=workflow_dispatch bash "$fixture/runner.sh" true
+# リリース（release.yml）は β で始まるタグの push だけで動く。
+expect 0 hosted env GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/β2.1.0 bash "$fixture/runner.sh" true
+expect 2 hosted env GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/v2.1.0 bash "$fixture/runner.sh" true
+expect 2 hosted env GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/β2.1.0 GITHUB_SHA=wrong bash "$fixture/runner.sh" true
+expect 2 hosted env GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/β2.1.0 RUNNER_ENVIRONMENT=self-hosted bash "$fixture/runner.sh" true
+expect 2 hosted env GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/tags/β2.1.0 bash "$fixture/runner.sh" true
+expect 2 hosted env GITHUB_EVENT_NAME=release GITHUB_REF=refs/tags/β2.1.0 bash "$fixture/runner.sh" true
 # Exercise the exact inline gate used by Actions, rather than a duplicated copy.
 awk '/^  pr-gate:/ { gate=1 } gate && /^        run: \|/ { body=1; next } body { sub(/^          /, ""); print }' \
   "$repo/.github/workflows/ci.yml" > "$fixture/gate.sh"

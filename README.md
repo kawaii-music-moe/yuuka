@@ -26,9 +26,16 @@
 | できること一覧（機能） | [docs/guide/features.md](docs/guide/features.md) |
 | セットアップ・設定 | [docs/guide/setup.md](docs/guide/setup.md) |
 | dev / 本番の運用手順 | [deploy/README.md](deploy/README.md) |
-| 本番を立てる（systemd） | [docs/guide/deployment.md](docs/guide/deployment.md) |
+| 本番を立てる・更新する（リリースの配布物 / ソース） | [docs/guide/deployment.md](docs/guide/deployment.md) |
+| リリースごとの変更点と、更新時の注意 | [CHANGELOG.md](CHANGELOG.md) |
 | 設計・仕様・アーキテクチャ（開発者 / AI 向け） | [docs/index.md](docs/index.md) |
 | 開発の流れとルール | [CONTRIBUTING.md](CONTRIBUTING.md) |
+
+## 導入
+
+Linux（x86_64）なら、[リリース](https://github.com/kawaii-music-moe/yuuka/releases)の配布物（実行ファイルと画面の一式）で立てられます。Rust や Node.js は要りません。手順は[リリースから立てる](docs/guide/deployment.md#リリースから立てる)を参照してください。
+
+Android・Wear OS・デスクトップのクライアントは配布していません。使う人が、同じ版のソースから各自でビルドします。
 
 ## 開発
 
@@ -55,7 +62,7 @@ API が起動済みなら `pnpm dev` でフロントだけを前景で起動で�
 | `yuuka-redis.service` | 本番と dev で共有する Redis |
 | `yuuka-tts.service` | 音声生成サーバー（`127.0.0.1:3410`） |
 
-本番へは develop の最新版を次のコマンドで反映します（main へは出しません）。
+ソースから立てた本番へは、develop の最新版を次のコマンドで反映します（開発者向け）。リリースの配布物で立てた場合は[リリースから更新する](docs/guide/deployment.md#リリースから更新する)を参照してください。
 
 ```bash
 pnpm run deploy                       # origin/develop を fast-forward して本番へ（deploy/prod/deploy-develop.sh）

@@ -1,7 +1,13 @@
 # 本番デプロイ（systemd）
 
-Yuuka の本番を、ユーザー systemd のサービスとしてホストで直接動かす手順です。リポジトリのチェックアウトを
-作業ディレクトリにし、ビルドしたバイナリ・画面を配信します。dev や日々のデプロイの細かい挙動は
+Yuuka の本番を、ユーザー systemd のサービスとしてホストで直接動かす手順です。立て方は 2 つあります。
+
+| 立て方 | 向いている人 | 更新 |
+|---|---|---|
+| [リリースから立てる](#リリースから立てる) | 使うだけの人（標準）。ビルド環境は要りません | [リリースから更新する](#リリースから更新する) |
+| [ソースから立てる](#ソースから立てる) | コードを変える人、develop の最新版を追う人 | [デプロイ・更新](#デプロイ更新ソースから立てた場合) |
+
+どちらもディレクトリの配置は同じで、バックアップや外部公開などの説明は共通です。dev や日々のデプロイの細かい挙動は
 [deploy/README.md](../../deploy/README.md)、ローカルで試すだけなら [setup.md](setup.md) を参照してください。
 
 ---
@@ -9,13 +15,126 @@ Yuuka の本番を、ユーザー systemd のサービスとしてホストで�
 ## 前提
 
 - Linux（ユーザー systemd が使えること。ログアウト後も動かすなら `loginctl enable-linger "$USER"`）
-- Rust（`rust-toolchain.toml` の版）、Node.js 24 + pnpm 9、npm
-- Redis、Chromium（ブラウザ操作を使う場合）、fonts-noto-cjk（グラフの日本語）
+- Redis（`redis-server`）、Chromium（ブラウザ操作を使う場合）、fonts-noto-cjk（グラフの日本語）
+- ログインに使う OIDC プロバイダー（Google・Keycloak・Authentik など）
 - 外部公開する場合はトンネル（Cloudflare Tunnel 等）かリバースプロキシ
+- **リリースから立てる場合**: x86_64 で、glibc 2.39 以降の Linux（Ubuntu 24.04・Debian 13 以降など。`ldd --version` で確認できます）。
+  NixOS や Alpine（musl）、ARM では動かないので、ソースから立ててください
+- **ソースから立てる場合**: Rust（`rust-toolchain.toml` の版）、Node.js 24 + pnpm 9、npm
+
+> パッケージで入れた Redis が自動で起動している場合（Ubuntu・Debian の `redis-server` など）は、下の `yuuka-redis.service` と
+> ポート 6379 が重なります。`sudo systemctl disable --now redis-server` で止めるか、`yuuka-redis.service` を使わず、
+> `yuuka.service` の `Requires=` と `After=` から `yuuka-redis.service` を外してください。
 
 ---
 
-## 初期セットアップ
+## リリースから立てる
+
+`~/yuuka` に置く例です（別の場所に置くなら、ユニットの例の `%h/yuuka` を書き換えます）。
+
+### 1. ダウンロードして展開する
+
+[リリースの一覧](https://github.com/kawaii-music-moe/yuuka/releases)で版を選び、`yuuka-<版>-linux-x86_64.tar.gz` と
+`.sha256` をダウンロードします。同じディレクトリで次を実行します。
+
+```bash
+VERSION=<版>                                            # 例: β2.0.0 なら 2.0.0
+sha256sum -c "yuuka-$VERSION-linux-x86_64.tar.gz.sha256"   # OK と出ることを確かめる
+mkdir ~/yuuka
+tar -xzf "yuuka-$VERSION-linux-x86_64.tar.gz" -C ~/yuuka --strip-components=1
+cd ~/yuuka
+deploy/prod/bin/yuuka --version
+```
+
+入っているのは、実行ファイル（`deploy/prod/bin/yuuka`）、画面（管理画面と PWA。`dist/public`）、設定とユニットの雛形、手順書です。
+次のものは入っていません。使う場合は、同じ版のタグのソースから各自でビルドします。
+
+- Android・Wear OS（[clients/android](https://github.com/kawaii-music-moe/yuuka/blob/main/clients/android/README.md)）と、デスクトップ（`clients/desktop`）のクライアント
+- 音声モデルと音声生成サーバー（[deploy/README.md](../../deploy/README.md#音声モデルpwa-の音声チャット)）。無ければ、読み上げは端末の標準の声になります
+
+### 2. 設定する
+
+```bash
+cp deploy/prod/config.yaml.example deploy/prod/config.yaml
+ln -s deploy/prod/config.yaml config.yaml                     # yuuka は作業ディレクトリの config.yaml を読む
+openssl rand -base64 48 | tr -d '\n' > deploy/prod/secret.key
+chmod 600 deploy/prod/config.yaml deploy/prod/secret.key
+mkdir -p data
+```
+
+`deploy/prod/config.yaml` を編集します。ログインするまでに必要なのは次の項目です。
+
+1. `BASE_URL`: ブラウザで開く URL（[外部公開](#外部公開リバースプロキシ--cloudflare-tunnel)）。
+2. `OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET`: プロバイダーにクライアントを登録し、戻り先を
+   `{BASE_URL}/api/auth/oidc/callback` にします（[設定の例](setup.md#discord-を使わずに立てる最小構成)）。
+3. `ADMIN_EMAILS`・`ADMIN_OIDC_SUBJECTS`・`ADMIN_DISCORD_IDS` のどれか: 最初の管理者です。既定は招待制なので、
+   指定しないと誰も登録できません。
+
+`secret.key` は、失くすと保存済みのトークンや API キーを読めなくなります。別の場所にも控えてください。
+
+### 3. 起動する
+
+日本以外で使う場合は、先に `yuuka.service` の `TZ` を書き換えます。使い始めてからの変更には注意が要ります
+（[タイムゾーン](setup.md#タイムゾーン)）。`YUUKA_INIT_DB=1` は、DB を新しく作る初回だけ渡します。
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/systemd/yuuka.service.example       ~/.config/systemd/user/yuuka.service
+cp deploy/systemd/yuuka-redis.service.example ~/.config/systemd/user/yuuka-redis.service
+systemctl --user daemon-reload
+systemctl --user enable --now yuuka-redis.service
+systemctl --user set-environment YUUKA_INIT_DB=1
+systemctl --user enable --now yuuka.service
+curl -s -o /dev/null -w '%{http_code}\n' --retry 10 --retry-connrefused http://127.0.0.1:3402/   # 200 なら起動している
+systemctl --user unset-environment YUUKA_INIT_DB
+```
+
+起動しないときは `journalctl --user -u yuuka.service -n 100` を見ます。`{BASE_URL}/manage/` を開き、管理者に指定した
+アカウントでログインしたら完了です。ほかの人は、管理画面「招待コード」で発行したリンクから登録します。
+毎日の[バックアップ](#db-のバックアップ)も設定してください。
+
+---
+
+## リリースから更新する
+
+先に [CHANGELOG.md](https://github.com/kawaii-music-moe/yuuka/blob/main/CHANGELOG.md) かリリースのページで、今の版（`deploy/prod/bin/yuuka --version`）より
+新しいすべての版の「更新時の注意」を読みます。マイグレーションは前方専用で、起動時に自動で当たります。
+
+新しい版をダウンロードしたディレクトリで `sha256sum -c` まで済ませ、`ARCHIVE` に tar.gz の絶対パスを入れて実行します。
+
+```bash
+ARCHIVE=/path/to/yuuka-<版>-linux-x86_64.tar.gz
+cd ~/yuuka
+systemctl --user stop yuuka.service
+deploy/prod/bin/yuuka backup --to data/before-update        # 失敗したら、ここで止める
+rm -rf previous && mkdir previous
+mv deploy/prod/bin/yuuka dist/public previous/               # 前の版を残す
+tar -xzf "$ARCHIVE" -C ~/yuuka --strip-components=1
+systemctl --user start yuuka.service
+curl -s -o /dev/null -w '%{http_code}\n' --retry 10 --retry-connrefused http://127.0.0.1:3402/   # 200 なら起動している
+```
+
+- `config.yaml`・`secret.key`・`data/` は配布物に入っていないので、そのまま残ります。`run-yuuka.sh` と `redis.conf`、
+  雛形、手順書は新しい版で上書きされます。
+- 設定キーやユニットが変わった版では、`config.yaml` と `~/.config/systemd/user/` のユニットを手で直します（自動では変わりません）。
+
+### 前の版へ戻す
+
+マイグレーションが当たった DB は、前の版では開けません。DB も更新前に戻すので、**更新した後の書き込みは消えます。**
+
+```bash
+cd ~/yuuka
+systemctl --user stop yuuka.service
+mkdir -p data/after-update && mv data/yuuka.db* data/after-update/   # 今の DB を残す
+rm -rf deploy/prod/bin/yuuka dist/public
+cp -a previous/yuuka deploy/prod/bin/yuuka && cp -a previous/public dist/public
+cp "$(ls data/before-update/yuuka-*.db | tail -1)" data/yuuka.db   # 更新の直前のバックアップ
+systemctl --user start yuuka.service
+```
+
+---
+
+## ソースから立てる
 
 チェックアウトを `~/yuuka` に置く例です（ユニットの例の `%h/yuuka` を、置いた場所に合わせて書き換えます）。
 
@@ -66,7 +185,7 @@ systemctl --user unset-environment YUUKA_INIT_DB
 
 ---
 
-## デプロイ・更新
+## デプロイ・更新（ソースから立てた場合）
 
 ```bash
 pnpm run deploy                       # origin/develop を fast-forward → ビルド → 退避 → 入れ替え → 確認

@@ -44,6 +44,7 @@ docs/
 | プロジェクト全体像・どのファイルを触ればよいか | [project_overview.md](project_overview.md) |
 | Node → Rust の機能欠落・重複と全API/会話ツールの対応表 | [機能差分・重複の棚卸し（2026-10-08）](audits/2026-10-08-feature-parity.md) |
 | 現行の実装（バックエンド）・DB スキーマ | `crates/`（クレート一覧は [../Cargo.toml](../Cargo.toml)）/ `crates/yuuka-db/migrations/`（V17 baseline〜V48） |
+| リリースごとの変更点・更新時の注意 / リリースの手順 | [../CHANGELOG.md](../CHANGELOG.md) / [../CONTRIBUTING.md](../CONTRIBUTING.md#リリース) |
 | ローカルセットアップ・本番デプロイ（systemd）・機能一覧 | [guide/setup.md](guide/setup.md) / [guide/deployment.md](guide/deployment.md) / [guide/features.md](guide/features.md) |
 | PWA クライアント（Vue）の開発手順 | [../clients/pwa/README.md](../clients/pwa/README.md) |
 | Android / Wear OS クライアントの機能・開発・配布 | [../clients/android/README.md](../clients/android/README.md) |
