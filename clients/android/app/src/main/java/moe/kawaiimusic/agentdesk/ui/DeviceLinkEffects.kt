@@ -42,7 +42,6 @@ fun DeviceLinkEffects(container: AppContainer, agents: AgentStore, go: (Screen) 
         go(
             when (request.target) {
                 MainActivity.OPEN_ALARMS -> Screen.Alarm
-                MainActivity.OPEN_SETTINGS -> Screen.Settings
                 else -> Screen.Chat
             },
         )

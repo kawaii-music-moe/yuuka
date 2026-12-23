@@ -1,6 +1,5 @@
 package moe.kawaiimusic.agentdesk.ui
 
-import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
