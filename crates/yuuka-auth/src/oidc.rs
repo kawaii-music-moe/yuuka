@@ -1,6 +1,6 @@
 //! OIDC の RP（Relying Party）。ログインは OIDC プロバイダーだけに任せる。
 //!
-//! - 標準のプロバイダーは sk-account（`OIDC_ISSUER` 省略時）。任意の OIDC プロバイダーに替えられる。
+//! - 任意の OIDC プロバイダーを使える（`OIDC_ISSUER`・既定値は無い）。
 //! - Authorization Code フロー＋ PKCE（S256）＋ `state`・`nonce`。エンドポイントは discovery
 //!   （`/.well-known/openid-configuration`）から取る。サーバー向けの呼び出し（token・JWKS・revoke）は
 //!   `OIDC_INTERNAL_URL` があればそちらへ向ける。

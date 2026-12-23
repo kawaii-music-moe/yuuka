@@ -30,9 +30,13 @@ REMINDER_CRON: "* * * * *"
 # DESKTOP_TOKEN_TTL_DAYS: 90
 # DESKTOP_DEVICE_CODE_TTL_SEC: 600
 
-# ログインは OIDC プロバイダーに委ねる（OIDC_ISSUER 省略時は標準の sk-account）。
+# ログインは OIDC プロバイダーに委ねる（OIDC_ISSUER は必須。既定値は無い）。
 # シークレットは sk-account の `oidc new-secret` で作り、sk-account の oidc-clients.toml に登録する（機密）
 # OIDC_INTERNAL_URL は同じホストで sk-account を動かすときだけ書く。
+OIDC_ISSUER: ""  # 例: "https://auth.example.com"
+# sk-account では OIDC_SCOPE も要る（deploy/README.md）
+# OIDC_SCOPE: "openid profile discord"
+# OIDC_LABEL: "Example Account"
 OIDC_INTERNAL_URL: "http://127.0.0.1:3100"
 OIDC_CLIENT_ID: "yuuka"
 OIDC_CLIENT_SECRET: ""

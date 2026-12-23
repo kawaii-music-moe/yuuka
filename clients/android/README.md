@@ -90,10 +90,11 @@ adb -s <時計の IP>:<ポート> install -r clients/android/wear/build/outputs/
   作り、以後同じ鍵で署名します（git 管理外）。**無くすと既存のインストールを上書き更新できなくなる**ので、別の場所にも
   保管してください。
 - 接続先はビルド時に焼き込み、アプリでは入力・変更できません（ログイン画面にサーバー欄は無い）。デプロイでは
-  `deploy/prod/config.yaml` の `BASE_URL`、指定の無い release ビルドは `https://yuuka.sk-9.net`。versionCode は develop のコミット数です
+  `deploy/prod/config.yaml` の `BASE_URL` を使います。release ビルドに既定の接続先は無く、指定しないとビルドが止まります。versionCode は develop のコミット数です
   （デプロイのたびに増えるので、端末で上書き更新できます）。
 
-本番以外で APK を置くには、repo ルートで `pnpm build:pwa` の後に `pnpm build:android` を実行します
+本番以外で APK を置くには、repo ルートで `pnpm build:pwa` の後に、環境変数 `YUUKA_API_BASE` で接続先を指定して
+`pnpm build:android` を実行します
 （`dist/public/pwa/android/` に置かれます。署名鍵を渡さなければ debug 鍵で署名）。
 
 ## 開発
@@ -105,7 +106,7 @@ adb -s <時計の IP>:<ポート> install -r clients/android/wear/build/outputs/
 # コンパイルは repo ルートから scripts/run-build.sh 経由で、develop ブランチ上でのみ実行する（AGENTS.md）。
 scripts/run-build.sh clients/android/gradlew -p clients/android :app:testDebugUnitTest  # ユニットテスト（JVM）
 scripts/run-build.sh clients/android/gradlew -p clients/android :app:assembleDebug      # app/build/outputs/apk/debug/
-scripts/run-build.sh clients/android/gradlew -p clients/android :app:exportApk          # 配布用 APK + version.json → app/build/dist/
+scripts/run-build.sh clients/android/gradlew -p clients/android :app:exportApk -PyuukaApiBase=https://yuuka.example.com  # 配布用 APK + version.json → app/build/dist/
 ```
 
 - debug ビルドの既定の接続先は `http://10.0.2.2:7854`（エミュレータからホストのローカル backend）。

@@ -38,8 +38,8 @@ pub struct Config {
     pub session_ttl_days: u32,
     /// Redis 接続 URL（`REDIS_URL`・既定 `redis://127.0.0.1:6379`）。
     pub redis_url: String,
-    /// ログインに使う OIDC プロバイダーの設定（`OIDC_*`）。
-    pub oidc: OidcSettings,
+    /// ログインに使う OIDC プロバイダーの設定（`OIDC_*`）。`OIDC_ISSUER` 未設定なら `None`（ログインできない）。
+    pub oidc: Option<OidcSettings>,
     /// XFF 信頼判定に使う信頼プロキシ（`TRUSTED_PROXIES`・カンマ/YAML 配列）。
     pub trusted_proxies: Vec<IpAddr>,
     /// index.html へ差し込む google-site-verification 値（`GOOGLE_SITE_VERIFICATION`）。
@@ -336,20 +336,11 @@ fn validate_sandbox_origin(origin: &str, base_url: Option<&str>) -> Result<(), C
     Ok(())
 }
 
-/// 既定のログイン先（sk-account）。`OIDC_ISSUER` 未設定のときに使う。
-///
-/// これは本家デプロイの運用値で、Yuuka 自体が sk-account に依存しているわけではない。既定値を変えると
-/// 既存環境（`OIDC_ISSUER` を書いていない運用）のログインが壊れるため、ここは据え置く（issue #235）。
-/// 自分で立てる場合は `OIDC_ISSUER` と `OIDC_LABEL` を設定ファイルに書けば任意のプロバイダーに替えられ、
-/// 利用者に見える表記（ログインボタン・システム Bot の案内）はすべて `OIDC_LABEL` 由来になる。
-pub const DEFAULT_OIDC_ISSUER: &str = "https://account.sk-9.net";
-/// 既定のログイン先の表示名（`DEFAULT_OIDC_ISSUER` を使うときだけの既定。`OIDC_LABEL` で上書きできる）。
-const DEFAULT_OIDC_LABEL: &str = "sk-9 Account";
-
 /// ログインに使う OIDC プロバイダー（`OIDC_*`）。
 ///
 /// 本人認証は OIDC プロバイダーだけが担い、Yuuka はパスワードもパスキーも持たない。
-/// `OIDC_ISSUER` を省略すると標準の sk-account を使い、指定すれば任意の OIDC プロバイダーに替えられる。
+/// 任意の OIDC プロバイダーを使える。設定し忘れたサーバーが他人の認証サーバーへ利用者を送らないよう、
+/// `OIDC_ISSUER` に既定値は無い（issue #235）。
 /// Yuuka は利用者を ID トークンの `sub` で識別する。`OIDC_DISCORD_ID_CLAIM`（既定 `discord_id`）に
 /// Discord ID があれば、ログイン時に Discord と連携する（任意）。
 #[derive(Debug, Clone)]
@@ -363,47 +354,30 @@ pub struct OidcSettings {
     pub client_id: String,
     /// クライアントシークレット（`OIDC_CLIENT_SECRET`・`client_secret_basic`）。未設定ならログインできない。
     pub client_secret: Option<SecretString>,
-    /// 要求する scope（`OIDC_SCOPE`・既定は標準の sk-account なら `openid profile discord`、それ以外は
-    /// `openid profile email`）。
+    /// 要求する scope（`OIDC_SCOPE`・既定 `openid profile email`）。
     pub scope: String,
     /// Discord ID を入れた claim の名前（`OIDC_DISCORD_ID_CLAIM`・既定 `discord_id`・claim は任意）。
     pub discord_id_claim: String,
-    /// ログインボタンに出す名前（`OIDC_LABEL`）。既定は標準なら `sk-9 Account`、それ以外は issuer のホスト名。
+    /// ログインボタンに出す名前（`OIDC_LABEL`）。既定は issuer のホスト名。
     pub label: String,
 }
 
 impl OidcSettings {
-    fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Self {
+    fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Option<Self> {
         let get = |key: &str| non_empty(get(key)).map(|v| v.trim().to_owned());
-        let issuer = get("OIDC_ISSUER").map_or_else(
-            || DEFAULT_OIDC_ISSUER.to_owned(),
-            |v| v.trim_end_matches('/').to_owned(),
-        );
-        let label = get("OIDC_LABEL").unwrap_or_else(|| {
-            if issuer == DEFAULT_OIDC_ISSUER {
-                DEFAULT_OIDC_LABEL.to_owned()
-            } else {
-                issuer_host(&issuer).to_owned()
-            }
-        });
-        Self {
+        let issuer = get("OIDC_ISSUER")?.trim_end_matches('/').to_owned();
+        let label = get("OIDC_LABEL").unwrap_or_else(|| issuer_host(&issuer).to_owned());
+        Some(Self {
             internal_url: get("OIDC_INTERNAL_URL").map(|v| v.trim_end_matches('/').to_owned()),
             client_id: get("OIDC_CLIENT_ID").unwrap_or_else(|| "yuuka".to_owned()),
             client_secret: get("OIDC_CLIENT_SECRET").map(SecretString::from),
-            // `discord` scope は標準の sk-account 専用。ほかのプロバイダーは知らない scope を断るので、
-            // 既定は `openid profile email`（確認済みメールは ADMIN_EMAILS の照合に使う・#234）。
-            scope: get("OIDC_SCOPE").unwrap_or_else(|| {
-                if issuer == DEFAULT_OIDC_ISSUER {
-                    "openid profile discord".to_owned()
-                } else {
-                    "openid profile email".to_owned()
-                }
-            }),
+            // 確認済みメールは ADMIN_EMAILS の照合に使う（#234）。プロバイダー独自の scope は設定で足す。
+            scope: get("OIDC_SCOPE").unwrap_or_else(|| "openid profile email".to_owned()),
             discord_id_claim: get("OIDC_DISCORD_ID_CLAIM")
                 .unwrap_or_else(|| "discord_id".to_owned()),
             label,
             issuer,
-        }
+        })
     }
 }
 
@@ -617,10 +591,21 @@ mod tests {
     }
 
     #[test]
-    fn other_providers_default_to_a_scope_without_discord() {
+    fn oidc_fills_in_everything_but_the_issuer() {
         let f = write_yaml("OIDC_ISSUER: \"https://accounts.google.com\"\n");
-        let oidc = Config::load_and_validate(f.path()).expect("load").oidc;
+        let oidc = Config::load_and_validate(f.path())
+            .expect("load")
+            .oidc
+            .expect("oidc");
         assert_eq!(oidc.scope, "openid profile email");
+        assert_eq!(oidc.internal_url, None);
+        assert_eq!(oidc.client_id, "yuuka");
+        assert!(
+            oidc.client_secret.is_none(),
+            "シークレットが無ければログインを止める"
+        );
+        assert_eq!(oidc.discord_id_claim, "discord_id");
+        assert_eq!(oidc.label, "accounts.google.com");
     }
 
     #[test]
@@ -696,20 +681,17 @@ mod tests {
         }
     }
 
+    /// 設定し忘れたときに、よそのプロバイダーへ利用者を送らない（#235）。
     #[test]
-    fn oidc_defaults_to_the_standard_sk_account() {
-        let f = write_yaml("PORT: 7854\n");
-        let oidc = Config::load_and_validate(f.path()).expect("load").oidc;
-        assert_eq!(oidc.issuer, "https://account.sk-9.net");
-        assert_eq!(oidc.internal_url, None);
-        assert_eq!(oidc.client_id, "yuuka");
-        assert!(
-            oidc.client_secret.is_none(),
-            "シークレットが無ければログインを止める"
-        );
-        assert_eq!(oidc.scope, "openid profile discord");
-        assert_eq!(oidc.discord_id_claim, "discord_id");
-        assert_eq!(oidc.label, "sk-9 Account");
+    fn oidc_has_no_default_issuer() {
+        for yaml in [
+            "PORT: 7854\n",
+            "OIDC_ISSUER: \"\"\nOIDC_CLIENT_SECRET: \"s3cret\"\n",
+        ] {
+            let f = write_yaml(yaml);
+            let cfg = Config::load_and_validate(f.path()).expect("load");
+            assert!(cfg.oidc.is_none(), "{yaml}");
+        }
     }
 
     #[test]
@@ -722,7 +704,10 @@ mod tests {
              OIDC_SCOPE: \"openid profile\"\n\
              OIDC_DISCORD_ID_CLAIM: \"discord_user_id\"\n",
         );
-        let oidc = Config::load_and_validate(f.path()).expect("load").oidc;
+        let oidc = Config::load_and_validate(f.path())
+            .expect("load")
+            .oidc
+            .expect("oidc");
         assert_eq!(oidc.issuer, "https://id.example.com:8443/realms/main");
         assert_eq!(
             oidc.internal_url.as_deref(),

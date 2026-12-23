@@ -159,6 +159,16 @@ sk-account の `oidc-clients.toml` に次を登録する（シークレットは
 | `backchannel_logout_uri` | `http://127.0.0.1:3402/api/auth/oidc/backchannel-logout` | `http://127.0.0.1:3403/api/auth/oidc/backchannel-logout` |
 | `scopes` | `openid profile discord` | 同左 |
 
+本番・dev とも、`config.yaml` に次の 3 行を書く。既定値は無く、`OIDC_ISSUER` が無いとログインできない
+（`deploy-develop.sh` は、シークレットがあるのに `OIDC_ISSUER` が無ければビルドの前に止まる）。
+`OIDC_SCOPE` を省くと、sk-account に登録していない `email` を要求してしまう。
+
+```yaml
+OIDC_ISSUER: "https://account.sk-9.net"
+OIDC_LABEL: "sk-9 Account"
+OIDC_SCOPE: "openid profile discord"
+```
+
 Yuuka は `BASE_URL` から戻り先を組み立てる。設定変更後は dev API を再起動し、
 公開 URL でログインを最初からやり直す。
 

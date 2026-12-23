@@ -14,12 +14,9 @@ val explicitApiBase: String? = (
         ?: System.getenv("YUUKA_API_BASE")?.takeIf { it.isNotBlank() }
     )?.trimEnd('/')
 
-/** 本番のサーバー。release で接続先を指定しなかったときはここへ繋ぐ。 */
-val defaultReleaseApiBase = "https://yuuka.sk-9.net"
-
-// debug は未指定ならエミュレータからホストの backend（gradle.properties）。release は未指定なら本番のサーバー。
+// debug は未指定ならエミュレータからホストの backend（gradle.properties）。release に既定値は無い（checkReleaseApiBase が止める）。
 val debugApiBase: String = explicitApiBase ?: providers.gradleProperty("yuukaApiBase").get().trimEnd('/')
-val releaseApiBase: String = explicitApiBase ?: defaultReleaseApiBase
+val releaseApiBase: String = explicitApiBase.orEmpty()
 
 /** 配布用 APK の versionCode（端末上で上書き更新できるよう、デプロイごとに増やして渡す。deploy-develop.sh はコミット数）。 */
 val appVersionCode: Int = (gradle.startParameter.projectProperties["versionCode"] ?: System.getenv("ANDROID_VERSION_CODE"))?.toIntOrNull() ?: 1
@@ -91,6 +88,17 @@ android {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
 }
+
+/** 接続先を指定し忘れた release ビルドを、どこにも繋がらない APK を作る前に止める。 */
+val checkReleaseApiBase by tasks.registering {
+    val specified = explicitApiBase != null
+    doLast {
+        if (!specified) {
+            throw GradleException("release ビルドには接続先が必要です。-PyuukaApiBase=https://... か環境変数 YUUKA_API_BASE で指定してください。")
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkReleaseApiBase) }
 
 dependencies {
     implementation(libs.androidx.core.ktx)
