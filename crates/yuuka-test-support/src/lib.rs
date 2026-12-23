@@ -29,7 +29,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode
 use axum::Router;
 use serde_json::Value;
 use tower::ServiceExt;
-use yuuka_core::{AuthError, BotId, Tool, ToolContext, UserId, UserScope};
+use yuuka_core::{AuthError, BotId, Limits, Tool, ToolContext, UserId, UserScope};
 use yuuka_types::{Role, SessionUser};
 use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
 
@@ -66,6 +66,13 @@ impl TestDb {
             path,
             _dir: Arc::new(dir),
         }
+    }
+
+    /// 利用者ごとの上限を設定する。
+    #[must_use]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.db = self.db.with_limits(limits);
+        self
     }
 
     /// 所有権付きの [`Db`] ハンドル（`AppState::new` などに渡す用）。

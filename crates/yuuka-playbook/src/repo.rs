@@ -6,7 +6,8 @@
 
 use rusqlite::{params, Row};
 use yuuka_core::scope::ScopedRepo;
-use yuuka_core::{DbError, UserScope};
+use yuuka_core::{DbError, LimitedItem, Limits, UserScope};
+use yuuka_db::limits::ensure_can_add;
 use yuuka_db::{
     execute_changed, map_sqlite, query_all, query_opt, scope_keys, ReadPool, WriterHandle,
 };
@@ -32,6 +33,7 @@ const RUNS_DEFAULT_LIMIT: i64 = 50;
 pub struct PlaybookRepo<'a> {
     pub(crate) read: &'a ReadPool,
     pub(crate) writer: &'a WriterHandle,
+    limits: Limits,
 }
 
 impl ScopedRepo for PlaybookRepo<'_> {}
@@ -43,6 +45,7 @@ impl<'a> PlaybookRepo<'a> {
         Self {
             read: &db.read,
             writer: &db.writer,
+            limits: db.limits,
         }
     }
 
@@ -199,8 +202,11 @@ impl<'a> PlaybookRepo<'a> {
     /// を上書きし、保存後の行を返す。cron 式の妥当性検証（`cron.validate`）は croner が本
     /// クレートの依存に無いため route/repo とも deferred。
     ///
+    /// 利用者ごとの上限は、件数を新規のときだけ、最短間隔を新規か cron 式を変えるときだけ確かめる
+    /// （上限を後から設定しても、既にある行の有効・無効や説明は変えられるように）。
+    ///
     /// # Errors
-    /// 挿入／取得失敗時 [`DbError`]。
+    /// 上限に当たったら [`DbError::LimitReached`]、挿入／取得失敗時 [`DbError`]。
     pub async fn upsert_schedule(
         &self,
         scope: &UserScope,
@@ -217,8 +223,22 @@ impl<'a> PlaybookRepo<'a> {
         }
         let name_for_get = input.playbook_name.clone();
         let get_uid = uid.clone();
+        let limits = self.limits;
         self.writer
             .transaction(move |tx| {
+                let current: Option<String> = query_opt(
+                    tx,
+                    "SELECT cron_expression FROM playbook_schedules \
+                     WHERE user_id = ?1 AND playbook_name = ?2",
+                    params![uid, input.playbook_name],
+                    |r| r.get(0),
+                )?;
+                if current.is_none() {
+                    ensure_can_add(tx, &limits, LimitedItem::PlaybookSchedule, &uid)?;
+                }
+                if current.as_ref() != Some(&input.cron_expression) {
+                    limits.check_interval(&input.cron_expression)?;
+                }
                 tx.execute(
                     "INSERT INTO playbook_schedules \
                        (user_id, bot_id, playbook_name, cron_expression, description, enabled) \

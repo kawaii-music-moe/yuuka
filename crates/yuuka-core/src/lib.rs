@@ -11,6 +11,7 @@ pub mod cron_util;
 pub mod datetime;
 pub mod error;
 pub mod ids;
+pub mod limits;
 pub mod metrics;
 /// レシート専用入口で共有する添付検証。
 pub mod receipt_image;
@@ -32,6 +33,7 @@ pub use error::{
     PluginError, RepoError, Retryability, ToolError, ValidationError, WebError,
 };
 pub use ids::{BotId, DiscordUserId, GuildId, UserId};
+pub use limits::{LimitedItem, Limits};
 pub use metrics::MetricsSink;
 pub use scope::{CronScan, CrossUserAccess, ScopedRepo, UserScope};
 pub use tool::{

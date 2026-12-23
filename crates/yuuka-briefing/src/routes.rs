@@ -297,7 +297,10 @@ mod tests {
     }
 
     async fn app_with(runner: Arc<dyn super::DeliveryRunner>) -> TestApp {
-        let db = seed_db();
+        app_with_db(runner, seed_db()).await
+    }
+
+    async fn app_with_db(runner: Arc<dyn super::DeliveryRunner>, db: TestDb) -> TestApp {
         yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
         let state = AppState::new(
             FakeAuth::default().into_backend(),
@@ -475,5 +478,44 @@ mod tests {
         // 2 度目の設定は無視（最初の runner のまま）。
         assert!(!late.set(Arc::new(FixedRunner(false, std::sync::Mutex::default()))));
         assert!(late.run_report("u", "b", 1).await);
+    }
+
+    /// 最短間隔より短い式は断る。cron 式を変えない編集は、既に短い行でも通す。
+    #[tokio::test]
+    async fn schedules_shorter_than_the_minimum_are_refused() {
+        let db = seed_db();
+        let runner = || Arc::new(super::NullDeliveryRunner);
+        let mut often = morning();
+        often["schedule_cron"] = json!("*/5 * * * *");
+
+        let app = app_with_db(runner(), db.clone()).await;
+        let (st, j) = post(&app, "/api/periodic-reports/create", often.clone()).await;
+        assert_eq!(st, StatusCode::OK, "{j}");
+        let id = j["report"]["id"].as_i64().expect("id");
+
+        let limits = yuuka_core::Limits {
+            schedule_min_interval_minutes: 60,
+            ..Default::default()
+        };
+        let app = app_with_db(runner(), db.with_limits(limits)).await;
+        often["name"] = json!("別の報告");
+        let (st, j) = post(&app, "/api/periodic-reports/create", often).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(j["message"].as_str().unwrap().contains("60 分"), "{j}");
+
+        for (changes, want) in [
+            (json!({"id": id, "name": "改名"}), StatusCode::OK),
+            (
+                json!({"id": id, "schedule_cron": "*/10 * * * *"}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                json!({"id": id, "schedule_cron": "0 * * * *"}),
+                StatusCode::OK,
+            ),
+        ] {
+            let (st, j) = post(&app, "/api/periodic-reports/update", changes).await;
+            assert_eq!(st, want, "{j}");
+        }
     }
 }

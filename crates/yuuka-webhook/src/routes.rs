@@ -20,6 +20,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use yuuka_core::tool_args::arg_str;
+use yuuka_core::DbError;
 use yuuka_crypto::SystemCrypto;
 use yuuka_web::error::{bad_request, not_found, server_error, status_json};
 use yuuka_web::response::{json_ok, ok_message};
@@ -213,6 +214,7 @@ async fn create(
             .await
         {
             Ok(e) => e,
+            Err(DbError::LimitReached(message)) => return bad_request(&message),
             Err(_) => return server_error(),
         };
     let base = state.config.base_url.as_deref();
@@ -468,6 +470,10 @@ mod tests {
     }
 
     fn app() -> TestApp {
+        app_with(seed_db())
+    }
+
+    fn app_with(db: TestDb) -> TestApp {
         let crypto = Arc::new(SystemCrypto::new(SecretString::from("test-secret-xyz")).unwrap());
         let config = WebConfig {
             base_url: Some("https://x.test/".to_owned()),
@@ -477,7 +483,7 @@ mod tests {
             super::routes_with(Some(crypto), Arc::new(super::NullWebhookProcessor)),
             FakeAuth::default(),
             config,
-            seed_db(),
+            db,
         )
     }
 
@@ -648,5 +654,18 @@ mod tests {
         .await;
         let (st, _) = send(&app, "POST", &format!("/hook/{token}"), false, "{}").await;
         assert_eq!(st, StatusCode::GONE);
+    }
+
+    #[tokio::test]
+    async fn create_is_refused_at_the_limit_across_bots() {
+        let app = app_with(seed_db().with_limits(yuuka_core::Limits {
+            webhooks: Some(1),
+            ..Default::default()
+        }));
+        for (bot, want) in [("b1", StatusCode::OK), ("b2", StatusCode::BAD_REQUEST)] {
+            let body = format!(r#"{{"name":"CI","secret":"abcdef0123456789xyz","botId":"{bot}"}}"#);
+            let (st, res) = send(&app, "POST", "/api/webhooks/create", true, &body).await;
+            assert_eq!(st, want, "{res}");
+        }
     }
 }

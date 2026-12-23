@@ -11,7 +11,8 @@
 use rusqlite::{params, Row};
 use serde::Serialize;
 use yuuka_core::scope::ScopedRepo;
-use yuuka_core::{DbError, UserScope};
+use yuuka_core::{DbError, LimitedItem, Limits, UserScope};
+use yuuka_db::limits::ensure_can_add;
 use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt, ReadPool, WriterHandle};
 use yuuka_web::Db;
 
@@ -43,6 +44,7 @@ const PERSONA_COLUMNS: &str = "id, name, prompt, is_public, created_at, updated_
 pub struct PersonaRepo<'a> {
     read: &'a ReadPool,
     writer: &'a WriterHandle,
+    limits: Limits,
 }
 
 impl ScopedRepo for PersonaRepo<'_> {}
@@ -54,6 +56,7 @@ impl<'a> PersonaRepo<'a> {
         Self {
             read: &db.read,
             writer: &db.writer,
+            limits: db.limits,
         }
     }
 
@@ -94,15 +97,17 @@ impl<'a> PersonaRepo<'a> {
     /// ペルソナを作成し、作成後の行を返す（`name` は trim・`is_public` は 0）。
     ///
     /// # Errors
-    /// 挿入失敗・作成後の取得失敗時 [`DbError`]。バリデーション違反時 [`DbError::Operation`]。
+    /// 件数の上限なら [`DbError::LimitReached`]、挿入失敗・作成後の取得失敗時 [`DbError`]。バリデーション違反時 [`DbError::Operation`]。
     pub async fn add(&self, scope: &UserScope, input: SavePersona) -> Result<Persona, DbError> {
         let owner = owner_id(scope);
         let name = input.name.trim().to_owned();
         let prompt = input.prompt;
         validate(&name, &prompt)?;
+        let limits = self.limits;
         let id = self
             .writer
             .transaction(move |tx| {
+                ensure_can_add(tx, &limits, LimitedItem::Persona, &owner)?;
                 tx.execute(
                     "INSERT INTO personas (owner_id, name, prompt) VALUES (?1, ?2, ?3)",
                     params![owner, name, prompt],
@@ -327,13 +332,14 @@ impl<'a> PersonaRepo<'a> {
     /// 原子的に行う（read→insert 間にソースが非公開化される競合を排除・Node の別クエリ実装より堅牢）。
     ///
     /// # Errors
-    /// 書き込み・作成後取得失敗時 [`DbError`]。
+    /// 件数の上限なら [`DbError::LimitReached`]、書き込み・作成後取得失敗時 [`DbError`]。
     pub async fn import_public(
         &self,
         scope: &UserScope,
         source_id: i64,
     ) -> Result<Option<Persona>, DbError> {
         let owner = owner_id(scope);
+        let limits = self.limits;
         let new_id = self
             .writer
             .transaction(move |tx| {
@@ -346,6 +352,7 @@ impl<'a> PersonaRepo<'a> {
                 let Some((name, prompt)) = src else {
                     return Ok(None);
                 };
+                ensure_can_add(tx, &limits, LimitedItem::Persona, &owner)?;
                 tx.execute(
                     "INSERT INTO personas (owner_id, name, prompt) VALUES (?1, ?2, ?3)",
                     params![owner, name, prompt],

@@ -16,7 +16,7 @@
 | 日時 | `crates/yuuka-core/src/datetime.rs` `jst()`、`crates/yuuka-google/src/http.rs`、`crates/yuuka-briefing/src/service.rs`（天気 URL）、`deploy/systemd/*.example` の `TZ=Asia/Tokyo` | （2026-12-23 に解消）JST 固定と `Local` の混在。利用者設定 `users.timezone` は未使用 | #248 |
 | 管理者 | `crates/yuuka-auth`（初回ログイン） | `ADMIN_DISCORD_IDS` 未設定だと最初のログイン者が管理者 | #238 |
 | 配布 | なし | ソースから作る以外に導入手段が無い。バージョンも無い | #237 |
-| 資源 | 作成系 API 全般、`data/browser_profiles/` | 利用者ごとの上限が無い | #240 |
+| 資源 | 作成系 API 全般、`data/browser_profiles/` | 利用者ごとの上限が無い（§5 で対応済み） | #240 |
 | バックアップ | `deploy/prod/deploy-develop.sh` の退避のみ | 定期バックアップが無い | #241（本文書 §6） |
 
 ## 2. 決めること
@@ -80,7 +80,6 @@ Yuuka は利用者を Discord ID で識別する（Bot が DM を送る相手＝
 | `ADMIN_DISCORD_IDS` | なし | 初回管理者（未設定なら作らない） | 2.4 |
 | `YUUKA_LIMIT_BOTS` / `YUUKA_LIMIT_WEBHOOKS` / `YUUKA_LIMIT_PLAYBOOK_SCHEDULES` / `YUUKA_LIMIT_REMINDERS` / `YUUKA_LIMIT_PERSONAS` | なし（上限なし） | 利用者ごとの件数上限 | 5 |
 | `YUUKA_SCHEDULE_MIN_INTERVAL_MINUTES` | `0` | 定期実行の最短間隔 | 5 |
-| `YUUKA_BROWSER_PROFILE_TTL_DAYS` | `30` | 使われないブラウザプロファイルの掃除 | 5 |
 
 すべて `config.yaml` と環境変数の両方で指定できる（`Config::load_and_validate` の既存ルール）。`.env.example` と `docs/guide/setup.md` の一覧を同時に更新する。
 
@@ -91,30 +90,34 @@ Yuuka は利用者を Discord ID で識別する（Bot が DM を送る相手＝
 | 0 | 足場: TZ 統一（#248 案 A）、Node 版の記述統一（#250）、`yuuka --version`、`yuuka backup`（§6） | なし | 小〜中 |
 | 1 | ログイン: `AUTH_PROVIDER` と Discord OAuth2（#234）、初回管理者のオプトイン（#238） | 0 の `--version` は不要。手順書（#243）と同時に書く | 中 |
 | 2 | 表記と規約: ラベルの差し込み、運営者情報、規約テンプレートの書き直し（#235・#236） | 1（ラベルの出どころが `AUTH_PROVIDER` で変わる） | 中 |
-| 3 | 資源: 利用者ごとの上限・最短間隔・プロファイル掃除（#240） | なし。1・2 と並行可 | 中 |
+| 3 | 資源: 利用者ごとの上限・最短間隔（#240・実装済み） | なし。1・2 と並行可 | 中 |
 | 4 | 配布: リリース workflow・CHANGELOG・更新手順（#237） | 0〜3 がひととおり入ってから初版タグ | 中 |
 
 段階 1 と 3 は触るファイルが重ならないので並行できる。段階 2 はログインの実装が終わってから。
 
-## 5. 利用者ごとの上限（#240）の設計
+## 5. 利用者ごとの上限（#240）
+
+実装済み（2026-12-23）。どの値も未設定なら制限しない。
 
 ### 5.1 件数の上限
 
-- `yuuka-core` の `Config` に `limits: Limits { bots, webhooks, playbook_schedules, reminders, personas: Option<u32> }` を足す（`None`＝上限なし）。
-- 各ドメインの repo に `count_for_user(user_id) -> u32` を 1 本ずつ足す（既にある一覧クエリの `count(*)` 版）。
-- 作成ハンドラ（`POST /api/bots`（作成）・`/api/webhooks/create`・`/api/playbooks/schedules/save`（新規のときだけ）・`/api/reminders/add`・`/api/personas/save`（新規のときだけ））と、同じ操作をする LLM ツール（`addReminder` 等）の入口で、`count >= limit` なら `DomainError::Invalid("…は N 件までです。")` を返す。ツール側は `{success:false}` に写る（既存の `DomainError` の変換に乗る）。
-- 上限は「利用者 × 全 Bot の合計」で数える。Bot ごとに分けると Bot を増やして回避できるため。
-- 管理者も同じ上限に従う（管理者だけ別にする理由が無い。必要なら後で `YUUKA_LIMIT_ADMIN_*` を足す）。
+- `yuuka-core` の `Limits`（`limits.rs`）が値を持ち、`Db::with_limits` で DB ハンドルに載せる。数える SQL は `yuuka_db::limits` の 1 か所だけに置く。
+- 判定は作成の INSERT と同じトランザクションの中で行う（同時に作られても超えない）。当たったら `DbError::LimitReached`（文は利用者へそのまま返してよい）になり、管理画面・PWA は 400、LLM ツールは `{success:false}`、Discord のペルソナ取り込みは理由つきの返信になる。
+- 対象: Bot の作成、Webhook の作成、マクロの定期実行の新規登録、リマインドの追加、ペルソナの新規作成と公開ペルソナの取り込み。Bot のバックアップの取り込みは、増えた分がどれかの上限を超えたら全体を取り消す。
+- 上限は「利用者 × 全 Bot の合計」で数える。Bot ごとに分けると Bot を増やして回避できるため。Bot は `system_default` を、リマインドは送信済み・キャンセル済みを数えない。
+- 支払い予定の通知と Webhook 受信で自動的に作られるリマインドは断らない（黙って通知が来なくなるため）。件数には数える。
+- 管理者も同じ上限に従う。
+- `0` は「1 件も作れない」。数字でない値は起動を止める（書き間違いを「制限なし」と扱うと気づけないため）。
 
 ### 5.2 定期実行の最短間隔
 
-- `cron_util` に `min_interval(expr) -> Option<Duration>`（次の 2 回の発火の差。`*` を含む分・時のパターンだけ見る簡易版で十分）を足す。
-- Playbook スケジュール保存と `REMINDER_CRON` 以外の利用者由来 cron（リマインドの `repeat_rule`、定期報告の `schedule_cron`）の登録時に、`YUUKA_SCHEDULE_MIN_INTERVAL_MINUTES` 未満なら 400 で断る。既存の行は変えない（実行時に止めると黙って動かなくなるため）。
+- `cron_util::min_interval` が、式が続けて発火する最短の間隔を返す（`*/7` は 56 分 → 0 分の 4 分）。
+- マクロの定期実行・リマインドの `repeat_rule`・定期報告の `schedule_cron` の登録時に `YUUKA_SCHEDULE_MIN_INTERVAL_MINUTES` 未満なら断る。`REMINDER_CRON`（運営者の設定）は対象外。
+- 既存の行は変えず、実行時にも止めない（黙って動かなくなるため）。cron 式を変えない編集も通す。
 
-### 5.3 ブラウザプロファイルの掃除
+### 5.3 ブラウザプロファイル
 
-- `yuuka-services` に `BrowserProfileCleanupService`（毎日 1 回）を足し、`data/browser_profiles/<利用者>` の最終更新が `YUUKA_BROWSER_PROFILE_TTL_DAYS` より古く、かつその利用者の対話セッションが開いていなければ削除する。
-- 利用者の削除（アカウント削除）時にもプロファイルを消す。今は残る。
+使われていないプロファイルも消さない（2026-12-23 に決定）。`data/browser_profiles/<利用者>` は、アカウントを削除した後も含めて残り続ける。容量が気になる場合は運営者が手で消す。
 
 ## 6. DB のバックアップ（#241）
 

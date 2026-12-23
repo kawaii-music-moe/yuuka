@@ -19,7 +19,7 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use yuuka_core::CapabilitySet;
+use yuuka_core::{CapabilitySet, DbError};
 use yuuka_crypto::SystemCrypto;
 use yuuka_web::error::{bad_request, forbidden, not_found, server_error, status_json};
 use yuuka_web::response::{json_ok, outcome_message};
@@ -151,8 +151,10 @@ async fn create_bot(
     }
 
     let bot_id = new_bot_id();
-    if let Err(_e) = bot_repo::create_bot(&db, &bot_id, &uid, &name).await {
-        return server_error();
+    match bot_repo::create_bot(&db, &bot_id, &uid, &name).await {
+        Ok(_) => {}
+        Err(DbError::LimitReached(message)) => return bad_request(&message),
+        Err(_) => return server_error(),
     }
     // 作成後の最新行でビューを組む（既定 capabilities＝秘書）。
     let created = match bot_repo::get_bot_detail(&db, &bot_id).await {
@@ -855,5 +857,25 @@ mod tests {
         assert_eq!(resolve_app_id(&bot, Some(&crypto)).as_deref(), Some(app_id));
         // crypto 未注入なら None。
         assert_eq!(resolve_app_id(&bot, None), None);
+    }
+
+    /// 上限は利用者ごと（管理者も同じ）。`system_default` は数えない。
+    #[tokio::test]
+    async fn create_is_refused_at_the_bot_limit() {
+        let db = seed_db().with_limits(yuuka_core::Limits {
+            bots: Some(1),
+            ..Default::default()
+        });
+        db.seed_admin("boss");
+        db.exec("INSERT INTO bots (id, user_id, name) VALUES ('system_default', 'boss', 's');");
+        let auth = FakeAuth::users(&["owner"]).session("boss", yuuka_test_support::admin("boss"));
+        let app = TestApp::with_auth(super::routes(), auth, db);
+        for token in ["owner", "boss"] {
+            let (st, _) = send(&app, "POST", "/api/bots", token, r#"{"name":"a"}"#).await;
+            assert_eq!(st, StatusCode::OK, "{token}");
+            let (st, body) = send(&app, "POST", "/api/bots", token, r#"{"name":"b"}"#).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{token}");
+            assert_eq!(body["message"], "Botは 1 件までです。");
+        }
     }
 }

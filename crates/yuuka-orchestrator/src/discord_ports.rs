@@ -362,11 +362,11 @@ impl MembershipService for DbMembership {
         }
     }
 
-    async fn import_persona(&self, user_id: &UserId, persona_id: i64) -> bool {
-        or_default(
-            bot_repo::import_persona(&self.db, user_id.as_str(), persona_id).await,
-            "import_persona",
-        )
+    async fn import_persona(&self, user_id: &UserId, persona_id: i64) -> Result<bool, String> {
+        match bot_repo::import_persona(&self.db, user_id.as_str(), persona_id).await {
+            Err(DbError::LimitReached(message)) => Err(message),
+            other => Ok(or_default(other, "import_persona")),
+        }
     }
 
     async fn get_public_persona(&self, persona_id: i64) -> Option<PersonaRecord> {

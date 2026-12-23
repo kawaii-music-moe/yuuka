@@ -706,4 +706,41 @@ mod tests {
         assert_eq!(st, StatusCode::BAD_REQUEST);
         assert_eq!(j["message"], serde_json::json!("id が不正です。"));
     }
+
+    /// 新規作成と公開ペルソナの取り込みは数え、更新は止めない。
+    #[tokio::test]
+    async fn persona_limit_covers_create_and_import_but_not_update() {
+        let db = seed_db().with_limits(yuuka_core::Limits {
+            personas: Some(1),
+            ..Default::default()
+        });
+        let repo = PersonaRepo::new(&db);
+        let theirs = repo
+            .add(&scope("userB"), new_persona("public", "body"))
+            .await
+            .unwrap();
+        assert!(repo
+            .set_public(&scope("userB"), theirs.id, true)
+            .await
+            .unwrap());
+
+        let mine = repo
+            .add(&scope("userA"), new_persona("mine", "body"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            repo.add(&scope("userA"), new_persona("second", "body"))
+                .await,
+            Err(yuuka_core::DbError::LimitReached(_))
+        ));
+        assert!(matches!(
+            repo.import_public(&scope("userA"), theirs.id).await,
+            Err(yuuka_core::DbError::LimitReached(_))
+        ));
+        assert!(repo
+            .update(&scope("userA"), mine.id, new_persona("renamed", "body"))
+            .await
+            .unwrap()
+            .is_some());
+    }
 }

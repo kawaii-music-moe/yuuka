@@ -21,7 +21,11 @@ pub(crate) enum SaveError {
 
 impl From<DbError> for SaveError {
     fn from(e: DbError) -> Self {
-        Self::Db(e)
+        match e {
+            // 利用者ごとの上限は利用者向けの文。
+            DbError::LimitReached(message) => Self::Invalid(message),
+            e => Self::Db(e),
+        }
     }
 }
 
@@ -43,10 +47,15 @@ pub(crate) async fn save_report(
         }
         None => ReportSettings::default(),
     };
+    // 新規なら `None`。上限を後から設定しても、cron 式を変えない編集は通す。
+    let current_cron = id.map(|_| settings.schedule_cron.clone());
     settings
         .apply(changes)
         .and_then(|()| settings.validate())
         .map_err(SaveError::Invalid)?;
+    if current_cron.as_ref() != Some(&settings.schedule_cron) {
+        db.limits.check_interval(&settings.schedule_cron)?;
+    }
 
     let outcome = match id {
         Some(id) => repo::update_report(db, user_id, bot_id, id, settings.clone()).await?,
