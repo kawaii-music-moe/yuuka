@@ -19,6 +19,10 @@ export const botApi = {
 	/** GET /api/bots — 所有＋共有 Bot 一覧 */
 	list: () => api.get<BotListResponse>("/api/bots", USER),
 
+	/** GET /api/bots?botId= — 一覧と同じ形で、指定した Bot だけ（見えない Bot なら空） */
+	find: (botId: string) =>
+		api.get<BotListResponse>("/api/bots", { ...USER, query: { botId } }),
+
 	/** POST /api/bots — Bot 作成 */
 	create: (body: {
 		name: string;

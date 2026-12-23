@@ -57,7 +57,15 @@ describe("bot endpoint contracts", () => {
 		);
 		expect(botAttributeApi.syncDiscord).toBe(botApi.syncDiscord);
 		expect(botAttributeApi.updateBotProfile).toBe(botApi.updateProfile);
-		expect(botAttributeApi.botList).toBe(botApi.list);
+		expect(botAttributeApi.findBot).toBe(botApi.find);
+	});
+
+	it("asks for a single bot by an explicit bot ID", () => {
+		botApi.find("shared-bot");
+		expect(api.get).toHaveBeenCalledWith("/api/bots", {
+			scope: "user",
+			query: { botId: "shared-bot" },
+		});
 	});
 
 	it("retains the pending filter and explicit bot ID", () => {
