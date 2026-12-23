@@ -20,34 +20,30 @@ class PhoneWearService : WearableListenerService() {
     override fun onMessageReceived(event: MessageEvent) {
         when (event.path) {
             WearPaths.CHAT_SEND -> {
-                val request = WatchLink.decode(WatchChatRequest.serializer(), event.data) ?: return
+                val request = WearCodec.decode(WatchChatRequest.serializer(), event.data) ?: return
                 if (request.text.isBlank()) return
                 WatchChatWorker.enqueue(this, event.sourceNodeId, request.copy(text = request.text.trim().take(MAX_INPUT_CHARS)))
             }
-            WearPaths.ALARM_DISMISS -> {
-                val ref = WatchLink.decode(WatchAlarmRef.serializer(), event.data) ?: return
-                if (AlarmRingService.ringing.value?.id == ref.id) {
-                    // 鳴っている間は前景サービスが動いているので、バックグラウンドからでもサービスへ届けられる。
-                    runCatching { AlarmRingService.dismiss(this) }
-                } else {
-                    // もう止まっている（スマホで止めた等）。時計の画面を閉じさせる。
-                    WatchLink.alarmStopped(this, ref.id)
-                }
-            }
-            WearPaths.ALARM_SNOOZE -> {
-                val ref = WatchLink.decode(WatchAlarmRef.serializer(), event.data) ?: return
-                if (AlarmRingService.ringing.value?.id == ref.id) {
-                    runCatching { AlarmRingService.snooze(this, ref.id) }
-                } else {
-                    WatchLink.alarmStopped(this, ref.id)
-                }
-            }
+            WearPaths.ALARM_DISMISS -> onAlarmAction(event) { AlarmRingService.dismiss(this) }
+            WearPaths.ALARM_SNOOZE -> onAlarmAction(event) { id -> AlarmRingService.snooze(this, id) }
             WearPaths.STATUS_REQUEST -> runBlocking {
                 withTimeoutOrNull(STATUS_BUDGET_MS) {
                     val status = currentStatus()
-                    WatchLink.send(this@PhoneWearService, event.sourceNodeId, WearPaths.STATUS, WatchLink.encode(PhoneStatus.serializer(), status))
+                    WatchLink.send(this@PhoneWearService, event.sourceNodeId, WearPaths.STATUS, WearCodec.encode(PhoneStatus.serializer(), status))
                 }
             }
+        }
+    }
+
+    /** 時計で押された停止・スヌーズ。鳴っていれば [action]（引数はアラームの ID）を行う。 */
+    private fun onAlarmAction(event: MessageEvent, action: (Long) -> Unit) {
+        val id = WearCodec.decode(WatchAlarmRef.serializer(), event.data)?.id ?: return
+        if (AlarmRingService.ringing.value?.id == id) {
+            // 鳴っている間は前景サービスが動いているので、バックグラウンドからでもサービスへ届けられる。
+            runCatching { action(id) }
+        } else {
+            // もう止まっている（スマホで止めた等）。時計の画面を閉じさせる。
+            WatchLink.alarmStopped(this, id)
         }
     }
 

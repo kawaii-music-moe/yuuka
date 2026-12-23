@@ -23,6 +23,8 @@ import androidx.wear.compose.material.ChipDefaults
 import androidx.wear.compose.material.Icon
 import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Text
+import moe.kawaiimusic.agentdesk.wear.PhoneStatus
+import moe.kawaiimusic.agentdesk.wear.WearPaths
 
 /** ホーム。スマホの状態を出し、モードを選ぶ。 */
 @Composable

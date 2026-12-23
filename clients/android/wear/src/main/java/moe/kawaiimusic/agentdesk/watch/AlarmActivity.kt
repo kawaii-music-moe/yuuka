@@ -12,6 +12,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.wear.compose.material.MaterialTheme
+import moe.kawaiimusic.agentdesk.wear.WatchAlarm
+import moe.kawaiimusic.agentdesk.wear.WearCodec
 
 /**
  * スマホで鳴っているアラームの画面（画面が消えていても出る）。停止・スヌーズはスマホのアラームにも効く。
@@ -95,7 +97,7 @@ class AlarmActivity : ComponentActivity() {
 
     private fun restoreFrom(intent: Intent?) {
         val json = intent?.getStringExtra(EXTRA_ALARM) ?: return
-        decodeText(WatchAlarm.serializer(), json)?.let(WatchAlarms::restore)
+        WearCodec.decodeText(WatchAlarm.serializer(), json)?.let(WatchAlarms::restore)
     }
 
     companion object {
@@ -108,6 +110,6 @@ class AlarmActivity : ComponentActivity() {
 
         fun intent(context: Context, alarm: WatchAlarm? = null): Intent = Intent(context, AlarmActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .apply { if (alarm != null) putExtra(EXTRA_ALARM, encodeText(WatchAlarm.serializer(), alarm)) }
+            .apply { if (alarm != null) putExtra(EXTRA_ALARM, WearCodec.encodeText(WatchAlarm.serializer(), alarm)) }
     }
 }

@@ -4,6 +4,10 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import moe.kawaiimusic.agentdesk.wear.WatchAlarm
+import moe.kawaiimusic.agentdesk.wear.WatchAlarmRef
+import moe.kawaiimusic.agentdesk.wear.WearCodec
+import moe.kawaiimusic.agentdesk.wear.WearPaths
 
 /** 画面と通知に出すアラームの名前（名前が無ければ「アラーム」）。 */
 internal val WatchAlarm.displayLabel: String
@@ -49,7 +53,7 @@ object WatchAlarms {
             return
         }
         val app = context.applicationContext
-        PhoneLink.sendDetached(app, action.path, encode(WatchAlarmRef.serializer(), WatchAlarmRef(alarm.id))) { sent ->
+        PhoneLink.sendDetached(app, action.path, WearCodec.encode(WatchAlarmRef.serializer(), WatchAlarmRef(alarm.id))) { sent ->
             if (!sent) WatchNotifications.error(app, "スマホに届きませんでした。スマホのアラームを止めてください。")
             done()
         }

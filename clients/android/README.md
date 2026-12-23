@@ -54,7 +54,7 @@ PWA との違いはプラットフォーム由来のものだけです。
 [`wear/`](wear) は Wear OS 用のクライアントです（Kotlin + Compose for Wear OS・Wear OS 3 以降）。時計はサーバーに直接つながず、
 トークンも持ちません。スマホのこのアプリと **Wearable Data Layer**（`MessageClient`）でやり取りし、ログイン・エージェントの選択・
 API の呼び出しはすべてスマホ側で行います（Data Layer は同じパッケージ名・同じ署名鍵のアプリ同士にしか届かない）。
-メッセージの形は `app/…/wear/WearProtocol.kt` と `wear/…/watch/WearProtocol.kt`（同じ内容に揃える）。
+メッセージの形と JSON の変換は [`wear-protocol/`](wear-protocol) の 1 つのソースにあり、スマホと時計の両方のアプリがそのままコンパイルします。
 
 | 機能 | 内容 |
 |---|---|
@@ -124,7 +124,7 @@ app/src/main/java/moe/kawaiimusic/agentdesk/
 ├─ device/        端末連携（FCM の受信 PushService・宛先の登録 PushRegistration・イベントの処理・通知・位置情報）
 ├─ alarm/         アラーム（保存と登録・鳴動サービス・停止／スヌーズの画面）
 ├─ voice/         読み上げ文の整形・サーバー TTS・端末の読み上げ・音声認識・ハンズフリーの状態遷移
-├─ wear/          時計との通信（PhoneWearService・WatchChatWorker・WearProtocol）
+├─ wear/          時計との通信（PhoneWearService・WatchChatWorker・WatchLink）
 ├─ ui/            AppRoot（= App.vue のセッション確認）、LoginScreen、AppShell（ヘッダー + サイドバー AppSidebar）、
 │                 AgentNavHost / Navigation（画面の一覧と遷移）
 ├─ ui/screens/    各画面（= clients/pwa/src/pages/*）。大きい画面は状態と部品をファイルに分ける
@@ -137,8 +137,10 @@ wear/src/main/java/moe/kawaiimusic/agentdesk/watch/
 ├─ MainActivity・HomeScreen・ChatScreen・AlarmScreen  画面
 ├─ WatchChatViewModel・ChatState                      会話の状態
 ├─ WatchBus・WatchListenerService・PhoneLink          スマホとの通信（受け取った返事を画面か通知へ振り分ける）
-├─ WatchAlarms・AlarmVibrator・WatchNotifications     アラーム・振動・通知
-└─ WearProtocol・WearCodec                            メッセージの形（スマホ側と同じ内容）と JSON の変換
+└─ WatchAlarms・AlarmVibrator・WatchNotifications     アラーム・振動・通知
+
+wear-protocol/src/main/java/moe/kawaiimusic/agentdesk/wear/
+└─ WearProtocol・WearCodec  スマホと時計のメッセージの形と JSON の変換（:app と :wear の両方がコンパイルする）
 ```
 
 PWA 側の API 契約（`clients/pwa/src/api/contracts.ts`・`models.ts`）を変更したら、`data/Contracts.kt`・`data/Models.kt`
