@@ -8,7 +8,6 @@ import type {
 	AssistantGuild,
 	AssistantMember,
 	GuildOptionItem,
-	GuildOptionsResp,
 } from "../config/configTypes";
 import { guildLabel, guildOptions } from "../config/configTypes";
 import AddButton from "./AddButton.svelte";
@@ -19,6 +18,7 @@ import {
 	NO_GUILD_MESSAGE,
 	submitListChange,
 } from "./discordUtils";
+import { loadGuildOptions } from "./guildOptionsCache";
 import OptionCombobox from "./OptionCombobox.svelte";
 
 interface Props {
@@ -51,9 +51,7 @@ $effect(() => {
 
 async function loadOptions(guildId: string) {
 	try {
-		const res = (await botAttributeApi.guildOptions(botId, {
-			guildId,
-		})) as GuildOptionsResp;
+		const res = await loadGuildOptions(botId, guildId);
 		if (!res.success) {
 			memberOptions = [];
 			available = false;
