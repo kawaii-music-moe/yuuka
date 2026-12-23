@@ -494,6 +494,20 @@ fn yaml_string(yaml: &Mapping, key: &str) -> Option<String> {
     }
 }
 
+/// 環境変数のスイッチが入っているか。`1` / `true` / `yes`（大小と前後の空白は無視）だけを有効とみなし、
+/// 未設定とほかの値は無効にする。設定ファイルより前に決まる起動時のゲート（`YUUKA_RUST_CRON` など）に使う。
+#[must_use]
+pub fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| is_flag_on(&v))
+}
+
+fn is_flag_on(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes"
+    )
+}
+
 /// 空文字を `None` に畳む（Node は "" を返すが、Rust は「未設定」を Option で表現）。
 fn non_empty(v: Option<String>) -> Option<String> {
     v.filter(|s| !s.is_empty())
@@ -570,13 +584,23 @@ fn parse_ip_list(field: &'static str, raw: Option<&str>) -> Result<Vec<IpAddr>, 
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, RegistrationMode};
+    use super::{is_flag_on, Config, RegistrationMode};
     use std::io::Write;
 
     fn write_yaml(body: &str) -> tempfile::NamedTempFile {
         let mut f = tempfile::NamedTempFile::new().expect("tmp");
         f.write_all(body.as_bytes()).expect("write");
         f
+    }
+
+    #[test]
+    fn env_flag_accepts_only_explicit_on_values() {
+        for on in ["1", "true", "TRUE", " yes "] {
+            assert!(is_flag_on(on), "{on:?}");
+        }
+        for off in ["", "0", "false", "on", "2", "はい"] {
+            assert!(!is_flag_on(off), "{off:?}");
+        }
     }
 
     #[test]

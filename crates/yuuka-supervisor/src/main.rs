@@ -1006,18 +1006,14 @@ async fn rotate_secret_if_requested(db: &Db, cfg: &Config) -> Result<(), String>
 /// Rust cron 常駐サービスを起動するか（strangler カットオーバーの env ゲート）。
 /// `YUUKA_RUST_CRON` が `1`/`true`/`yes`（大小無視）のときのみ有効。
 fn rust_cron_enabled() -> bool {
-    std::env::var("YUUKA_RUST_CRON")
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    yuuka_core::config::env_flag("YUUKA_RUST_CRON")
 }
 
 /// Rust Discord ゲートウェイ（各テナントの Shard poll ループ）を起動するか（strangler カットオーバーの
 /// env ゲート）。`YUUKA_RUST_DISCORD` が `1`/`true`/`yes`（大小無視）のときのみ有効。無効時も REST 送信
 /// （登録 DM・通知）は messenger 経由で機能する（gateway 二重接続＝二重応答のみを避ける）。
 fn rust_discord_enabled() -> bool {
-    std::env::var("YUUKA_RUST_DISCORD")
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    yuuka_core::config::env_flag("YUUKA_RUST_DISCORD")
 }
 
 /// web サーバを [`SupervisedService`] 化する（絶対制約2: panic 隔離＋バックオフ再起動）。
