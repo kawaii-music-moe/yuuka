@@ -54,16 +54,13 @@ pub async fn build_context_note_section(db: &Db, user_id: &str, bot_id: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use yuuka_db::map_sqlite;
+    use yuuka_test_support::TestDb;
 
-    async fn open_db() -> (Db, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("tmp");
-        let path = dir.path().join("t.db");
-        // P0-4: Rust は存在しない DB を作らないため空ファイルを先に作る（Db::open が migrations 実行）。
-        drop(rusqlite::Connection::open(&path).expect("create empty"));
-        let db = Db::open(Path::new(&path)).expect("open db");
-        (db, dir)
+    async fn open_db() -> (Db, TestDb) {
+        let test_db = TestDb::migrated();
+        let db = test_db.db();
+        (db, test_db)
     }
 
     // テスト専用の直接 INSERT ヘルパー（`title` 列なし・LLM 注入テスト用）。

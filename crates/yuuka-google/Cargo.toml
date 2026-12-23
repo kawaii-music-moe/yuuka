@@ -26,6 +26,7 @@ zip.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 
 [lints]

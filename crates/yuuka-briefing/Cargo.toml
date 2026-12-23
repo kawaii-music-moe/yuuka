@@ -27,7 +27,6 @@ tracing.workspace = true             # RSS のリダイレクト拒否などを�
 
 [dev-dependencies]
 yuuka-test-support.workspace = true
-tempfile.workspace = true
 tower.workspace = true
 yuuka-web = { workspace = true, features = ["test-support"] }
 

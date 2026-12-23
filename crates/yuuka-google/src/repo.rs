@@ -571,11 +571,9 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
 
-    async fn open_db() -> (Db, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("g.db");
-        drop(rusqlite::Connection::open(&path).unwrap());
-        let db = Db::open(&path).unwrap();
+    async fn open_db() -> (Db, yuuka_test_support::TestDb) {
+        let test_db = yuuka_test_support::TestDb::migrated();
+        let db = test_db.db();
         db.writer
             .transaction(|tx| {
                 tx.execute_batch(
@@ -595,7 +593,7 @@ mod tests {
             })
             .await
             .unwrap();
-        (db, dir)
+        (db, test_db)
     }
 
     #[tokio::test]
