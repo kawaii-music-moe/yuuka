@@ -29,7 +29,9 @@ pub use config::WebConfig;
 pub use error::{ApiError, DomainError};
 pub use extract::ScopedJson;
 pub use scope::{has_bot_access, resolve_scope, ScopeError};
-pub use settings::{get_system_setting, public_legal_urls};
+pub use settings::{
+    get_system_setting, public_legal_urls, read_system_setting, write_system_setting,
+};
 pub use state::{AppState, Db};
 pub use static_files::{
     mount_pwa, mount_static, mount_tts_models, ADMIN_PREFIX, TTS_MODELS_PREFIX,

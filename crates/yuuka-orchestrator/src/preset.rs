@@ -7,8 +7,8 @@
 
 use rusqlite::params;
 use yuuka_core::{CapabilitySet, DbError};
-use yuuka_db::{execute_changed, map_sqlite};
-use yuuka_web::Db;
+use yuuka_db::execute_changed;
+use yuuka_web::{read_system_setting, write_system_setting, Db};
 
 /// プリセットの内部 ID（Node `BotPresetId`・固定・表示名のみ変更可）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +104,7 @@ pub async fn apply_bot_preset(db: &Db, bot_id: &str, preset: BotPresetId) -> Res
 /// 読み取り失敗時 [`DbError`]。
 pub async fn preset_display_name(db: &Db, preset: BotPresetId) -> Result<String, DbError> {
     let key = display_name_key(preset);
-    Ok(get_system_setting(db, &key)
+    Ok(read_system_setting(db, &key)
         .await?
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| preset.default_display_name().to_owned()))
@@ -125,7 +125,7 @@ pub async fn set_preset_display_name(
     } else {
         trimmed.chars().take(50).collect::<String>()
     };
-    set_system_setting(db, &display_name_key(preset), &value).await
+    write_system_setting(db, &display_name_key(preset), &value).await
 }
 
 /// UI 用プリセット 1 件（Node `listPresets` の要素）。
@@ -154,41 +154,6 @@ pub async fn list_presets(db: &Db) -> Result<Vec<PresetView>, DbError> {
 
 fn display_name_key(preset: BotPresetId) -> String {
     format!("preset_display_name:{}", preset.as_str())
-}
-
-/// `system_settings` の 1 値を読む（未登録は `None`・Node `getSystemSetting`）。
-pub(crate) async fn get_system_setting(db: &Db, key: &str) -> Result<Option<String>, DbError> {
-    let key = key.to_owned();
-    db.read
-        .read(move |conn| {
-            conn.query_row(
-                "SELECT value FROM system_settings WHERE key = ?1",
-                params![key],
-                |r| r.get::<_, String>(0),
-            )
-            .map(Some)
-            .or_else(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                other => Err(map_sqlite(other)),
-            })
-        })
-        .await
-}
-
-/// `system_settings` を upsert する（Node `setSystemSetting`＝`INSERT OR REPLACE`）。
-pub(crate) async fn set_system_setting(db: &Db, key: &str, value: &str) -> Result<(), DbError> {
-    let (key, value) = (key.to_owned(), value.to_owned());
-    db.writer
-        .transaction(move |tx| {
-            tx.execute(
-                "INSERT OR REPLACE INTO system_settings (key, value, updated_at) \
-                 VALUES (?1, ?2, datetime('now','localtime'))",
-                params![key, value],
-            )
-            .map_err(map_sqlite)?;
-            Ok(())
-        })
-        .await
 }
 
 #[cfg(test)]

@@ -281,16 +281,7 @@ async fn recent_context_with_floor(
     let (user_id, bot_id, source) = (user_id.to_owned(), bot_id.to_owned(), source.to_owned());
     db.read
         .read(move |conn| {
-            // floor（無ければ 0・非数値も 0）。
-            let floor: i64 = query_opt(
-                conn,
-                "SELECT value FROM system_settings WHERE key = ?1",
-                params![floor_key],
-                |r| r.get::<_, String>(0),
-            )?
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(0);
-
+            let floor = context_floor::read(conn, &floor_key)?;
             query_all(
                 conn,
                 "SELECT role, content FROM ( \
@@ -1043,14 +1034,7 @@ pub async fn reply_chain(
             let floor: i64 = if guild_id.is_some() {
                 0
             } else {
-                query_opt(
-                    conn,
-                    "SELECT value FROM system_settings WHERE key = ?1",
-                    params![floor_key],
-                    |r| r.get::<_, String>(0),
-                )?
-                .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(0)
+                context_floor::read(conn, &floor_key)?
             };
             let mut stmt = conn
                 .prepare(

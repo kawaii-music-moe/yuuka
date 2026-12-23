@@ -17,7 +17,7 @@ use yuuka_core::text::parse_int_prefix;
 use yuuka_core::WebError;
 use yuuka_web::error::{bad_request, not_found, status_json};
 use yuuka_web::response::{json_ok, ok_message};
-use yuuka_web::{AdminUser, ApiError, Db};
+use yuuka_web::{read_system_setting, write_system_setting, AdminUser, ApiError, Db};
 
 use crate::dto::{
     AuditQuery, BotIdInput, RoleInput, SystemSettingsInput, TargetUserInput, TokenInput,
@@ -66,9 +66,9 @@ pub(crate) async fn system_settings_get(
     Extension(rt): Extension<Arc<AdminRuntime>>,
     State(db): State<Db>,
 ) -> Result<Response, ApiError> {
-    let privacy = non_empty(repo::get_system_setting(&db, "privacy_policy_url").await?)
+    let privacy = non_empty(read_system_setting(&db, "privacy_policy_url").await?)
         .unwrap_or_else(|| rt.privacy_policy_url.clone());
-    let terms = non_empty(repo::get_system_setting(&db, "terms_url").await?)
+    let terms = non_empty(read_system_setting(&db, "terms_url").await?)
         .unwrap_or_else(|| rt.terms_url.clone());
     Ok(json_ok(json!({
         "success": true,
@@ -101,8 +101,8 @@ pub(crate) async fn system_settings_set(
     if !is_valid_setting_url(&terms) {
         return Ok(bad_request("無効な利用規約のURL形式です。"));
     }
-    repo::set_system_setting(&db, "privacy_policy_url", &privacy).await?;
-    repo::set_system_setting(&db, "terms_url", &terms).await?;
+    write_system_setting(&db, "privacy_policy_url", &privacy).await?;
+    write_system_setting(&db, "terms_url", &terms).await?;
     Ok(ok_message("システム設定を保存しました。"))
 }
 
