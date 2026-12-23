@@ -19,13 +19,25 @@ type FetchEvent = {
 	waitUntil(promise: Promise<unknown>): void;
 };
 
-/** sw.js を新しい環境で読み込む。Cache Storage と fetch は記録付きの偽物にする。 */
-function loadWorker(network: (url: string) => Promise<Response>) {
+type FakeWindow = {
+	url: string;
+	focused?: boolean;
+	messages: unknown[];
+};
+
+/** sw.js を新しい環境で読み込む。Cache Storage・fetch・通知は記録付きの偽物にする。 */
+function loadWorker(
+	network: (url: string) => Promise<Response>,
+	windows: FakeWindow[] = [],
+) {
 	const stores = new Map<string, Map<string, Response>>();
 	const keyOf = (key: string | FakeRequest) =>
 		new URL(typeof key === "string" ? key : key.url, ORIGIN).href;
 	const listeners = new Map<string, (event: unknown) => void>();
 	const fetched: string[] = [];
+	const sent: { method: string; body: unknown }[] = [];
+	const shown: { title: string; options: Record<string, unknown> }[] = [];
+	const opened: string[] = [];
 	const context = createContext({
 		URL,
 		Response,
@@ -34,7 +46,27 @@ function loadWorker(network: (url: string) => Promise<Response>) {
 			addEventListener: (type: string, listener: (event: unknown) => void) =>
 				listeners.set(type, listener),
 			skipWaiting: () => undefined,
-			clients: { claim: async () => undefined },
+			clients: {
+				claim: async () => undefined,
+				matchAll: async () =>
+					windows.map((window) => ({
+						url: window.url,
+						postMessage: (message: unknown) => window.messages.push(message),
+						focus: async () => {
+							window.focused = true;
+						},
+					})),
+				openWindow: async (url: string) => opened.push(url),
+			},
+			registration: {
+				showNotification: async (
+					title: string,
+					options: Record<string, unknown>,
+				) => shown.push({ title, options }),
+				pushManager: {
+					subscribe: async () => ({ endpoint: "https://push.test/renewed" }),
+				},
+			},
 		},
 		caches: {
 			keys: async () => [...stores.keys()],
@@ -63,7 +95,17 @@ function loadWorker(network: (url: string) => Promise<Response>) {
 				return undefined;
 			},
 		},
-		fetch: (request: FakeRequest) => {
+		fetch: (
+			request: FakeRequest | string,
+			init?: { method: string; body: string },
+		) => {
+			if (typeof request === "string") {
+				sent.push({
+					method: init?.method ?? "GET",
+					body: JSON.parse(init?.body ?? "null"),
+				});
+				return network(request);
+			}
 			fetched.push(request.url);
 			return network(request.url);
 		},
@@ -93,7 +135,17 @@ function loadWorker(network: (url: string) => Promise<Response>) {
 		return response;
 	}
 
-	return { sw, stores, fetched, dispatch };
+	/** push・notificationclick などのイベントを流し、`waitUntil` の処理が終わるまで待つ。 */
+	async function emit(type: string, event: Record<string, unknown>) {
+		const waits: Promise<unknown>[] = [];
+		listeners.get(type)?.({
+			...event,
+			waitUntil: (promise: Promise<unknown>) => waits.push(promise),
+		});
+		await Promise.all(waits);
+	}
+
+	return { sw, stores, fetched, dispatch, emit, sent, shown, opened };
 }
 
 /** ブラウザの fetch が返す同一オリジンの応答（type が basic）。 */
@@ -237,5 +289,78 @@ describe("sw.js fetch handler", () => {
 		);
 		assert.equal(response, undefined);
 		assert.equal(worker.fetched.length, 0);
+	});
+});
+
+describe("sw.js push notifications", () => {
+	const load = (windows?: FakeWindow[]) =>
+		loadWorker(async () => basicResponse("{}"), windows);
+	const click = (url: string) => ({
+		notification: { close: () => undefined, data: { url } },
+	});
+	// vm の中で作られたオブジェクトはプロトタイプが違うので、JSON にして比べる。
+	const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+
+	it("shows the notification and links it to the agent's chat", async () => {
+		const worker = load();
+		const payload = { title: "予定", body: "10:00 から会議", agent: "bot a&b" };
+		await worker.emit("push", {
+			data: { text: () => JSON.stringify({ ...payload, tag: "t1" }) },
+		});
+		assert.deepEqual(plain(worker.shown), [
+			{
+				title: "予定",
+				options: {
+					body: "10:00 から会議",
+					tag: "t1",
+					data: { url: "/chat?agent=bot%20a%26b" },
+				},
+			},
+		]);
+	});
+
+	it("still shows something for an empty or broken message", async () => {
+		const worker = load();
+		await worker.emit("push", { data: null });
+		await worker.emit("push", { data: { text: () => "not json" } });
+		await worker.emit("push", {
+			data: { text: () => '{"title":1,"agent":null}' },
+		});
+		assert.equal(worker.shown.length, 3);
+		for (const { title, options } of plain(worker.shown)) {
+			assert.equal(title, "Yuuka");
+			assert.equal(options.data.url, "/chat");
+		}
+	});
+
+	it("reuses an open PWA window but not the admin app", async () => {
+		const admin = { url: `${ORIGIN}/manage/bots`, messages: [] };
+		const onlyAdmin = load([admin]);
+		await onlyAdmin.emit("notificationclick", click("/chat?agent=b"));
+		assert.deepEqual(onlyAdmin.opened, ["/chat?agent=b"]);
+
+		const pwa: FakeWindow = { url: `${ORIGIN}/todo`, messages: [] };
+		const worker = load([admin, pwa]);
+		await worker.emit("notificationclick", click("/chat?agent=b"));
+		assert.deepEqual(worker.opened, []);
+		assert.equal(pwa.focused, true);
+		assert.deepEqual(plain(pwa.messages), [
+			{ type: "open-notification", url: "/chat?agent=b" },
+		]);
+		assert.deepEqual(admin.messages, []);
+	});
+
+	it("registers the new endpoint when the browser replaces the subscription", async () => {
+		const worker = load();
+		await worker.emit("pushsubscriptionchange", {
+			oldSubscription: {
+				endpoint: "https://push.test/old",
+				options: { applicationServerKey: new ArrayBuffer(65) },
+			},
+		});
+		assert.deepEqual(plain(worker.sent), [
+			{ method: "POST", body: { endpoint: "https://push.test/renewed" } },
+			{ method: "DELETE", body: { endpoint: "https://push.test/old" } },
+		]);
 	});
 });

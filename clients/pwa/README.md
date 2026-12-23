@@ -84,6 +84,8 @@ VITE_API_TARGET=http://localhost:8787 VITE_PWA_DEV_SERVER=http://localhost:5173 
 
 `public/sw.js` はハッシュ付きの `/assets/` を cache-first、manifest とアイコンを stale-while-revalidate で扱い、画面の HTML は常にネットワークを優先します。キャッシュ名には本番ビルド時に Vite プラグインが求めたビルド ID が入り、新しいビルドが有効になると古いキャッシュを消します。`.wasm` は Cache Storage に入れません。
 
+プッシュ通知（Web Push）も `sw.js` で表示します。通知をタップすると、開いている PWA があればその画面を、無ければ新しい画面を、通知を出したエージェントのチャットで開きます。登録と設定は `src/api/push.ts` と設定画面の「プッシュ通知」（`src/components/PushSettings.vue`）です。サーバー側は [docs/design/web_push.md](../../docs/design/web_push.md) を参照してください。モックは登録の API だけを返し、通知は送りません。
+
 ## ビルドと配信
 
 repo ルートで `pnpm build:pwa` を実行すると、`clients/pwa` をビルド（依存が無ければ `npm ci` を先に実行）し、出力を `dist/public/pwa` へ配置します。バックエンドは `dist/public/pwa` があれば PWA を `/` で配信します（`crates/yuuka-supervisor/src/main.rs`）。本番は `deploy/prod/deploy-develop.sh` が同じ場所へ配置します。

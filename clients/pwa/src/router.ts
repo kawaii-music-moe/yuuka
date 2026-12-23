@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from "vue-router";
+import { selectKnownAgent } from "./api/agents";
 
-export default createRouter({
+const router = createRouter({
 	history: createWebHistory(import.meta.env.BASE_URL),
 	routes: [
 		// ホーム画面は置かず、開いたらチャットを出す（ログイン後の戻り先 `/` もここに着く）。
@@ -57,3 +58,13 @@ export default createRouter({
 		},
 	],
 });
+
+// 通知から開いたとき（`/chat?agent=<Bot の ID>`）は、その通知を出したエージェントに切り替える。
+router.beforeEach((to) => {
+	const { agent, ...query } = to.query;
+	if (agent === undefined) return true;
+	if (typeof agent === "string") selectKnownAgent(agent);
+	return { path: to.path, query, replace: true };
+});
+
+export default router;

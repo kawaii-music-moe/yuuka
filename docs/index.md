@@ -26,6 +26,7 @@ docs/
 │   ├── self_hosting.md                     ← セルフホスト化の設計（ログイン・配布・上限・TZ・バックアップ。提案）
 │   ├── bundled_login.md                    ← 同梱ログインの設計（提案のみ・未実装）
 │   ├── optional_discord.md                 ← Discord 連携の任意化（内部ユーザー ID・招待制・Web 通知。実装済み）
+│   ├── web_push.md                         ← PWA のプッシュ通知（Web Push。実装済み）
 │   ├── settings-restructure.md             ← 管理画面の設定の構成（実装済み）
 │   ├── memory_retention.md                 ← 会話記憶（シナプス）の評価と選別（入口フィルタ・LLM 評価・忘却。段階 1〜5 実装済み）
 │   ├── mcp_standard_protocol.md            ← MCP を標準仕様どおりに使う（OAuth 2.1・MCP Apps。実装済み）
@@ -43,12 +44,13 @@ docs/
 | **現行アーキテクチャを図で把握する（HTML）** | [architecture-current.html](architecture-current.html) |
 | プロジェクト全体像・どのファイルを触ればよいか | [project_overview.md](project_overview.md) |
 | Node → Rust の機能欠落・重複と全API/会話ツールの対応表 | [機能差分・重複の棚卸し（2026-10-08）](audits/2026-10-08-feature-parity.md) |
-| 現行の実装（バックエンド）・DB スキーマ | `crates/`（クレート一覧は [../Cargo.toml](../Cargo.toml)）/ `crates/yuuka-db/migrations/`（V17 baseline〜V48） |
+| 現行の実装（バックエンド）・DB スキーマ | `crates/`（クレート一覧は [../Cargo.toml](../Cargo.toml)）/ `crates/yuuka-db/migrations/`（V17 baseline〜V50） |
 | リリースごとの変更点・更新時の注意 / リリースの手順 | [../CHANGELOG.md](../CHANGELOG.md) / [../CONTRIBUTING.md](../CONTRIBUTING.md#リリース) |
 | ローカルセットアップ・本番デプロイ（systemd）・機能一覧 | [guide/setup.md](guide/setup.md) / [guide/deployment.md](guide/deployment.md) / [guide/features.md](guide/features.md) |
 | PWA クライアント（Vue）の開発手順 | [../clients/pwa/README.md](../clients/pwa/README.md) |
 | Android / Wear OS クライアントの機能・開発・配布 | [../clients/android/README.md](../clients/android/README.md) |
 | Android アプリへの通知（FCM）の設定 | [guide/android_fcm.md](guide/android_fcm.md) |
+| PWA のプッシュ通知（Web Push）の使い方と設計 | [guide/setup.md](guide/setup.md#pwa-のプッシュ通知web-push) / [design/web_push.md](design/web_push.md) |
 | CI（PR 検証）の対象と運用 | [../CONTRIBUTING.md](../CONTRIBUTING.md#ci) / [guide/pr-validation.md](guide/pr-validation.md) |
 | Discord を使わない構成と、利用者 ID・招待制・Web 通知の設計 | [guide/setup.md](guide/setup.md#discord-を使わずに立てる最小構成) / [design/optional_discord.md](design/optional_discord.md) |
 | 管理画面の設定の構成（どの設定がどこにあるか） | [design/settings-restructure.md](design/settings-restructure.md) |
@@ -74,7 +76,7 @@ docs/
 
 ### 1. 現行の実装（一次情報）
 - **バックエンド**: `crates/`（Rust workspace。クレート構成は [../Cargo.toml](../Cargo.toml)、各クレートの役割は [project_overview.md](project_overview.md) §5）。
-- **DB スキーマ**: `crates/yuuka-db/migrations/`（`V17__baseline.sql` ＋ `V18`〜`V48` の前方専用マイグレーション）。
+- **DB スキーマ**: `crates/yuuka-db/migrations/`（`V17__baseline.sql` ＋ `V18`〜`V50` の前方専用マイグレーション）。
 - **管理画面 / PWA / Android**: `frontend/`（Svelte 5 + Vite）/ `clients/pwa/`（Vue 3 + Vite）/ `clients/android/`（Kotlin。時計用は `wear/`）。
 - **セットアップ・運用**: [guide/setup.md](guide/setup.md) / [guide/deployment.md](guide/deployment.md)。
 

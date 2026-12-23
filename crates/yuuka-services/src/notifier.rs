@@ -124,7 +124,7 @@ impl DefaultTargetNotifier {
 #[async_trait]
 impl Notifier for DefaultTargetNotifier {
     async fn send(&self, notification: Notification) -> bool {
-        // 届けられた通知は Android アプリ（FCM で起こす）とチャット画面にも出す。配信に失敗した通知は
+        // 届けられた通知は Android アプリ（FCM で起こす）・PWA（Web Push）・チャット画面にも出す。配信に失敗した通知は
         // 呼び出し側が次 tick で再試行するので、そのたびに重ねて出さないよう、成功したときだけ積む。
         let mirror = notification.clone();
         let (delivered, device) = self.deliver(notification).await;
@@ -151,6 +151,15 @@ impl Notifier for DefaultTargetNotifier {
                 title,
                 &body,
             );
+            // PWA を閉じている人へのプッシュ通知。通知先が端末のときは、その端末だけに出すので送らない。
+            if device.is_none() {
+                yuuka_device::web_push::notify(
+                    mirror.user_id.as_str(),
+                    mirror.bot_id.as_str(),
+                    title,
+                    &body,
+                );
+            }
         }
         delivered
     }

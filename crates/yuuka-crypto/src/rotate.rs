@@ -79,6 +79,12 @@ pub const ENCRYPTED_COLUMNS: &[EncryptedColumnSpec] = &[
         user_scoped_by: None,
     },
     EncryptedColumnSpec {
+        table: "web_push_vapid",
+        key_columns: &["id"],
+        columns: ["private_key_encrypted", "private_key_iv", "private_key_tag"],
+        user_scoped_by: None,
+    },
+    EncryptedColumnSpec {
         table: "credentials",
         key_columns: &["user_id", "service_name"],
         columns: ["encrypted_password", "iv", "auth_tag"],

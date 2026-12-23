@@ -111,6 +111,7 @@ pub fn build_app(
         .merge(yuuka_persona::routes())
         .merge(briefing_routes)
         .merge(yuuka_auth::device_routes())
+        .merge(yuuka_device::web_push::routes::routes())
         .merge(member_share_routes)
         .merge(client_api_routes)
         .merge(bot_management_routes)
