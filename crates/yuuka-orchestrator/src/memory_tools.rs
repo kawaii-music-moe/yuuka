@@ -138,21 +138,19 @@ impl Tool for ForgetMemoryTool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
 
     use yuuka_core::{BotId, UserId};
+    use yuuka_test_support::TestDb;
     use yuuka_web::test_support::TEST_BOT_ID;
 
     use super::*;
     use crate::synapse_repo::{InsertArgs, STATUS_CANDIDATE, STATUS_KEPT};
 
-    async fn setup() -> (Db, Arc<Mutex<SynapseEngine>>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.db");
-        drop(rusqlite::Connection::open(&path).unwrap());
-        let db = Db::open(Path::new(&path)).unwrap();
-        let (engine, _) = SynapseEngine::boot(&path, yuuka_synapse::DEFAULT_DIM);
-        (db, Arc::new(Mutex::new(engine)), dir)
+    async fn setup() -> (Db, Arc<Mutex<SynapseEngine>>, TestDb) {
+        let test_db = TestDb::migrated();
+        let db = test_db.db();
+        let (engine, _) = SynapseEngine::boot(test_db.path(), yuuka_synapse::DEFAULT_DIM);
+        (db, Arc::new(Mutex::new(engine)), test_db)
     }
 
     async fn insert(db: &Db, user: &str, content: &str, status: &'static str) -> i64 {

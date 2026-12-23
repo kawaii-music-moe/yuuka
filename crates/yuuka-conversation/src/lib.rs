@@ -277,46 +277,38 @@ mod tests {
 
     fn seed_db() -> TestDb {
         let db = TestDb::migrated();
-        let path = db.path().to_path_buf();
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
+        db.seed_users(&["u"]);
+        let conn = db.conn();
+        // FTS トリガが張られているため message_logs への INSERT で fts も更新される。
+        let rows = [
+            (
+                "user",
+                "京都への旅行計画を立てたい",
+                "2026-07-01 10:00:00",
+                None,
+            ),
+            (
+                "assistant",
+                "旅行の日程はいつ頃ですか？",
+                "2026-07-01 10:00:05",
+                None,
+            ),
+            (
+                "user",
+                "引っ越しの見積もりを取った",
+                "2026-07-05 09:00:00",
+                None,
+            ),
+            // 他人/ギルドは対象外。
+            ("user", "旅行の写真", "2026-07-02 10:00:00", Some("999")),
+        ];
+        for (role, content, created, guild) in rows {
             conn.execute(
-                "INSERT OR IGNORE INTO users (id, username, salt) \
-                 VALUES ('u', 'u', 'x')",
-                [],
+                "INSERT INTO message_logs (user_id, bot_id, role, content, created_at, guild_id) \
+                 VALUES ('u', 'system_default', ?1, ?2, ?3, ?4)",
+                rusqlite::params![role, content, created, guild],
             )
-            .expect("seed user");
-            // FTS トリガが張られているため message_logs への INSERT で fts も更新される。
-            let rows = [
-                (
-                    "user",
-                    "京都への旅行計画を立てたい",
-                    "2026-07-01 10:00:00",
-                    None,
-                ),
-                (
-                    "assistant",
-                    "旅行の日程はいつ頃ですか？",
-                    "2026-07-01 10:00:05",
-                    None,
-                ),
-                (
-                    "user",
-                    "引っ越しの見積もりを取った",
-                    "2026-07-05 09:00:00",
-                    None,
-                ),
-                // 他人/ギルドは対象外。
-                ("user", "旅行の写真", "2026-07-02 10:00:00", Some("999")),
-            ];
-            for (role, content, created, guild) in rows {
-                conn.execute(
-                    "INSERT INTO message_logs (user_id, bot_id, role, content, created_at, guild_id) \
-                     VALUES ('u', 'system_default', ?1, ?2, ?3, ?4)",
-                    rusqlite::params![role, content, created, guild],
-                )
-                .expect("seed msg");
-            }
+            .expect("seed msg");
         }
         db
     }

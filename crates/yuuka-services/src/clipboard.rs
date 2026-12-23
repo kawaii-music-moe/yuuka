@@ -57,18 +57,9 @@ mod tests {
     use super::*;
     use crate::test_support::{ctx_null, seeded_db};
 
-    const CLIPBOARD_DDL: &str =
-        "DROP TABLE IF EXISTS clipboard_entries; CREATE TABLE clipboard_entries (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        content TEXT NOT NULL,
-        expires_at TEXT
-    );";
-
     #[tokio::test]
     async fn deletes_only_expired_entries() {
-        let (db, _dir) = seeded_db(CLIPBOARD_DDL);
+        let (db, _dir) = seeded_db(&["u"]);
         db.writer
             .execute(|conn| {
                 conn.execute_batch(

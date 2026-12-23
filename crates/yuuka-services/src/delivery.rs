@@ -80,7 +80,6 @@ impl DeliveryRunner for NotifierDeliveryRunner {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
     use yuuka_briefing::DeliveryRunner;
@@ -90,8 +89,6 @@ mod tests {
     use crate::notifier::NotifyTarget;
     use crate::test_support::RecordingNotifier;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
     /// 空ファイル → `Db::open` が実スキーマを流した DB に、2 ユーザーの定期報告を入れる
     /// （bots 行は作らないので FK は切って直接入れる）。
     ///
@@ -99,13 +96,9 @@ mod tests {
     /// - id 2: b/bot2「日報」（有効・タスク・DM）
     ///
     /// 天気・RSS は選ばず外部 HTTP を発生させない。
-    fn seed() -> (Db, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = dir.path().join(format!("delivery_{seq}.sqlite"));
-        drop(rusqlite::Connection::open(&path).expect("empty file"));
-        let db = Db::open(&path).expect("open db");
-        let conn = rusqlite::Connection::open(&path).expect("seed conn");
+    fn seed() -> (Db, yuuka_test_support::TestDb) {
+        let (db, test_db) = crate::test_support::seeded_db(&[]);
+        let conn = test_db.conn();
         conn.execute_batch(
             r#"PRAGMA foreign_keys = OFF;
              INSERT INTO users (id, username, salt) VALUES ('a', 'a', ''), ('b', 'b', '');
@@ -115,7 +108,7 @@ mod tests {
                       (2, 'b', 'bot2', '日報', 1, '0 22 * * *', 'dm', NULL, '["tasks"]');"#,
         )
         .expect("seed reports");
-        (db, dir)
+        (db, test_db)
     }
 
     fn runner(db: Db, notifier: &Arc<RecordingNotifier>) -> NotifierDeliveryRunner {

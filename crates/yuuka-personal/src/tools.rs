@@ -677,7 +677,6 @@ mod tests {
 
     use yuuka_test_support::{find_tool as find, TestDb};
 
-    use rusqlite::Connection;
     use yuuka_core::{BotId, UserId};
 
     use super::*;
@@ -687,19 +686,8 @@ mod tests {
     // マイグレーションに一任する（他ドメインのテストと同方針）。
     fn seed_db() -> TestDb {
         let db = TestDb::migrated();
-        let path = db.path().to_path_buf();
         // contacts/clipboard_entries は users への FK を張るため、対象ユーザーを先に作る。
-        {
-            let conn = Connection::open(&path).unwrap();
-            for uid in ["userA", "userB"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (id, username, salt) \
-                     VALUES (?1, ?1, 'x')",
-                    rusqlite::params![uid],
-                )
-                .unwrap();
-            }
-        }
+        db.seed_users(&["userA", "userB"]);
         db
     }
 

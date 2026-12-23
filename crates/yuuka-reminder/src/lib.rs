@@ -57,24 +57,10 @@ mod tests {
     use crate::dto::NewReminder;
     use crate::repo::ReminderRepo;
 
-    // reminders の単体fixture（V27同様、bot_id は NOT NULL・既定値なし）。
-    const REMINDERS_DDL: &str = "DROP TABLE IF EXISTS reminders; CREATE TABLE reminders (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        message TEXT NOT NULL,
-        trigger_at TEXT NOT NULL,
-        repeat_rule TEXT,
-        target_type TEXT NOT NULL DEFAULT 'dm',
-        target_id TEXT,
-        status TEXT NOT NULL DEFAULT 'pending',
-        source TEXT NOT NULL DEFAULT 'manual',
-        source_id TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );";
-
     fn seed_db() -> TestDb {
-        TestDb::with_unit_ddl(&[REMINDERS_DDL])
+        let db = TestDb::migrated();
+        db.seed_users(&["u", "userA", "userB"]);
+        db
     }
 
     /// ユーザーの既定送信先をチャンネルにする（users 表は `Db::open` のマイグレーションが作る）。
@@ -83,9 +69,8 @@ mod tests {
         db.writer
             .execute(move |conn| {
                 conn.execute(
-                    "INSERT INTO users \
-                       (id, username, salt, notify_target_type, notify_target_id) \
-                     VALUES (?1, ?1, '', 'channel', ?2)",
+                    "UPDATE users SET notify_target_type = 'channel', notify_target_id = ?2 \
+                     WHERE id = ?1",
                     rusqlite::params![user, channel_id],
                 )
                 .map_err(yuuka_db::map_sqlite)?;

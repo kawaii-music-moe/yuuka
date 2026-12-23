@@ -445,7 +445,7 @@ pub async fn record_usefulness(db: &Db, recalled: &[(i64, String)], reply: &str)
 mod tests {
     use super::*;
     use crate::synapse_repo::{InsertArgs, STATUS_CANDIDATE, STATUS_KEPT};
-    use std::path::Path;
+    use yuuka_test_support::TestDb;
 
     struct FixedLlm(Option<String>);
 
@@ -464,13 +464,11 @@ mod tests {
         }
     }
 
-    async fn setup() -> (Db, Arc<Mutex<SynapseEngine>>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.db");
-        drop(rusqlite::Connection::open(&path).unwrap());
-        let db = Db::open(Path::new(&path)).unwrap();
-        let (engine, _) = SynapseEngine::boot(&path, yuuka_synapse::DEFAULT_DIM);
-        (db, Arc::new(Mutex::new(engine)), dir)
+    async fn setup() -> (Db, Arc<Mutex<SynapseEngine>>, TestDb) {
+        let test_db = TestDb::migrated();
+        let db = test_db.db();
+        let (engine, _) = SynapseEngine::boot(test_db.path(), yuuka_synapse::DEFAULT_DIM);
+        (db, Arc::new(Mutex::new(engine)), test_db)
     }
 
     async fn candidate(db: &Db, content: &str) -> i64 {

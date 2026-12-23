@@ -168,7 +168,7 @@ mod tests {
             ticks: ticks.clone(),
             on_start: true,
         };
-        let ctx = ctx_null(crate::test_support::seeded_db("CREATE TABLE t(x)").0);
+        let ctx = ctx_null(crate::test_support::seeded_db(&[]).0);
         // 即座に ready な cancel。on-start tick 後、次の sleep へ入る前に cancel で抜ける。
         run_cron(&svc, &ctx, std::future::ready(())).await;
         assert_eq!(ticks.load(Ordering::SeqCst), 1);
@@ -181,7 +181,7 @@ mod tests {
             ticks: ticks.clone(),
             on_start: false,
         };
-        let ctx = ctx_null(crate::test_support::seeded_db("CREATE TABLE t(x)").0);
+        let ctx = ctx_null(crate::test_support::seeded_db(&[]).0);
         run_cron(&svc, &ctx, std::future::ready(())).await;
         assert_eq!(ticks.load(Ordering::SeqCst), 0);
     }

@@ -110,16 +110,6 @@ mod tests {
     use crate::test_support::{ctx_null, seeded_db};
     use yuuka_db::map_sqlite;
 
-    const TODOS_DDL: &str = "DROP TABLE IF EXISTS todos; CREATE TABLE todos (list TEXT NOT NULL DEFAULT '個人',
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT,
-        due_date TEXT, start_date TEXT, priority TEXT, tags TEXT NOT NULL DEFAULT '[]',
-        status TEXT NOT NULL DEFAULT 'open', progress INTEGER NOT NULL DEFAULT 0, parent_id INTEGER,
-        linked_payment_id INTEGER, due_reminded INTEGER NOT NULL DEFAULT 0, repeat_rule TEXT,
-        repeat_until TEXT, repeat_count INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-    );";
-
     async fn insert(ctx: &ServiceContext, sql: &str) {
         let sql = sql.to_owned();
         ctx.db
@@ -149,7 +139,7 @@ mod tests {
 
     #[tokio::test]
     async fn overdue_routine_advances_to_next_due() {
-        let (db, _dir) = seeded_db(TODOS_DDL);
+        let (db, _dir) = seeded_db(&["u"]);
         let ctx = ctx_null(db);
         // 数日前が期日の日次ルーチン（回数無制限）。cron 収束が 1000 回上限内に収まる現実的入力。
         insert(
@@ -200,7 +190,7 @@ mod tests {
 
     #[tokio::test]
     async fn last_count_ends_routine() {
-        let (db, _dir) = seeded_db(TODOS_DDL);
+        let (db, _dir) = seeded_db(&["u"]);
         let ctx = ctx_null(db);
         insert(
             &ctx,
@@ -218,7 +208,7 @@ mod tests {
 
     #[tokio::test]
     async fn next_beyond_until_ends_routine() {
-        let (db, _dir) = seeded_db(TODOS_DDL);
+        let (db, _dir) = seeded_db(&["u"]);
         let ctx = ctx_null(db);
         // 期日は数日前、終了日は昨日 → 次回（今日以降）は until を越える → 終了。
         insert(&ctx, "INSERT INTO todos (user_id,bot_id,title,due_date,repeat_rule,repeat_until) \

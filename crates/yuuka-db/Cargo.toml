@@ -22,10 +22,6 @@ refinery.workspace = true
 # の links 衝突で 0.41 と両立不可）ため、read pool は内製（tokio Semaphore + コネクション freelist +
 # spawn_blocking）とする。rusqlite の上限は refinery 0.10（<=0.41）で決まる。
 
-[features]
-# 他クレートの単体テスト用ヘルパ（`test_support`）。本番ビルドでは有効にしない。
-test-support = []
-
 [dev-dependencies]
 tempfile = "3"
 

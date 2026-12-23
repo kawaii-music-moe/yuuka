@@ -178,21 +178,13 @@ pub async fn revoke(db: &Db, id: i64, user_id: &str) -> Result<bool, yuuka_core:
 mod tests {
     use super::verify;
     use crate::sha256_hex;
+    use yuuka_test_support::TestDb;
     use yuuka_types::Role;
-    use yuuka_web::Db;
 
-    fn seed_db() -> Db {
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_auth_desktop_{}_{:?}.sqlite",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        // 実スキーマ（migrations）で作り、sk-account に紐付いた利用者を 1 件置く。
-        std::fs::File::create(&path).expect("create");
-        let db = Db::open(&path).expect("open");
-        rusqlite::Connection::open(&path)
-            .expect("seed")
+    fn seed_db() -> TestDb {
+        // sk-account に紐付いた利用者を 1 件置く。
+        let db = TestDb::migrated();
+        db.conn()
             .execute(
                 "INSERT INTO users(id, username, salt, role, sk_account_id) \
                  VALUES('123', 'alice', '00', 'admin', 'acc-123')",
@@ -298,12 +290,12 @@ mod tests {
             .await
             .unwrap();
 
-        let short = CompositeAuth::new(db.clone(), SessionStore::in_memory(), 7)
+        let short = CompositeAuth::new(db.db(), SessionStore::in_memory(), 7)
             .with_desktop_token_ttl_days(7);
         assert!(short.desktop_user("tok-30d").await.unwrap().is_none());
 
         // 既定（90 日）では有効（検証で last_used_at が now へ touch される）。
-        let default = CompositeAuth::new(db, SessionStore::in_memory(), 7);
+        let default = CompositeAuth::new(db.db(), SessionStore::in_memory(), 7);
         assert!(default.desktop_user("tok-30d").await.unwrap().is_some());
     }
 }

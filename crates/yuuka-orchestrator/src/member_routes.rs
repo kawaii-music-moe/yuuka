@@ -334,29 +334,15 @@ mod tests {
 
     fn seed_db() -> TestDb {
         let db = TestDb::migrated();
-        let path = db.path().to_path_buf();
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            for (uid, role) in [
-                ("u", "user"),
-                ("owner", "user"),
-                ("admin", "admin"),
-                ("other", "user"),
-            ] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (id, username, salt, role) \
-                     VALUES (?1, ?1, 'x', ?2)",
-                    rusqlite::params![uid, role],
-                )
-                .expect("seed user");
-            }
-            conn.execute(
-                "INSERT INTO bots (id, user_id, name, created_at) \
-                 VALUES ('b1', 'owner', 'TestBot', '2026-07-01 00:00:00')",
-                [],
-            )
-            .expect("seed bot");
-        }
+        db.seed_users(&["u", "owner", "other"]);
+        db.seed_admin("admin");
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO bots (id, user_id, name, created_at) \
+             VALUES ('b1', 'owner', 'TestBot', '2026-07-01 00:00:00')",
+            [],
+        )
+        .expect("seed bot");
         db
     }
 

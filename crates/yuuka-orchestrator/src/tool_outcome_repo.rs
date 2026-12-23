@@ -62,16 +62,12 @@ pub async fn insert_tool_outcome(db: &Db, args: InsertArgs) -> Result<i64, DbErr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use yuuka_test_support::TestDb;
 
-    async fn open_db() -> (Db, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("tmp");
-        let path = dir.path().join("t.db");
-        // Rust は存在しない DB を作らない（P0-4）。空ファイルを先に作り、`Db::open` の migrations で
-        // tool_outcomes テーブルを作らせる（synapse_repo.rs と同型）。
-        drop(rusqlite::Connection::open(&path).expect("create empty"));
-        let db = Db::open(Path::new(&path)).expect("open db");
-        (db, dir)
+    async fn open_db() -> (Db, TestDb) {
+        let test_db = TestDb::migrated();
+        let db = test_db.db();
+        (db, test_db)
     }
 
     type Row = (

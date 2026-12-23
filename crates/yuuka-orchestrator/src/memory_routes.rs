@@ -73,48 +73,22 @@ async fn remove(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::Arc;
 
-    use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tokio::sync::Mutex;
     use tower::ServiceExt;
-    use yuuka_core::AuthError;
     use yuuka_synapse::SynapseEngine;
-    use yuuka_types::{Role, SessionUser};
+    use yuuka_test_support::{user, FakeAuth, TestDb, GOOD_TOKEN};
     use yuuka_web::test_support::{seed_bot, TEST_BOT_ID};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_web::{AppState, Db, WebConfig};
 
     use crate::synapse_repo::{self, InsertArgs, STATUS_CANDIDATE, STATUS_KEPT};
 
-    struct FakeAuth(SessionUser);
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| self.0.clone()))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    fn auth(uid: &str) -> Arc<FakeAuth> {
-        Arc::new(FakeAuth(SessionUser {
-            user_id: uid.to_owned(),
-            username: uid.to_owned(),
-            role: Role::User,
-        }))
-    }
-
-    async fn setup() -> (Db, Arc<Mutex<SynapseEngine>>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.db");
-        // Rust は存在しない DB を作らない。空ファイルを作って `Db::open` の migrations に任せる。
-        drop(rusqlite::Connection::open(&path).unwrap());
-        let db = Db::open(Path::new(&path)).unwrap();
+    async fn setup() -> (Db, Arc<Mutex<SynapseEngine>>, TestDb) {
+        let test_db = TestDb::migrated();
+        let db = test_db.db();
         // 利用者 A と B がそれぞれ同じ Bot を使える（B は共有先）。
         seed_bot(&db, TEST_BOT_ID, "userA").await;
         db.writer
@@ -134,8 +108,8 @@ mod tests {
             })
             .await
             .unwrap();
-        let (engine, _) = SynapseEngine::boot(&path, yuuka_synapse::DEFAULT_DIM);
-        (db, Arc::new(Mutex::new(engine)), dir)
+        let (engine, _) = SynapseEngine::boot(test_db.path(), yuuka_synapse::DEFAULT_DIM);
+        (db, Arc::new(Mutex::new(engine)), test_db)
     }
 
     async fn insert(db: &Db, user: &str, content: &str, status: &'static str) -> i64 {
@@ -160,7 +134,9 @@ mod tests {
 
     fn app(db: &Db, engine: &Arc<Mutex<SynapseEngine>>, uid: &str) -> axum::Router {
         super::routes_with(engine.clone()).with_state(AppState::new(
-            auth(uid),
+            FakeAuth::none()
+                .session(GOOD_TOKEN, user(uid))
+                .into_backend(),
             WebConfig::default(),
             db.clone(),
         ))

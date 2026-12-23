@@ -346,22 +346,10 @@ mod tests {
 
     use super::*;
 
-    const PLAYBOOKS_DDL: &str = "DROP TABLE IF EXISTS playbooks; CREATE TABLE playbooks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        name TEXT NOT NULL,
-        title TEXT NOT NULL,
-        keywords TEXT DEFAULT '[]',
-        description TEXT DEFAULT '',
-        steps TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        UNIQUE(user_id, bot_id, name)
-    );";
-
     fn seed_db() -> TestDb {
-        TestDb::with_unit_ddl(&[PLAYBOOKS_DDL])
+        let db = TestDb::migrated();
+        db.seed_users(&["userA", "userB"]);
+        db
     }
 
     fn ctx() -> ToolContext {

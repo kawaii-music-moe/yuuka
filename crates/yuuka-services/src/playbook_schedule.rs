@@ -186,7 +186,6 @@ async fn notify(ctx: &ServiceContext, user_id: &UserId, bot_id: &BotId, content:
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
@@ -196,8 +195,6 @@ mod tests {
     use super::*;
     use crate::test_support::{ctx_full, RecordingNotifier};
     use crate::turn::PlaybookRunner;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     /// 呼び出しプロンプトを記録し、指定の結果を返す fake ランナー。
     struct FakeRunner {
@@ -221,21 +218,9 @@ mod tests {
     /// 空ファイル→マイグレーションで全表を作り、user + playbook + 有効スケジュールを仕込む。
     ///
     /// `enabled`/`with_playbook` で「無効スケジュール」「マクロ未検出」ケースを作れる。
-    fn seed(enabled: bool, with_playbook: bool) -> (Db, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = dir.path().join(format!("pb_sched_{seq}.sqlite"));
-        {
-            let conn = rusqlite::Connection::open(&path).expect("empty file");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open db");
-        let conn = rusqlite::Connection::open(&path).expect("seed conn");
-        conn.execute(
-            "INSERT INTO users (id, username, salt) VALUES ('u','u','x')",
-            [],
-        )
-        .unwrap();
+    fn seed(enabled: bool, with_playbook: bool) -> (Db, yuuka_test_support::TestDb) {
+        let (db, test_db) = crate::test_support::seeded_db(&["u"]);
+        let conn = test_db.conn();
         if with_playbook {
             conn.execute(
                 "INSERT INTO playbooks \
@@ -255,7 +240,7 @@ mod tests {
             rusqlite::params![i64::from(enabled)],
         )
         .unwrap();
-        (db, dir)
+        (db, test_db)
     }
 
     async fn run_status_and_output(db: &Db) -> Option<(String, String)> {

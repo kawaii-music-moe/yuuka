@@ -107,14 +107,6 @@ mod tests {
     use std::sync::Arc;
     use yuuka_db::map_sqlite;
 
-    const CONTACTS_DDL: &str = "DROP TABLE IF EXISTS contacts; CREATE TABLE contacts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL, name TEXT NOT NULL, birthday TEXT,
-        relationship TEXT, notes TEXT, tags TEXT NOT NULL DEFAULT '[]',
-        birthday_reminded_year INTEGER,
-        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-    );";
-
     #[test]
     fn age_note_only_with_full_year() {
         assert_eq!(age_note(Some("1990-07-10"), 2026), "（36歳になります）");
@@ -125,7 +117,7 @@ mod tests {
 
     #[tokio::test]
     async fn tomorrow_birthday_notifies_and_marks() {
-        let (db, _dir) = seeded_db(CONTACTS_DDL);
+        let (db, _dir) = seeded_db(&["u"]);
         // 「明日」の MM-DD を SQL 側で計算して birthday に埋める（実行日非依存）。
         db.writer
             .execute(|conn| {
@@ -167,7 +159,7 @@ mod tests {
 
     #[tokio::test]
     async fn already_reminded_this_year_is_skipped() {
-        let (db, _dir) = seeded_db(CONTACTS_DDL);
+        let (db, _dir) = seeded_db(&["u"]);
         let this_year = jiff::ZonedDateTime::now().year();
         db.writer
             .execute(move |conn| {

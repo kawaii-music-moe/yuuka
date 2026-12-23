@@ -119,37 +119,27 @@ mod tests {
 
     fn seed_db() -> TestDb {
         let db = TestDb::migrated();
-        let path = db.path().to_path_buf();
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            for uid in ["u", "other"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (id, username, salt) \
-                     VALUES (?1, ?1, 'x')",
-                    rusqlite::params![uid],
-                )
-                .expect("seed user");
-            }
-            // 端末2件（tok-a=本人の現在端末・tok-b=別端末）+ 他人の端末（不可視）。
-            conn.execute(
-                "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at, last_used_at) \
-                 VALUES ('u', ?1, 'MacBook', '2026-07-01 00:00:00', '2026-07-10 00:00:00')",
-                rusqlite::params![sha256_hex("tok-a")],
-            )
-            .expect("seed tok-a");
-            conn.execute(
-                "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at, last_used_at) \
-                 VALUES ('u', ?1, 'iPhone', '2026-07-05 00:00:00', NULL)",
-                rusqlite::params![sha256_hex("tok-b")],
-            )
-            .expect("seed tok-b");
-            conn.execute(
-                "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at) \
-                 VALUES ('other', ?1, 'Foreign', '2026-07-05 00:00:00')",
-                rusqlite::params![sha256_hex("tok-x")],
-            )
-            .expect("seed tok-x");
-        }
+        db.seed_users(&["u", "other"]);
+        let conn = db.conn();
+        // 端末2件（tok-a=本人の現在端末・tok-b=別端末）+ 他人の端末（不可視）。
+        conn.execute(
+            "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at, last_used_at) \
+             VALUES ('u', ?1, 'MacBook', '2026-07-01 00:00:00', '2026-07-10 00:00:00')",
+            rusqlite::params![sha256_hex("tok-a")],
+        )
+        .expect("seed tok-a");
+        conn.execute(
+            "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at, last_used_at) \
+             VALUES ('u', ?1, 'iPhone', '2026-07-05 00:00:00', NULL)",
+            rusqlite::params![sha256_hex("tok-b")],
+        )
+        .expect("seed tok-b");
+        conn.execute(
+            "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at) \
+             VALUES ('other', ?1, 'Foreign', '2026-07-05 00:00:00')",
+            rusqlite::params![sha256_hex("tok-x")],
+        )
+        .expect("seed tok-x");
         db
     }
 

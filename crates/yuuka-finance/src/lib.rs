@@ -68,20 +68,9 @@ mod tests {
     // 衝突するため、空ファイルからマイグレーションに一任する。
     fn seed_db() -> TestDb {
         let db = TestDb::migrated();
-        let path = db.path().to_path_buf();
         // 実マイグレーションは planned_payments/expenses/todos に users への FK を張るため、
         // テスト対象ユーザーを先に作る（本番は Node が users を作成済みの前提）。
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed users conn");
-            for uid in ["u", "userA", "userB", "other"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (id, username, salt) \
-                     VALUES (?1, ?1, 'x')",
-                    rusqlite::params![uid],
-                )
-                .expect("seed user");
-            }
-        }
+        db.seed_users(&["u", "userA", "userB", "other"]);
         db
     }
 

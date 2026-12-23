@@ -31,8 +31,7 @@ rusqlite.workspace = true                 # services 固有 cron SQL（clipboard
 jiff.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
-yuuka-db = { workspace = true, features = ["test-support"] }
+yuuka-test-support.workspace = true
 
 [lints]
 workspace = true
