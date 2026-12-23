@@ -9,25 +9,25 @@ import com.google.android.gms.wearable.WearableListenerService
  */
 class WatchListenerService : WearableListenerService() {
     override fun onMessageReceived(event: MessageEvent) {
+        val data = event.data
         when (event.path) {
-            WearPaths.ALARM_RING -> decode(WatchAlarm.serializer(), event.data)?.let { WatchAlarms.start(this, it) }
-            WearPaths.ALARM_STOPPED -> decode(WatchAlarmRef.serializer(), event.data)?.let { WatchAlarms.stopped(this, it.id) }
-            WearPaths.STATUS -> decode(PhoneStatus.serializer(), event.data)?.let(WatchBus::setPhone)
-            WearPaths.CHAT_STATUS -> decode(WatchChatStatus.serializer(), event.data)?.let { status ->
-                if (status.requestId in WatchBus.awaiting) {
-                    WatchBus.emit(ChatIncoming.Status(status))
-                } else if (status.state == WatchChatStatus.ERROR) {
-                    WatchNotifications.chatError(this, status.failureMessage)
+            WearPaths.ALARM_RING -> decode(WatchAlarm.serializer(), data)?.let { WatchAlarms.start(this, it) }
+            WearPaths.ALARM_STOPPED -> decode(WatchAlarmRef.serializer(), data)?.let { WatchAlarms.stopped(this, it.id) }
+            WearPaths.STATUS -> decode(PhoneStatus.serializer(), data)?.let(WatchBus::setPhone)
+            WearPaths.CHAT_STATUS -> decode(WatchChatStatus.serializer(), data)?.let { onChat(ChatIncoming.Status(it)) }
+            WearPaths.CHAT_REPLY -> decode(WatchChatReply.serializer(), data)?.let { onChat(ChatIncoming.Reply(it)) }
+        }
+    }
+
+    /** 待っている画面へ渡す。もう閉じられていれば、返事と失敗だけを時計の通知で読めるようにする。 */
+    private fun onChat(incoming: ChatIncoming) {
+        if (WatchBus.deliver(incoming)) return
+        when (incoming) {
+            is ChatIncoming.Reply -> WatchNotifications.reply(this, incoming.reply)
+            is ChatIncoming.Status ->
+                if (incoming.status.state == WatchChatStatus.ERROR) {
+                    WatchNotifications.error(this, incoming.status.failureMessage)
                 }
-            }
-            WearPaths.CHAT_REPLY -> decode(WatchChatReply.serializer(), event.data)?.let { reply ->
-                if (reply.requestId in WatchBus.awaiting) {
-                    WatchBus.emit(ChatIncoming.Reply(reply))
-                } else {
-                    // 返事を待っていた画面はもう閉じられている。時計の通知で読めるようにする。
-                    WatchNotifications.reply(this, reply)
-                }
-            }
         }
     }
 }

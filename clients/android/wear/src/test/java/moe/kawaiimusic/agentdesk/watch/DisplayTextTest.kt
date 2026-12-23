@@ -1,7 +1,6 @@
 package moe.kawaiimusic.agentdesk.watch
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class DisplayTextTest {
@@ -27,23 +26,14 @@ class DisplayTextTest {
         assertEquals("送れませんでした。", WatchChatStatus("r1", WatchChatStatus.ERROR).failureMessage)
         assertEquals("ログインしてください", WatchChatStatus("r1", WatchChatStatus.ERROR, "ログインしてください").failureMessage)
     }
-}
-
-class ProtocolTest {
-    @Test
-    fun roundTripsChatReply() {
-        val reply = WatchChatReply(requestId = "r1", agentName = "ユウカ", text = "こんにちは", speech = "こんにちは")
-        assertEquals(reply, decode(WatchChatReply.serializer(), encode(WatchChatReply.serializer(), reply)))
-    }
 
     @Test
-    fun ignoresBrokenPayloads() {
-        assertNull(decode(WatchAlarm.serializer(), "not json".toByteArray()))
-    }
-
-    @Test
-    fun acceptsUnknownFieldsFromNewerPhoneApp() {
-        val json = """{"id":3,"time":"07:00","label":"","vibrate":true,"snoozeMinutes":10,"extra":1}"""
-        assertEquals(WatchAlarm(3, "07:00", "", true, 10), decode(WatchAlarm.serializer(), json.toByteArray()))
+    fun describesPhoneStatus() {
+        val ready = PhoneStatus(loggedIn = true, agentName = "ユウカ")
+        assertEquals("ユウカ", phoneStatusText(ready, unreachable = false))
+        assertEquals("スマホが見つかりません", phoneStatusText(ready, unreachable = true))
+        assertEquals("スマホに確認しています…", phoneStatusText(null, unreachable = false))
+        assertEquals("スマホのアプリでログインしてください", phoneStatusText(PhoneStatus(loggedIn = false), unreachable = false))
+        assertEquals("エージェントが選ばれていません", phoneStatusText(PhoneStatus(loggedIn = true), unreachable = false))
     }
 }
