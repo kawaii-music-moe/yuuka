@@ -47,8 +47,14 @@ pub fn local_to_db(dt: &ZonedDateTime) -> String {
 /// DB 保存形式をサーバーのローカル TZ の時刻として読む（[`local_to_db`] の逆）。壊れた値は `None`。
 #[must_use]
 pub fn db_to_local(value: &str) -> Option<ZonedDateTime> {
+    db_to_zoned(value, TimeZone::system())
+}
+
+/// DB 保存形式を `tz` の時刻として読む。壊れた値は `None`。
+#[must_use]
+pub fn db_to_zoned(value: &str, tz: TimeZone) -> Option<ZonedDateTime> {
     let naive = DateTime::strptime(DB_FORMAT, value).ok()?;
-    naive.to_zoned_datetime(TimeZone::system()).ok()
+    naive.to_zoned_datetime(tz).ok()
 }
 
 /// 入力の日時をローカル壁時計の [`DateTime`] に解く（オフセット付きは `tz` へ換算）。
