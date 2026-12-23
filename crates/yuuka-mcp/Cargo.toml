@@ -21,6 +21,7 @@ serde_json.workspace = true
 async-trait.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+jiff.workspace = true               # ツール一覧キャッシュの経過時間（DB のローカル時刻を時差込みで比べる）
 sha1 = "0.10"                       # 動的ツール名の衝突退避に使う決定的短ハッシュ（Node createHash("sha1") パリティ・lockfile 既存版）
 # MCP の通信（Streamable HTTP・OAuth 2.1 認可）はすべて公式 SDK rmcp に任せる。rmcp は reqwest 0.13 を
 # 要求する（workspace は 0.12）ため、このクレートだけ 0.13 を直接使う。workspace の 0.12 は使わない。
