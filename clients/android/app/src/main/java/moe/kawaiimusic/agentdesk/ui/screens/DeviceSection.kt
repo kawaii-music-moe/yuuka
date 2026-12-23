@@ -1,11 +1,7 @@
 package moe.kawaiimusic.agentdesk.ui.screens
 
 import android.Manifest
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +28,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import moe.kawaiimusic.agentdesk.device.AppNotifications
 import moe.kawaiimusic.agentdesk.device.PushRegistration
 import moe.kawaiimusic.agentdesk.device.DeviceSettings
+import moe.kawaiimusic.agentdesk.ui.components.openAppSettings
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 
 /**
@@ -153,12 +150,3 @@ private fun Warning(text: String, action: String, onClick: () -> Unit) {
         OutlinedButton(onClick = onClick) { Text(action) }
     }
 }
-
-private fun openAppSettings(context: Context) {
-    runCatching {
-        context.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-    }
-}
-

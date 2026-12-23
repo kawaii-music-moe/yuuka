@@ -60,6 +60,7 @@ import moe.kawaiimusic.agentdesk.ui.components.AccentBox
 import moe.kawaiimusic.agentdesk.ui.components.Divider
 import moe.kawaiimusic.agentdesk.ui.components.StateText
 import moe.kawaiimusic.agentdesk.ui.components.TimeWheel
+import moe.kawaiimusic.agentdesk.ui.components.openAppSettings
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 import moe.kawaiimusic.agentdesk.util.DAY_LABELS
 
@@ -149,16 +150,10 @@ private fun Note(text: String, onOpen: () -> Unit) {
     }
 }
 
+/** 許可ごとの設定画面を開く。その画面が無い端末では、アプリの設定画面を開く。 */
 private fun openSettings(context: Context, intent: Intent) {
     runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        .onFailure {
-            runCatching {
-                context.startActivity(
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }
-        }
+        .onFailure { openAppSettings(context) }
 }
 
 /** 左へスワイプすると削除する行（背景に削除のアイコンを出す）。 */

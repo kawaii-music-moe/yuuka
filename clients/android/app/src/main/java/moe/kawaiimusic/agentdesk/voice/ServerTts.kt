@@ -8,6 +8,7 @@ import moe.kawaiimusic.agentdesk.data.ApiClient
 import moe.kawaiimusic.agentdesk.data.ApiException
 import moe.kawaiimusic.agentdesk.data.OpenStream
 import moe.kawaiimusic.agentdesk.util.attempt
+import moe.kawaiimusic.agentdesk.util.base64
 
 /*
  * サーバーでの音声生成（clients/pwa/src/voice/serverTts.ts と同じ API）。yuuka 本体が `/api/client/tts/...` を

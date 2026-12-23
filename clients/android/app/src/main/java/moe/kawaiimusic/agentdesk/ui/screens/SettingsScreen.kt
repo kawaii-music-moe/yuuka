@@ -87,13 +87,8 @@ fun SettingsScreen(gateway: AgentGateway, onOpenNotes: () -> Unit) {
         Section("Google 連携") {
             AccentBox {
                 Column(Modifier.weight(1f)) {
-                    Text(if (current.googleConnected) "接続済み" else "未接続", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        current.googleAccount ?: "カレンダーとタスクの連携を有効にします。",
-                        fontSize = 12.sp,
-                        color = AgentColors.TextMedium,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
+                    Headline(if (current.googleConnected) "接続済み" else "未接続")
+                    Hint(current.googleAccount ?: "カレンダーとタスクの連携を有効にします。")
                 }
                 OutlinedButton(onClick = ::authorize) { Text(if (current.googleConnected) "再認証" else "連携する") }
             }
@@ -107,13 +102,8 @@ fun SettingsScreen(gateway: AgentGateway, onOpenNotes: () -> Unit) {
         Section("共有ノート") {
             AccentBox {
                 Column(Modifier.weight(1f)) {
-                    Text("エージェントと共有する長期メモ", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        "好み・決まりごとなど、エージェントに覚えておいてほしいことを書いておけます。",
-                        fontSize = 12.sp,
-                        color = AgentColors.TextMedium,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
+                    Headline("エージェントと共有する長期メモ")
+                    Hint("好み・決まりごとなど、エージェントに覚えておいてほしいことを書いておけます。")
                 }
                 OutlinedButton(onClick = onOpenNotes) { Text("開く") }
             }
