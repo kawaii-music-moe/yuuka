@@ -21,6 +21,7 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, H
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use yuuka_web::static_files::escape_html_attr;
 use yuuka_web::AppState;
 
 /// サンドボックスプロキシのパス。
@@ -69,7 +70,7 @@ fn proxy_csp(host_origin: &str) -> String {
 pub(crate) async fn sandbox_page(State(state): State<AppState>, req: Request) -> Response {
     let host = req.headers().get(HOST).and_then(|v| v.to_str().ok());
     let host_origin = self_origin(&state, host);
-    let html = SANDBOX_HTML.replace("__HOST_ORIGIN__", &html_attr_escape(&host_origin));
+    let html = SANDBOX_HTML.replace("__HOST_ORIGIN__", &escape_html_attr(&host_origin));
     let mut resp = (StatusCode::OK, html).into_response();
     let h = resp.headers_mut();
     h.insert(
@@ -81,13 +82,6 @@ pub(crate) async fn sandbox_page(State(state): State<AppState>, req: Request) ->
         h.insert(CONTENT_SECURITY_POLICY, v);
     }
     resp
-}
-
-fn html_attr_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 /// `MCP_SANDBOX_ORIGIN` のホスト名（`host[:port]`）。未設定・不正は `None`。
