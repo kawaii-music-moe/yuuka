@@ -181,15 +181,12 @@ impl<'a> CredentialAccessRepo<'a> {
         self.writer
             .transaction(move |tx| {
                 // owner 本人が所有する Bot（system_default 以外）を集める。
-                let bot_ids: Vec<String> = {
-                    let out = query_all(
-                        tx,
-                        "SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'",
-                        params![oid],
-                        |r| r.get::<_, String>(0),
-                    )?;
-                    out
-                };
+                let bot_ids: Vec<String> = query_all(
+                    tx,
+                    "SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'",
+                    params![oid],
+                    |r| r.get(0),
+                )?;
                 for bot_id in &bot_ids {
                     tx.execute(
                         "INSERT OR IGNORE INTO bot_credential_access (bot_id, owner_id, service_name) \

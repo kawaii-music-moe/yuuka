@@ -253,7 +253,9 @@ async fn body_scope(
         .get("botId")
         .and_then(Value::as_str)
         .or(q.bot_id.as_deref());
-    resolve_scope(&user.0, db, raw_bot).await
+    resolve_scope(&user.0, db, raw_bot)
+        .await
+        .map_err(ApiError::from)
 }
 
 fn report_id(body: &Value) -> Option<i64> {
