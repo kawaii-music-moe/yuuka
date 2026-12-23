@@ -63,7 +63,21 @@ These rules apply to Codex and any subagents working in this repository.
   as skipped validation. Unclassified paths, pushes, and PRs targeting `main` run
   everything. Never use workflow `paths` filters or skip the `validate` job itself.
   When adding a CI step or a new kind of file, update `scripts/ci-scope.sh` too.
+- The rules above on `paths` filters and compilation apply to `ci.yml`. Release builds are separate; see below.
 - `pr-gate` must run for every PR. Only `validate=success` passes; failure,
   cancellation, skipped, and missing results must not permit merging.
 - Require `pr-gate` and an up-to-date branch in GitHub branch protection before
   enabling automated merging. A green gate does not replace CL's review.
+
+## Release builds on GitHub Actions
+
+- `.github/workflows/release.yml` may run release builds on GitHub-hosted Ubuntu runners for
+  pushes of `β*` tags, and for PRs that change the packaging files listed in its `paths`
+  (build and smoke test only, nothing is published). The shared runner accepts these tags
+  under the same conditions as other hosted CI runs.
+- Compilation still goes through `scripts/run-build.sh` with `CARGO_BUILD_JOBS=1`, serially.
+  Tag builds must not restore a build cache.
+- Never attach locally built binaries to a release. Creating tags, publishing releases and
+  merging to `main` require the user's explicit approval each time.
+- User-visible changes, new settings and migrations need an entry under 「未リリース」 in
+  `CHANGELOG.md` in the same PR. See `CONTRIBUTING.md` 「リリース」 for the procedure.

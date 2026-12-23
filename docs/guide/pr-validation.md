@@ -16,6 +16,15 @@ develop への PR では、`validate` の中で変更に関係ないステップ
 
 2026-12 から CI は軽量ゲートとし、コンパイルを伴う検証（Rust の clippy / test / build、デスクトップ・Android、フロントの本番ビルド）は行わない。対象は fmt、cargo-deny、フロントの型検査・lint・テスト、スキーマ回帰、ゲートの回帰テスト。コンパイル系はマージ後に develop で共通ランナー経由で確認する。Windows 固有コード、実機 GUI、実サービスとの接続、本番 release 最適化も別途検証する。テストで必要な外部サービスはテスト用に分離し、本番の認証情報を渡さない。
 
+## リリースのビルド
+
+配布物は `.github/workflows/release.yml` が作る。`ci.yml` とは別の workflow で、必須チェックではない。動くのは次の 2 つ。
+
+- `β` で始まるタグの push。タグ・版・CHANGELOG・main に入っているかを確かめてからビルドし、別の VM での動作確認が通ったら、下書きのリリースに添付する。
+- 配布の仕組み（workflow の `paths` に挙げたファイル）を変える PR。ビルドと動作確認だけを行う。
+
+共通ランナーは、hosted CI の条件に加えて `refs/tags/β*` の push を許可する。ほかのタグ、`workflow_dispatch`、`release` イベントは拒否する。リリースの手順は [CONTRIBUTING.md](../../CONTRIBUTING.md#リリース)。
+
 ## 導入順序
 
 1. この変更を develop 向け PR として作成し、実際の Actions で動作を確認する。

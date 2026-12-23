@@ -24,7 +24,7 @@ branch=$(git branch --show-current)
 hosted_ci=false
 if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
   case "${GITHUB_EVENT_NAME:-}:${GITHUB_REF:-}" in
-    pull_request:refs/pull/*/merge|push:refs/heads/develop|push:refs/heads/main)
+    pull_request:refs/pull/*/merge|push:refs/heads/develop|push:refs/heads/main|push:refs/tags/β*)
       if [[ -n "${GITHUB_SHA:-}" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]; then
         hosted_ci=true
       fi ;;

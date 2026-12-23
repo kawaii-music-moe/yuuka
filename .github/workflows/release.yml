@@ -1,0 +1,174 @@
+name: Release
+
+# β で始まるタグを push すると、配布物（実行ファイルと画面の一式）を作って動作を確かめ、下書きのリリースに添付する。
+# 公開は、内容を確認した人が GitHub の画面で行う（CONTRIBUTING.md「リリース」）。
+# 配布の仕組みを変える PR では、同じビルドと確認だけを行う（添付はしない）。必須チェックではないので paths で絞る。
+on:
+  push:
+    # `*` は `/` を含むタグ（archive/...）に一致しない。β で始まるかは build の if で見る。
+    tags: ["*"]
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package-release.sh
+      - scripts/test-release.sh
+      - scripts/third-party-licenses.mjs
+      - deploy/prod/config.yaml.example
+      - deploy/prod/redis.conf
+      - deploy/prod/run-yuuka.sh
+      - deploy/systemd/yuuka.service.example
+      - deploy/systemd/yuuka-redis.service.example
+      - deploy/systemd/yuuka-backup.service.example
+      - deploy/systemd/no-userns.conf.example
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: 1
+
+jobs:
+  build:
+    name: build
+    if: ${{ github.event_name == 'pull_request' || startsWith(github.ref_name, 'β') }}
+    # 実行ファイルが要求する glibc の版は、この OS で決まる（変えたら docs/guide/deployment.md の前提も直す）。
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # タグが main に入っているかの確認に、全ブランチの履歴が要る。
+          fetch-depth: 0
+      - name: Check the tag
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          node scripts/release.mjs check --tag "$GITHUB_REF_NAME"
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "タグ $GITHUB_REF_NAME のコミットが main にありません。" >&2
+            exit 1
+          fi
+      - name: Record version
+        id: version
+        run: |
+          sha=$(git rev-parse --short=8 HEAD)
+          echo "YUUKA_GIT_SHA=$sha" >> "$GITHUB_ENV"
+          echo "version=$(node scripts/release.mjs check) ($sha)" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install Rust toolchain
+        run: scripts/run-build.sh rustup show active-toolchain
+      - name: Install management UI dependencies
+        run: scripts/run-build.sh pnpm install --frozen-lockfile
+      - name: Install PWA dependencies
+        run: scripts/run-build.sh npm --prefix clients/pwa ci
+      # 依存のビルドの使い回しは PR だけ。リリースは毎回まっさらな状態から作る。
+      - name: Restore build cache (PR only)
+        id: cache
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+          key: release-build-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Build backend
+        run: scripts/run-build.sh cargo build --release --locked --bin yuuka
+      - name: Save build cache (PR only)
+        if: ${{ github.event_name == 'pull_request' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      # build:front は dist/public を空にするので、build:pwa より先に行う。
+      - name: Build management UI
+        run: scripts/run-build.sh pnpm build:front
+      - name: Build PWA
+        run: scripts/run-build.sh pnpm build:pwa
+      - name: Package
+        run: |
+          scripts/run-build.sh scripts/package-release.sh release-assets
+          {
+            echo '```'
+            ls -l release-assets
+            echo "glibc: $(objdump -T target/release/yuuka | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)"
+            ldd target/release/yuuka
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  # ビルドした環境に頼らないことを確かめるため、別の VM で配布物だけを使う。
+  smoke:
+    name: smoke
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Prepare a user systemd session and Redis
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq redis-server
+          sudo systemctl disable --now redis-server
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - name: Set up, update and roll back from the archive
+        env:
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
+        run: bash scripts/test-release.sh release-assets/yuuka-*.tar.gz "$EXPECTED_VERSION"
+
+  draft:
+    name: draft release
+    needs: [build, smoke]
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+      # GitHub の画面でリリースを作ってタグを打った場合は、そのリリースに添付する。
+      - name: Attach assets to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/*
+          else
+            node scripts/release.mjs notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+            gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --draft --prerelease \
+              --title "Yuuka $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

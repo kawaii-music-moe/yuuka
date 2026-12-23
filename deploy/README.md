@@ -2,7 +2,8 @@
 
 本番も dev も、ユーザー systemd のサービスとしてホストで直接動かす（コンテナは使わない）。
 本番はリポジトリのチェックアウトを作業ディレクトリにしてビルド済みのバイナリを動かし、dev は Vite の HMR で
-画面を配信する。初めて立てる手順は [docs/guide/deployment.md](../docs/guide/deployment.md) を参照。
+画面を配信する。初めて立てる手順と、リリースの配布物で動かす・更新する手順は
+[docs/guide/deployment.md](../docs/guide/deployment.md) を参照。ここの「本番のデプロイ」は、develop を追う運用（開発者向け）の説明。
 
 ## 構成
 
@@ -15,6 +16,7 @@ deploy/
     yuuka-tts.service.example     サーバーでの音声生成（本番と dev で共有）
     yuuka-backup.service.example  DB の定期バックアップ（yuuka backup → data/backups/）
     yuuka-backup.timer.example    同上の timer（毎日 04:00）
+    no-userns.conf.example        名前空間の作成が制限されたホスト（Ubuntu 23.10 以降など）で隔離の一部を外すドロップイン
   prod/
     config.yaml.example         本番の設定の雛形（config.yaml は git 管理外。作業ディレクトリの config.yaml からリンクする）
     secret.key                  暗号化シークレット（YUUKA_ENCRYPTION_SECRET）※git 管理外
@@ -34,7 +36,7 @@ DB の定期バックアップと戻し方は [docs/guide/deployment.md](../docs
 
 ## 本番のデプロイ
 
-main には出さず、develop の最新版を本番へ反映する。
+ソースから立てた本番へ、develop の最新版を反映する（リリースの配布物で立てた場合は使わない）。
 
 ```bash
 pnpm run deploy                       # = deploy/prod/deploy-develop.sh（origin/develop を fast-forward して本番へ）
