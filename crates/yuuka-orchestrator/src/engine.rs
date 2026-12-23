@@ -622,18 +622,28 @@ impl ChatEngine {
         receipt_context: Option<String>,
         heavy: Option<Arc<PlanningSignal>>,
     ) -> Result<TurnReply, TurnError> {
-        match self
+        let result = self
             .secretary_turn_impl(bot_id, user_id, msg, status, source, receipt_context, heavy)
+            .await;
+        self.or_persona_reply(result, bot_id, user_id, PersonaSource::Secretary)
             .await
-        {
+    }
+
+    /// ターンの失敗を応答にする。LLM 以外の失敗（DB 障害等）はペルソナ口調のエラー報告を生成して返し、
+    /// LLM の失敗と、報告も作れなかったときはエラーのまま返す（呼び出し側の固定文になる）。
+    async fn or_persona_reply(
+        &self,
+        result: Result<TurnReply, TurnFailure>,
+        bot_id: &BotId,
+        user_id: &UserId,
+        source: PersonaSource,
+    ) -> Result<TurnReply, TurnError> {
+        match result {
             Ok(r) => Ok(r),
             Err(TurnFailure::Llm(e)) => Err(e),
             Err(TurnFailure::NonLlm(e)) => {
                 tracing::warn!(error = %e, "非 LLM エラー: ペルソナ入りエラー応答の生成を試みます");
-                match self
-                    .persona_error_reply(bot_id, user_id, PersonaSource::Secretary)
-                    .await
-                {
+                match self.persona_error_reply(bot_id, user_id, source).await {
                     Some(text) => Ok(TurnReply::text(text)),
                     None => Err(e),
                 }
@@ -727,19 +737,7 @@ impl ChatEngine {
             current.parts.retain(|part| part.inline_data.is_none());
             current.parts.push(Part::text(context));
         }
-        if !msg.timeline_attachments.is_empty() {
-            let catalog: Vec<_> = msg
-                .timeline_attachments
-                .iter()
-                .map(|a| serde_json::json!({"index": a.position, "mime_type": a.mime_type}))
-                .collect();
-            let notice = Part::text(format!(
-                "現在の発話者本人の保存可能な添付（添付順）: {}。タイムラインへの保存を依頼された場合だけ、addTimelineRecord の type=media と attachment_indexes で指定する。URLを指定しない。明示的な再保存以外は resave_key を指定しない。", serde_json::json!(catalog)
-            ));
-            if let Some(last) = contents.last_mut().filter(|c| matches!(c.role, Role::User)) {
-                last.parts.push(notice);
-            }
-        }
+        append_attachment_notice(&mut contents, &msg.timeline_attachments);
 
         // 3. システムプロンプト。システム Bot（`system_default`）はシステムの案内役なので、ペルソナ・
         //    カレンダー・コンテキストノート・想起といった個人向けの文脈を入れず、案内用の固定プロンプトで組む。
@@ -964,23 +962,11 @@ impl ChatEngine {
         status: &StatusSink,
         heavy: Option<Arc<PlanningSignal>>,
     ) -> Result<TurnReply, TurnError> {
-        match self
+        let result = self
             .generic_turn_impl(bot_id, scope, guild_id, speaker, msg, status, heavy)
+            .await;
+        self.or_persona_reply(result, bot_id, &speaker.user_id, PersonaSource::Bot)
             .await
-        {
-            Ok(r) => Ok(r),
-            Err(TurnFailure::Llm(e)) => Err(e),
-            Err(TurnFailure::NonLlm(e)) => {
-                tracing::warn!(error = %e, "非 LLM エラー: ペルソナ入りエラー応答の生成を試みます");
-                match self
-                    .persona_error_reply(bot_id, &speaker.user_id, PersonaSource::Bot)
-                    .await
-                {
-                    Some(text) => Ok(TurnReply::text(text)),
-                    None => Err(e),
-                }
-            }
-        }
     }
 
     /// [`Self::generic_turn`] の本体（失敗を LLM/非 LLM に分類して返す）。
@@ -1104,26 +1090,10 @@ impl ChatEngine {
         //      **Node からの意図的拡張**（Node の guild/DM 経路は想起を組まないが、本タスク指示で
         //      経路×能力の 2 軸スコープ（guild_id 付き）を活かして記憶を共有する）。スコープは
         //      guild 経路は (uid, bid, guildId)・DM 経路は (uid, bid, None)。想起 0 件/未配線は不変。
-        let mut recalled: Vec<(i64, String)> = Vec::new();
-        if let Some(engine) = &self.synapse {
-            let sscope = SynapseScope {
-                user_id: uid.to_owned(),
-                bot_id: bid.to_owned(),
-                guild_id: gid.map(str::to_owned),
-            };
-            let query = synapse_recall::build_recall_query(&msg.text, &reply_chain);
-            let recall = synapse_recall::build_recall(
-                &self.db,
-                engine,
-                &self.recall,
-                &sscope,
-                &query,
-                self.metrics.as_deref(),
-            )
+        let recall = self
+            .recall_for_turn(uid, bid, gid, &msg.text, &reply_chain)
             .await;
-            sys.push_str(&recall.section);
-            recalled = recall.recalled;
-        }
+        sys.push_str(&recall.section);
 
         // 4. Bot 専用 Gemini キー（未設定: guild は黙殺・DM は ⚠️ 応答）。
         let Some(triplet) = bot_repo::bot_gemini(&self.db, bid).await.map_err(db_fail)? else {
@@ -1212,7 +1182,7 @@ impl ChatEngine {
         .map_err(db_fail)?;
 
         // 想起した記憶のうち返答に使われたものを強める（memory_retention.md §4-D・best-effort）。
-        synapse_maintain::record_usefulness(&self.db, &recalled, &reply_text).await;
+        synapse_maintain::record_usefulness(&self.db, &recall.recalled, &reply_text).await;
 
         // R1: 汎用モードのターンからも記憶の候補を取り出す（**Node からの意図的拡張**・本タスク指示）。
         //     スコープは guild 経路は (uid, bid, guildId)・DM 経路は (uid, bid, None)。fire-and-forget。
@@ -1268,29 +1238,42 @@ impl ChatEngine {
         // （Node の guild/DM `buildGuildSystemInstruction` は非注入）。未登録/空/失敗は "" で不変。
         sys.push_str(&context_note::build_context_note_section(&self.db, uid, bid).await);
 
-        // L2 連想想起（シナプス・Node `buildRecallSection`）。スコープは (userId, botId)・guild_id なし。
-        // 返信チェーンを想起クエリへ含める。エンジン未配線/想起 0 件なら "" で不変。
-        let mut recalled = Vec::new();
-        if let Some(engine) = &self.synapse {
-            let scope = SynapseScope {
-                user_id: uid.to_owned(),
-                bot_id: bid.to_owned(),
-                guild_id: None,
-            };
-            let query = synapse_recall::build_recall_query(&msg.text, reply_chain);
-            let recall = synapse_recall::build_recall(
-                &self.db,
-                engine,
-                &self.recall,
-                &scope,
-                &query,
-                self.metrics.as_deref(),
-            )
+        // L2 連想想起。スコープは (userId, botId)・guild_id なし。想起 0 件/未配線は不変。
+        let recall = self
+            .recall_for_turn(uid, bid, None, &msg.text, reply_chain)
             .await;
-            sys.push_str(&recall.section);
-            recalled = recall.recalled;
-        }
-        Ok((sys, recalled))
+        sys.push_str(&recall.section);
+        Ok((sys, recall.recalled))
+    }
+
+    /// L2 連想想起（シナプス・Node `buildRecallSection`）。返信チェーンを想起クエリへ含める。
+    /// エンジン未配線・想起 0 件なら空（systemInstruction は変わらない）。
+    async fn recall_for_turn(
+        &self,
+        uid: &str,
+        bid: &str,
+        gid: Option<&str>,
+        text: &str,
+        reply_chain: &[String],
+    ) -> synapse_recall::Recall {
+        let Some(engine) = &self.synapse else {
+            return synapse_recall::Recall::default();
+        };
+        let scope = SynapseScope {
+            user_id: uid.to_owned(),
+            bot_id: bid.to_owned(),
+            guild_id: gid.map(str::to_owned),
+        };
+        let query = synapse_recall::build_recall_query(text, reply_chain);
+        synapse_recall::build_recall(
+            &self.db,
+            engine,
+            &self.recall,
+            &scope,
+            &query,
+            self.metrics.as_deref(),
+        )
+        .await
     }
 
     /// 非 LLM エラー時のペルソナ入りエラー報告を生成する（best-effort・失敗は `None`＝固定文へ）。
@@ -1514,6 +1497,26 @@ impl TurnProcessor for ChatEngine {
             status,
         )
         .await
+    }
+}
+
+/// タイムラインへ保存できる添付の一覧と使い方を、最後のユーザー発言へ足す（添付が無ければ何もしない）。
+fn append_attachment_notice(
+    contents: &mut [Content],
+    attachments: &[yuuka_core::tool::ConversationAttachment],
+) {
+    if attachments.is_empty() {
+        return;
+    }
+    let catalog: Vec<_> = attachments
+        .iter()
+        .map(|a| serde_json::json!({"index": a.position, "mime_type": a.mime_type}))
+        .collect();
+    let notice = Part::text(format!(
+        "現在の発話者本人の保存可能な添付（添付順）: {}。タイムラインへの保存を依頼された場合だけ、addTimelineRecord の type=media と attachment_indexes で指定する。URLを指定しない。明示的な再保存以外は resave_key を指定しない。", serde_json::json!(catalog)
+    ));
+    if let Some(last) = contents.last_mut().filter(|c| matches!(c.role, Role::User)) {
+        last.parts.push(notice);
     }
 }
 
