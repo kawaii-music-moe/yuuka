@@ -306,7 +306,7 @@ pnpm check              # typecheck:front + lint をまとめて実行
 | 定期ジョブを追加 | `crates/yuuka-services/src/<name>.rs` に `CronService` を実装 → `build_services` に登録（cron の起動条件は `crates/yuuka-supervisor/src/main.rs` の `YUUKA_RUST_CRON` ゲート） |
 | 管理画面 UI を変更 | `frontend/src/routes/`・`overlays/`・`lib/`。⚠️ [.cursorrules](../.cursorrules)（カード禁止）厳守。API 型は `frontend/src/lib/api/generated/` |
 | PWA を変更 | `clients/pwa/src/`（API 境界は `api/gateway.ts` の `AgentGateway` と `api/httpAdapter.ts`）。手順は [clients/pwa/README.md](../clients/pwa/README.md)。契約（`contracts.ts`・`models.ts`）を変えたら Android の `data/Contracts.kt`・`Models.kt` も揃える |
-| Android / 時計を変更 | `clients/android/app/`・`wear/`。スマホと時計の通信の形（`WearProtocol.kt`）は両方に同じ内容を置く |
+| Android / 時計を変更 | `clients/android/app/`・`wear/`。スマホと時計の通信の形（`WearProtocol.kt`）は `wear-protocol/` の 1 つのソースを両方が使う |
 | 端末への通知・コマンドを変更 | サーバーは `crates/yuuka-device`、アプリは `clients/android/app/…/device/` |
 | Discord 応答の挙動を変更 | 受信・ゲート: `crates/yuuka-discord/src/message_flow.rs`、返信整形: `reply.rs`/`text.rs`、ターン処理・プロンプト: `crates/yuuka-orchestrator/src/engine.rs`・`system_prompt.rs` |
 | 設定項目/環境変数を追加 | `crates/yuuka-core/src/config.rs`（型付き Config）＋ [example.yaml](../example.yaml) / [.env.example](../.env.example) と [docs/guide/setup.md](guide/setup.md) |
