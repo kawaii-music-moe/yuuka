@@ -4,6 +4,7 @@
 //! `users.salt` は Argon2id ユーザー鍵導出用の **16 バイト CSPRNG hex**
 //! （[`yuuka_crypto::generate_user_salt`]）を生成時に一度だけ設定し、以後変更しない。
 
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::params;
@@ -84,19 +85,127 @@ pub async fn is_admin(db: &Db, discord_id: &str) -> Result<bool, DbError> {
         .await
 }
 
-/// ユーザーを削除する（Node `deleteUser`・関連データは FK ON DELETE CASCADE）。削除できれば `true`。
+/// 外部キーで `users` に連鎖しない表のうち、本人の行（`user_id`）を消すもの。
+/// 会話の添付（`message_attachments`）と全文検索の索引は、`message_logs` の削除に連鎖する。
+/// 操作の記録（`audit_logs`）は、誰がいつ消したかを追えるように残す。
+const DELETE_BY_USER: [&str; 6] = [
+    "DELETE FROM message_logs WHERE user_id = ?1",
+    "DELETE FROM synapses WHERE user_id = ?1",
+    "DELETE FROM tool_outcomes WHERE user_id = ?1",
+    "DELETE FROM topic_tool_stats WHERE user_id = ?1",
+    "DELETE FROM day_plan_blocks WHERE user_id = ?1",
+    "DELETE FROM timeline_records WHERE user_id = ?1",
+];
+
+/// 本人の Bot に紐づく会話と、会話から作ったもの。ほかの人の発言も含めて消す（Bot も一緒に消えるため）。
+const DELETE_BY_OWNED_BOT: [&str; 4] = [
+    "DELETE FROM message_logs WHERE bot_id IN (SELECT id FROM bots WHERE user_id = ?1)",
+    "DELETE FROM synapses WHERE bot_id IN (SELECT id FROM bots WHERE user_id = ?1)",
+    "DELETE FROM tool_outcomes WHERE bot_id IN (SELECT id FROM bots WHERE user_id = ?1)",
+    "DELETE FROM topic_tool_stats WHERE bot_id IN (SELECT id FROM bots WHERE user_id = ?1)",
+];
+
+/// ユーザーと、そのデータを削除する。削除できれば `true`。
 ///
-/// 管理画面のユーザー削除と本人のアカウント削除で共用する。
+/// 多くの表は FK ON DELETE CASCADE で消える。連鎖しない会話ログ・会話の記憶などは、本人の分と、
+/// 本人が持つ Bot に紐づく分をここで消す。管理画面のユーザー削除と本人のアカウント削除で共用する。
 ///
 /// # Errors
-/// 書き込み失敗時 [`DbError`]。
-pub async fn delete_user(db: &Db, discord_id: &str) -> Result<bool, DbError> {
-    let discord_id = discord_id.to_owned();
+/// 書き込み・写真などのファイルの削除に失敗したとき [`DbError`]（何も消さずに戻す）。
+pub async fn delete_user(db: &Db, user_id: &str) -> Result<bool, DbError> {
+    delete_user_with_media_dir(db, user_id, PathBuf::from("data/media")).await
+}
+
+async fn delete_user_with_media_dir(
+    db: &Db,
+    user_id: &str,
+    media_dir: PathBuf,
+) -> Result<bool, DbError> {
+    let user_id = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            execute_changed(tx, "DELETE FROM users WHERE id = ?1", params![discord_id])
+            let Some(discord_id) = query_opt(
+                tx,
+                "SELECT discord_id FROM users WHERE id = ?1",
+                params![user_id],
+                |r| r.get::<_, Option<String>>(0),
+            )?
+            else {
+                return Ok(false);
+            };
+            let media: Vec<String> = query_all(
+                tx,
+                "SELECT DISTINCT media_path FROM timeline_records \
+                 WHERE user_id = ?1 AND media_path IS NOT NULL",
+                params![user_id],
+                |r| r.get(0),
+            )?;
+            for id in speaker_ids(tx, &user_id, discord_id)? {
+                for sql in DELETE_BY_USER {
+                    tx.execute(sql, params![id]).map_err(map_sqlite)?;
+                }
+            }
+            for sql in DELETE_BY_OWNED_BOT {
+                tx.execute(sql, params![user_id]).map_err(map_sqlite)?;
+            }
+            let deleted = execute_changed(tx, "DELETE FROM users WHERE id = ?1", params![user_id])?;
+            for name in media {
+                let used: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM timeline_records WHERE media_path = ?1)",
+                        params![name],
+                        |r| r.get(0),
+                    )
+                    .map_err(map_sqlite)?;
+                if !used {
+                    remove_media(&media_dir, &name)?;
+                }
+            }
+            Ok(deleted)
         })
         .await
+}
+
+/// 本人の行に付いている `user_id`。Discord を連携する前にサーバーで話した分は Discord ID
+/// （同じ ID の利用者が別に居たときは `discord:<ID>`）で残っているので、それも含める。
+fn speaker_ids(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    discord_id: Option<String>,
+) -> Result<Vec<String>, DbError> {
+    let mut ids = vec![user_id.to_owned()];
+    if let Some(discord_id) = discord_id {
+        ids.push(format!("discord:{discord_id}"));
+        // 別の利用者の ID と同じなら、その利用者のデータなので消さない。
+        let other_user: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1)",
+                params![discord_id],
+                |r| r.get(0),
+            )
+            .map_err(map_sqlite)?;
+        if !other_user {
+            ids.push(discord_id);
+        }
+    }
+    Ok(ids)
+}
+
+/// 旧形式の写真・動画のファイルを消す。保存先の直下のファイル名だけを受け付け、無ければ何もしない。
+fn remove_media(media_dir: &Path, name: &str) -> Result<(), DbError> {
+    let mut parts = Path::new(name).components();
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    ) {
+        return Ok(());
+    }
+    match std::fs::remove_file(media_dir.join(name)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(DbError::Operation(format!("メディアの削除: {e}")))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `system_default` を除く、指定オーナーの Bot ID 一覧（ユーザー削除時の Bot 停止ループ用）。
@@ -565,6 +674,99 @@ fn format_uuid_v7(mut bytes: [u8; 16], millis: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yuuka_test_support::TestDb;
+
+    fn count(db: &TestDb, sql: &str) -> i64 {
+        db.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// 本人の分と、本人の Bot に紐づく分（ほかの人の発言も）を消し、ほかの人のデータは残す。
+    #[tokio::test]
+    async fn deleting_a_user_removes_conversations_of_the_user_and_owned_bots() {
+        let db = TestDb::migrated();
+        db.seed_users(&["u", "other"]);
+        db.exec(
+            "UPDATE users SET discord_id = '100' WHERE id = 'u';
+             INSERT INTO bots (id, user_id, name) VALUES ('mine', 'u', 'm'), ('theirs', 'other', 't');
+             INSERT INTO message_logs (id, user_id, bot_id, role, content, guild_id) VALUES
+               (1, 'u', 'mine', 'user', 'a', NULL),
+               (2, 'guest', 'mine', 'user', 'b', 'g'),
+               (3, 'u', 'theirs', 'user', 'c', 'g'),
+               (4, '100', 'theirs', 'user', 'd', 'g'),
+               (5, 'discord:100', 'theirs', 'user', 'e', 'g'),
+               (6, 'other', 'theirs', 'user', 'keep', 'g'),
+               (7, 'guest', 'theirs', 'user', 'keep', 'g');
+             INSERT INTO message_attachments (message_log_id, name, mime_type, bytes) VALUES
+               (1, 'a', 'image/png', x'00'), (6, 'b', 'image/png', x'00');
+             INSERT INTO synapses (user_id, bot_id, content) VALUES
+               ('u', 'theirs', 'a'), ('guest', 'mine', 'b'), ('other', 'theirs', 'keep');
+             INSERT INTO tool_outcomes (user_id, bot_id, tool_name, status) VALUES
+               ('u', 'theirs', 't', 'success'), ('guest', 'mine', 't', 'success'),
+               ('other', 'theirs', 't', 'success');
+             INSERT INTO audit_logs (user_id, action) VALUES ('u', 'auth.login');",
+        );
+        assert!(delete_user(&db, "u").await.unwrap());
+
+        for (table, left) in [
+            ("message_logs", 2),
+            ("message_logs WHERE content = 'keep'", 2),
+            ("message_attachments", 1),
+            ("synapses", 1),
+            ("tool_outcomes", 1),
+            ("bots", 1),
+            ("audit_logs", 1),
+        ] {
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            assert_eq!(count(&db, &sql), left, "{table}");
+        }
+        // 居ない利用者では何も消さない。
+        assert!(!delete_user(&db, "guest").await.unwrap());
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM message_logs"), 2);
+    }
+
+    /// 連携中の Discord ID が別の利用者の ID と同じなら、その利用者のデータは消さない。
+    #[tokio::test]
+    async fn another_user_whose_id_equals_the_discord_id_is_kept() {
+        let db = TestDb::migrated();
+        db.seed_users(&["u", "100"]);
+        db.exec(
+            "UPDATE users SET discord_id = '100' WHERE id = 'u';
+             INSERT INTO message_logs (user_id, bot_id, role, content) VALUES
+               ('u', 'b', 'user', 'a'), ('100', 'b', 'user', 'keep');",
+        );
+        assert!(delete_user(&db, "u").await.unwrap());
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM message_logs"), 1);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM users"), 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_user_removes_timeline_records_and_unshared_files() {
+        let db = TestDb::migrated();
+        db.seed_users(&["u", "other"]);
+        db.exec(
+            "INSERT INTO timeline_records (user_id, bot_id, date, recorded_at, type, media_path) VALUES
+               ('u', 'b', '2026-12-23', '2026-12-23 10:00:00', 'photo', 'mine.png'),
+               ('u', 'b', '2026-12-23', '2026-12-23 10:00:00', 'photo', 'shared.png'),
+               ('u', 'b', '2026-12-23', '2026-12-23 10:00:00', 'photo', '../outside.png'),
+               ('other', 'b', '2026-12-23', '2026-12-23 10:00:00', 'photo', 'shared.png');
+             INSERT INTO day_plan_blocks (user_id, bot_id, date, start_time, end_time, type, title) VALUES
+               ('u', 'b', '2026-12-23', '10:00', '11:00', 'task', 'x');",
+        );
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("media");
+        std::fs::create_dir(&media).unwrap();
+        for file in ["media/mine.png", "media/shared.png", "outside.png"] {
+            std::fs::write(root.path().join(file), b"x").unwrap();
+        }
+        assert!(delete_user_with_media_dir(&db, "u", media.clone())
+            .await
+            .unwrap());
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM timeline_records"), 1);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM day_plan_blocks"), 0);
+        assert!(!media.join("mine.png").exists());
+        assert!(media.join("shared.png").exists());
+        assert!(root.path().join("outside.png").exists());
+    }
 
     #[test]
     fn uuid_v7_has_time_prefix_version_and_variant() {

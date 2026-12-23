@@ -138,6 +138,13 @@ async fn secretary_turn_feeds_the_shared_metrics_registry() {
     // 個人の秘書 Bot（システム Bot は想起しない）のスコープへ記憶を 1 件索引する。
     let bot_id = BotId::new("bot_mine");
     let (mut synapse, _) = SynapseEngine::boot(&path, DEFAULT_DIM);
+    rusqlite::Connection::open(&path)
+        .expect("open seed")
+        .execute(
+            "INSERT INTO synapses (id, user_id, bot_id, content) VALUES (1, 'u1', ?1, ?2)",
+            rusqlite::params![bot_id.as_str(), MEMORY],
+        )
+        .expect("seed synapse");
     synapse.index(
         Scope {
             user_id: "u1".into(),

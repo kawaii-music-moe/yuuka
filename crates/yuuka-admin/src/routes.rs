@@ -189,7 +189,7 @@ pub(crate) async fn users_delete(
     rt.sessions.destroy_all_for_user(target).await;
     yuuka_auth::audit::add_audit_log(&db, admin_id, "admin.user_delete", Some(target), None).await;
     Ok(ok_message(&format!(
-        "ユーザー {target} を削除しました（関連データも削除されました）。"
+        "ユーザー {target} と関連データを削除しました。"
     )))
 }
 

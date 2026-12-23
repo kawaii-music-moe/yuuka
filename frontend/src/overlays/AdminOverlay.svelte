@@ -156,7 +156,7 @@ async function toggleRole(user: AdminUserView) {
 }
 async function deleteUser(user: AdminUserView) {
 	const ok = await confirmDialog({
-		message: `ユーザー「${user.username}」を完全に削除しますか？\nタスク・家計簿・ペルソナ等の関連データも全て削除され、元に戻せません。`,
+		message: `ユーザー「${user.username}」を完全に削除しますか？\n所有するBot・会話ログ・タスク・家計簿などの関連データも削除され、元に戻せません。所有するBotの会話ログは、ほかの人の発言も含めて消えます。`,
 		danger: true,
 		confirmLabel: "削除",
 	});

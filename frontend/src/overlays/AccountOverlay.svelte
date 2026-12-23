@@ -107,7 +107,7 @@ async function deleteAccount(e: SubmitEvent): Promise<void> {
 	e.preventDefault();
 	const ok = await confirmDialog({
 		message:
-			"本当にアカウントを削除しますか？\n所有するBotや秘書業務データを含むすべての関連データが削除され、この操作は取り消せません。",
+			"本当にアカウントを削除しますか？\n所有するBot、会話ログ、秘書業務データが削除されます。所有するBotの会話ログは、ほかの人の発言も含めて消えます。この操作は取り消せません。",
 		danger: true,
 		confirmLabel: "削除する",
 	});
@@ -252,7 +252,7 @@ async function deleteAccount(e: SubmitEvent): Promise<void> {
 				<!-- アカウント削除 -->
 				{#if section === "delete"}
 					<p class="description-text" style="margin-top:12px;">
-						アカウントを削除すると、あなたが所有するBotや秘書業務データ（ToDo・予定・経費など）を含む関連データがすべて削除されます。<strong
+						アカウントを削除すると、あなたが所有するBot、会話ログと会話の記憶、秘書業務データ（ToDo・予定・経費など）が削除されます。所有するBotの会話ログは、ほかの人の発言も含めて消えます。<strong
 							>この操作は取り消せません。</strong
 						>
 					</p>
