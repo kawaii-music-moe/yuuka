@@ -3,10 +3,10 @@ package moe.kawaiimusic.agentdesk.ui.screens
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import moe.kawaiimusic.agentdesk.util.attempt
 import moe.kawaiimusic.agentdesk.voice.ChatReplySpeaker
 import moe.kawaiimusic.agentdesk.voice.HandsFreeEvent
 import moe.kawaiimusic.agentdesk.voice.HandsFreePhase
@@ -40,7 +40,12 @@ class ChatHandsFree(
         if (active) return
         dispatch(HandsFreeEvent.Start)
         job = scope.launch {
-            try {
+            attempt(
+                onFailure = { e ->
+                    onError(describeVoiceError(e))
+                    dispatch(HandsFreeEvent.Error)
+                },
+            ) {
                 while (phase == HandsFreePhase.Listening) {
                     val text = listen()
                     if (phase != HandsFreePhase.Listening) return@launch
@@ -59,11 +64,6 @@ class ChatHandsFree(
                     if (phase != HandsFreePhase.Speaking) return@launch
                     dispatch(HandsFreeEvent.Spoken)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onError(describeVoiceError(e))
-                dispatch(HandsFreeEvent.Error)
             }
         }
     }

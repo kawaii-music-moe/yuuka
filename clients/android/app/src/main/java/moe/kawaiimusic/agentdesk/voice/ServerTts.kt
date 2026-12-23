@@ -1,6 +1,5 @@
 package moe.kawaiimusic.agentdesk.voice
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -8,6 +7,7 @@ import kotlinx.serialization.json.put
 import moe.kawaiimusic.agentdesk.data.ApiClient
 import moe.kawaiimusic.agentdesk.data.ApiException
 import moe.kawaiimusic.agentdesk.data.OpenStream
+import moe.kawaiimusic.agentdesk.util.attempt
 
 /*
  * サーバーでの音声生成（clients/pwa/src/voice/serverTts.ts と同じ API）。yuuka 本体が `/api/client/tts/...` を
@@ -41,13 +41,7 @@ class ServerTts(private val api: ApiClient) {
     private val sentToServer = mutableSetOf<String>()
 
     /** サーバーでの音声生成が使えるか（設定されていて、音声生成サーバーが動いているか）。 */
-    suspend fun available(): Boolean = try {
-        api.request("/api/client/tts/status", { true })
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        false
-    }
+    suspend fun available(): Boolean = attempt(onFailure = { false }) { api.request("/api/client/tts/status", { true }) }
 
     private fun speakBody(text: String, voice: VoiceSpec, seed: Int, durationScale: Double, withState: Boolean): String =
         buildJsonObject {
