@@ -176,15 +176,12 @@ async fn list_backup_states(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     use yuuka_web::Db;
 
     use super::*;
-    use crate::test_support::ctx_with_backup;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
+    use crate::test_support::{ctx_with_backup, seeded_db};
 
     fn at(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> ZonedDateTime {
         jiff::civil::date(y, mo, d)
@@ -285,13 +282,8 @@ mod tests {
     /// `users` は core テーブルで migrations（V17 baseline）が backup 列込みで作る。テスト用の
     /// 縮小 DDL を先置きすると `idx_users_username` 作成でスキーマ衝突するため、空ファイルから
     /// migrations に作らせてから INSERT する（NOT NULL の username/salt はダミー値）。
-    async fn seed(rows: &[(&str, i64, i64, Option<&str>)]) -> (Db, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = dir.path().join(format!("backup_svc_{seq}.sqlite"));
-        // 空ファイルを作り、Db::open の writer で migrations を適用（実 users スキーマを得る）。
-        rusqlite::Connection::open(&path).expect("empty file");
-        let db = Db::open(&path).expect("open db");
+    async fn seed(rows: &[(&str, i64, i64, Option<&str>)]) -> (Db, yuuka_test_support::TestDb) {
+        let (db, test_db) = seeded_db(&[]);
         for (uid, enabled, interval, last_run) in rows {
             let (uid, last_run) = ((*uid).to_owned(), last_run.map(str::to_owned));
             let (enabled, interval) = (*enabled, *interval);
@@ -310,7 +302,7 @@ mod tests {
                 .await
                 .expect("seed row");
         }
-        (db, dir)
+        (db, test_db)
     }
 
     #[tokio::test]

@@ -67,26 +67,15 @@ mod tests {
     use std::sync::Arc;
 
     use yuuka_services::{MetricsRegistry, NullNotifier, NullPlaybookRunner, ServiceContext};
-    use yuuka_web::Db;
+    use yuuka_test_support::TestDb;
 
     use super::{build_supervised_services, CronSupervised};
     use crate::supervisor::SupervisedService;
 
-    fn bare_db() -> Db {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("yuuka_svc_sup_{}_{seq}.sqlite", std::process::id()));
-        // Db::open は既存ファイル前提（read/writer は CREATE しない）。先にファイルを作る。
-        rusqlite::Connection::open(&path).expect("create db file");
-        // 空 DB で十分（アダプタ生成・名前確認は DB を触らない）。
-        Db::open(&path).expect("open db")
-    }
-
     fn ctx() -> ServiceContext {
         ServiceContext::new(
-            bare_db(),
+            // アダプタの生成と名前の確認は DB を読まないので、ファイルは残さなくてよい。
+            TestDb::migrated().db(),
             Arc::new(NullNotifier),
             Arc::new(MetricsRegistry::new()),
             Arc::new(NullPlaybookRunner),

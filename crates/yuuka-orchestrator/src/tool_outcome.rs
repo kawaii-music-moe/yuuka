@@ -165,10 +165,10 @@ impl ToolOutcomeSink for DbToolOutcomeSink {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::path::Path;
     use yuuka_core::{BotId, GuildId, UserId};
     use yuuka_db::query_all;
     use yuuka_gemini::ToolOutcomeStatus;
+    use yuuka_test_support::TestDb;
 
     /// 読み戻し 1 行（user, bot, guild, tool, digest, status, latency）。
     type StoredRow = (String, String, Option<String>, String, String, String, i64);
@@ -234,10 +234,8 @@ mod tests {
     /// DB 記録器は ctx の user/bot/guild とダイジェストで 1 行保存し、生の引数は残さない。
     #[tokio::test]
     async fn db_sink_inserts_digest_row() {
-        let dir = tempfile::tempdir().expect("tmp");
-        let path = dir.path().join("t.db");
-        drop(rusqlite::Connection::open(&path).expect("create empty"));
-        let db = Db::open(Path::new(&path)).expect("open db");
+        let test_db = TestDb::migrated();
+        let db = test_db.db();
 
         let sink = DbToolOutcomeSink::new(db.clone());
         let mut ctx = ToolContext::new(BotId::new("b1"), UserId::new("u1"));

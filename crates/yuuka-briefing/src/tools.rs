@@ -402,35 +402,17 @@ impl Tool for RunPeriodicReportNowTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    use rusqlite::Connection;
     use yuuka_core::{BotId, GuildId, UserId};
-    use yuuka_test_support::find_tool as find;
+    use yuuka_test_support::{find_tool as find, TestDb};
 
     use super::*;
     use crate::model::is_likely_public_http_url;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
     /// 実スキーマへ移行し、ツールの呼び出し元ユーザー（userA）を入れた DB。
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_periodic_report_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let mut conn = Connection::open(&path).unwrap();
-            yuuka_db::run_migrations(&mut conn).expect("migrate");
-            conn.execute(
-                "INSERT INTO users (id, username, salt) VALUES ('userA', 'userA', 'x')",
-                [],
-            )
-            .unwrap();
-        }
-        Db::open(&path).unwrap()
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&["userA"]);
+        db
     }
 
     fn ctx() -> ToolContext {
@@ -457,7 +439,7 @@ mod tests {
     #[tokio::test]
     async fn save_list_and_delete_reports() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let save = find(&tools, "savePeriodicReport");
         let list = find(&tools, "listPeriodicReports");
         let delete = find(&tools, "deletePeriodicReport");
@@ -581,7 +563,7 @@ mod tests {
         for result in [true, false] {
             let db = seed_db();
             let runner = RecordingRunner::new(result);
-            let tools = tools_with(db, runner.clone()).unwrap();
+            let tools = tools_with(db.db(), runner.clone()).unwrap();
             let id = seed_report(&tools).await;
             let run = find(&tools, "runPeriodicReportNow");
 
@@ -615,7 +597,7 @@ mod tests {
     async fn run_now_inline_embed_and_guild_privacy() {
         let db = seed_db();
         let runner = RecordingRunner::new(true);
-        let tools = tools_with(db, runner.clone()).unwrap();
+        let tools = tools_with(db.db(), runner.clone()).unwrap();
         let id = seed_report(&tools).await;
         let run = find(&tools, "runPeriodicReportNow");
 

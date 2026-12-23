@@ -93,15 +93,13 @@ pub async fn set_gemini_model(db: &Db, discord_id: &str, model: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use yuuka_db::map_sqlite;
+    use yuuka_test_support::TestDb;
 
-    async fn open_db() -> (Db, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("tmp");
-        let path = dir.path().join("t.db");
-        drop(rusqlite::Connection::open(&path).expect("create empty"));
-        let db = Db::open(Path::new(&path)).expect("open db");
-        (db, dir)
+    async fn open_db() -> (Db, TestDb) {
+        let test_db = TestDb::migrated();
+        let db = test_db.db();
+        (db, test_db)
     }
 
     async fn seed_user(db: &Db, id: &str, model: Option<&str>) {

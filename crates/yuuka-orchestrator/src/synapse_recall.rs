@@ -210,6 +210,8 @@ fn local_now() -> (i64, i64, i64) {
 mod tests {
     use std::collections::HashMap;
 
+    use yuuka_test_support::TestDb;
+
     use super::*;
 
     /// カウンタとレイテンシ標本数を溜める fake（実体の `MetricsRegistry` は services 側）。
@@ -290,13 +292,9 @@ mod tests {
     /// 想起 0 件のときはセクションが空（現行挙動へデグレード）。
     #[tokio::test]
     async fn empty_recall_yields_empty_section() {
-        use std::path::Path;
-        let dir = tempfile::tempdir().expect("tmp");
-        let path = dir.path().join("t.db");
-        // P0-4: Rust は存在しない DB を作らないため空ファイルを先に作る（Db::open が migrations 実行）。
-        drop(rusqlite::Connection::open(&path).expect("create empty"));
-        let db = Db::open(Path::new(&path)).expect("db");
-        let (engine, _) = SynapseEngine::boot(&path, yuuka_synapse::DEFAULT_DIM);
+        let test_db = TestDb::migrated();
+        let db = test_db.db();
+        let (engine, _) = SynapseEngine::boot(test_db.path(), yuuka_synapse::DEFAULT_DIM);
         let engine = Arc::new(Mutex::new(engine));
         let scope = Scope {
             user_id: "u1".into(),
@@ -334,13 +332,9 @@ mod tests {
     /// 索引に記憶を入れると想起され、フォーマット済みセクションが返り鮮度も更新される。
     #[tokio::test]
     async fn recall_formats_section_and_touches() {
-        use std::path::Path;
-        let dir = tempfile::tempdir().expect("tmp");
-        let path = dir.path().join("t.db");
-        // P0-4: Rust は存在しない DB を作らないため空ファイルを先に作る（Db::open が migrations 実行）。
-        drop(rusqlite::Connection::open(&path).expect("create empty"));
-        let db = Db::open(Path::new(&path)).expect("db");
-        let (mut engine, _) = SynapseEngine::boot(&path, yuuka_synapse::DEFAULT_DIM);
+        let test_db = TestDb::migrated();
+        let db = test_db.db();
+        let (mut engine, _) = SynapseEngine::boot(test_db.path(), yuuka_synapse::DEFAULT_DIM);
         let scope = Scope {
             user_id: "u1".into(),
             bot_id: "b1".into(),
@@ -438,12 +432,9 @@ mod tests {
     /// `k`（config `SYNAPSE_RECALL_K`）が想起件数の上限として効く。
     #[tokio::test]
     async fn recall_k_limits_neighbors() {
-        use std::path::Path;
-        let dir = tempfile::tempdir().expect("tmp");
-        let path = dir.path().join("t.db");
-        drop(rusqlite::Connection::open(&path).expect("create empty"));
-        let db = Db::open(Path::new(&path)).expect("db");
-        let (mut engine, _) = SynapseEngine::boot(&path, yuuka_synapse::DEFAULT_DIM);
+        let test_db = TestDb::migrated();
+        let db = test_db.db();
+        let (mut engine, _) = SynapseEngine::boot(test_db.path(), yuuka_synapse::DEFAULT_DIM);
         let scope = Scope {
             user_id: "u1".into(),
             bot_id: "b1".into(),

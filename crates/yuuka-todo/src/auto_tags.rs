@@ -247,16 +247,13 @@ impl TodoRepo<'_> {
 mod tests {
     use super::*;
     use crate::dto::{NewTodo, TodoUpdate};
+    use yuuka_test_support::TestDb;
     use yuuka_web::Db;
 
-    fn setup() -> (Db, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tags.sqlite");
-        rusqlite::Connection::open(&path).unwrap();
-        let db = Db::open(&path).unwrap();
-        let conn = rusqlite::Connection::open(path).unwrap();
-        conn.execute_batch("INSERT INTO users (id, username, salt, sk_account_id) VALUES ('u', 'u', 's', 'acc-u'), ('other', 'other', 's', 'acc-other');").unwrap();
-        (db, dir)
+    fn setup() -> (Db, TestDb) {
+        let test_db = TestDb::migrated();
+        test_db.seed_users(&["u", "other"]);
+        (test_db.db(), test_db)
     }
     fn scope(user: &str, bot: &str) -> UserScope {
         UserScope::new(UserId::new(user), BotId::new(bot))

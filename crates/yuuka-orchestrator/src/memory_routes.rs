@@ -73,7 +73,6 @@ async fn remove(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::Arc;
 
     use axum::body::Body;
@@ -81,18 +80,15 @@ mod tests {
     use tokio::sync::Mutex;
     use tower::ServiceExt;
     use yuuka_synapse::SynapseEngine;
-    use yuuka_test_support::{user, FakeAuth, GOOD_TOKEN};
+    use yuuka_test_support::{user, FakeAuth, TestDb, GOOD_TOKEN};
     use yuuka_web::test_support::{seed_bot, TEST_BOT_ID};
     use yuuka_web::{AppState, Db, WebConfig};
 
     use crate::synapse_repo::{self, InsertArgs, STATUS_CANDIDATE, STATUS_KEPT};
 
-    async fn setup() -> (Db, Arc<Mutex<SynapseEngine>>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.db");
-        // Rust は存在しない DB を作らない。空ファイルを作って `Db::open` の migrations に任せる。
-        drop(rusqlite::Connection::open(&path).unwrap());
-        let db = Db::open(Path::new(&path)).unwrap();
+    async fn setup() -> (Db, Arc<Mutex<SynapseEngine>>, TestDb) {
+        let test_db = TestDb::migrated();
+        let db = test_db.db();
         // 利用者 A と B がそれぞれ同じ Bot を使える（B は共有先）。
         seed_bot(&db, TEST_BOT_ID, "userA").await;
         db.writer
@@ -112,8 +108,8 @@ mod tests {
             })
             .await
             .unwrap();
-        let (engine, _) = SynapseEngine::boot(&path, yuuka_synapse::DEFAULT_DIM);
-        (db, Arc::new(Mutex::new(engine)), dir)
+        let (engine, _) = SynapseEngine::boot(test_db.path(), yuuka_synapse::DEFAULT_DIM);
+        (db, Arc::new(Mutex::new(engine)), test_db)
     }
 
     async fn insert(db: &Db, user: &str, content: &str, status: &'static str) -> i64 {

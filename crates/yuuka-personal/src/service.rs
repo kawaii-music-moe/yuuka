@@ -130,31 +130,16 @@ fn matches_pattern(value: &str, pattern: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use yuuka_core::{BotId, UserId};
+    use yuuka_test_support::TestDb;
 
     use super::*;
 
-    async fn open_db() -> (Db, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.db");
-        // Rust は存在しない DB を作らないため空ファイルを先に作る（Db::open が migrations を実行）。
-        drop(rusqlite::Connection::open(&path).unwrap());
-        let db = Db::open(Path::new(&path)).unwrap();
+    async fn open_db() -> (Db, TestDb) {
+        let test_db = TestDb::migrated();
         // context_notes.user_id は users(id) への FK。
-        db.writer
-            .execute(|conn| {
-                conn.execute(
-                    "INSERT INTO users (id, username, salt) VALUES ('u1', 'u1', 'x')",
-                    [],
-                )
-                .map_err(yuuka_db::map_sqlite)?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        (db, dir)
+        test_db.seed_users(&["u1"]);
+        (test_db.db(), test_db)
     }
 
     fn scope() -> UserScope {
