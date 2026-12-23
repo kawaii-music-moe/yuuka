@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use jiff::tz::TimeZone;
 use yuuka_core::datetime::{db_to_zoned, local_to_db, DB_FORMAT};
-use yuuka_core::text::truncate_chars;
+use yuuka_core::text::{encode_component, truncate_chars};
 use yuuka_crypto::SystemCrypto;
 use yuuka_web::Db;
 
@@ -217,21 +217,6 @@ impl GoogleHttpClient {
             .await?;
         self.fetch_calendar_list(&access).await
     }
-}
-
-/// `encodeURIComponent` 相当（クエリ値用の最小パーセントエンコード・`search.rs` と同一規則）。
-#[must_use]
-pub fn encode_component(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char);
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 /// 保存済み（暗号化済み）のリフレッシュトークンから、アクセストークンを取る口。
@@ -945,15 +930,6 @@ mod tests {
             + "https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar%20"
             + "https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file";
         assert!(url.contains(&expected_scope));
-    }
-
-    #[test]
-    fn encode_component_encodes_reserved_and_kanji() {
-        assert_eq!(encode_component("a b"), "a%20b");
-        assert_eq!(encode_component("https://x/y"), "https%3A%2F%2Fx%2Fy");
-        assert_eq!(encode_component("東京"), "%E6%9D%B1%E4%BA%AC");
-        // unreserved は素通し。
-        assert_eq!(encode_component("A-z_0.9~"), "A-z_0.9~");
     }
 
     #[test]

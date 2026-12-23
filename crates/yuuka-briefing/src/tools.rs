@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use yuuka_core::aux_text::{AuxTextGenerator, NullAuxTextGenerator};
 use yuuka_core::tool::FunctionDeclaration;
-use yuuka_core::tool_args::{exec_err, fail_payload as fail};
+use yuuka_core::tool_args::{arg_str, exec_err, fail_payload as fail};
 use yuuka_core::{ResponsePart, Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::Db;
 
@@ -100,12 +100,7 @@ async fn find_target(
             .map_err(exec_err)?;
         return Ok(found.ok_or_else(|| fail(format!("ID {id} の定期報告は見つかりません。"))));
     }
-    let Some(name) = args
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    else {
+    let Some(name) = arg_str(args, "name") else {
         return Ok(Err(fail("id か name で定期報告を指定してください。")));
     };
     let found = repo::list_reports(db, user, bot)

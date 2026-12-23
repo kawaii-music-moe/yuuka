@@ -11,8 +11,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
+use yuuka_core::datetime::is_ymd;
+use yuuka_core::text::truncate_chars;
 use yuuka_core::tool::FunctionDeclaration;
-use yuuka_core::tool_args::fail_payload as fail;
+use yuuka_core::tool_args::{arg_i64, arg_str, fail_payload as fail};
 use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 
 use crate::hub::DeviceHub;
@@ -83,14 +85,6 @@ fn parse_time(raw: &str) -> Option<(u8, u8)> {
     (hour < 24 && minute < 60 && m.trim().len() == 2).then_some((hour, minute))
 }
 
-/// `YYYY-MM-DD` の形だけを確かめる（暦の妥当性は端末が確かめる）。
-fn is_date(raw: &str) -> bool {
-    let parts: Vec<&str> = raw.split('-').collect();
-    matches!(parts.as_slice(), [y, m, d]
-        if y.len() == 4 && m.len() == 2 && d.len() == 2
-            && [y, m, d].iter().all(|p| p.chars().all(|c| c.is_ascii_digit())))
-}
-
 /// `repeat_days`（1=月 … 7=日）を検証して並べる。
 fn parse_days(value: Option<&Value>) -> Result<Vec<u8>, String> {
     let Some(value) = value.filter(|v| !v.is_null()) else {
@@ -120,13 +114,10 @@ fn alarm_params(args: &Value) -> Result<Value, String> {
     let time = args.get("time").and_then(Value::as_str).unwrap_or_default();
     let (hour, minute) =
         parse_time(time).ok_or_else(|| format!("time は HH:MM で指定してください: {time}"))?;
-    let date = args
-        .get("date")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(date) = date {
-        if !is_date(date) {
+    let date = arg_str(args, "date");
+    if let Some(date) = &date {
+        // 形だけを見る（暦にある日かどうかは端末が確かめる）。
+        if !is_ymd(date) {
             return Err(format!("date は YYYY-MM-DD で指定してください: {date}"));
         }
     }
@@ -134,20 +125,13 @@ fn alarm_params(args: &Value) -> Result<Value, String> {
     if date.is_some() && !days.is_empty() {
         return Err("date と repeat_days は同時に指定できません。".to_owned());
     }
-    let label: String = args
-        .get("label")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default()
-        .chars()
-        .take(60)
-        .collect();
+    let label = arg_str(args, "label").unwrap_or_default();
     Ok(json!({
         "hour": hour,
         "minute": minute,
         "date": date,
         "days": days,
-        "label": label,
+        "label": truncate_chars(&label, 60),
     }))
 }
 
@@ -231,10 +215,7 @@ impl Tool for DeviceTool {
                 "アラームの一覧です。",
             ),
             Kind::DeleteAlarm => {
-                let Some(id) = args.get("alarm_id").and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-                }) else {
+                let Some(id) = arg_i64(&args, "alarm_id") else {
                     return Ok(fail("alarm_id を指定してください。"));
                 };
                 (

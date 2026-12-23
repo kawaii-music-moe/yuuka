@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use scraper::{Html, Selector};
 use serde::Serialize;
+use yuuka_core::text::encode_component;
 use yuuka_outbound::BlockedByResolver;
 
 /// 検索結果 1 件（tool 応答の `results[]` 要素）。
@@ -31,10 +32,13 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 /// # Errors
 /// Google/DDG 双方が失敗、または結果が全て空/除外された場合。
 pub async fn search_web(query: &str) -> Result<Vec<SearchResult>, String> {
-    let google_url = format!("https://www.google.com/search?q={}", encode_query(query));
+    let google_url = format!(
+        "https://www.google.com/search?q={}",
+        encode_component(query)
+    );
     let ddg_url = format!(
         "https://html.duckduckgo.com/html/?q={}",
-        encode_query(query)
+        encode_component(query)
     );
 
     let (google_res, ddg_res) = tokio::join!(fetch_html(&google_url), fetch_html(&ddg_url));
@@ -51,20 +55,6 @@ pub async fn search_web(query: &str) -> Result<Vec<SearchResult>, String> {
         return Err("検索結果が全て除外されました。".to_owned());
     }
     Ok(merged)
-}
-
-/// `encodeURIComponent` 相当（クエリ用の最小パーセントエンコード）。
-fn encode_query(q: &str) -> String {
-    let mut out = String::new();
-    for byte in q.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char);
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 /// RRF + 権威 + キーワードで統合し上位 8 件へ（Node `mergeAndRankResults`）。
@@ -445,12 +435,6 @@ mod tests {
                 "{s}"
             );
         }
-    }
-
-    #[test]
-    fn encode_query_percent_encodes_spaces_and_kanji() {
-        assert_eq!(encode_query("a b"), "a%20b");
-        assert_eq!(encode_query("東京"), "%E6%9D%B1%E4%BA%AC");
     }
 
     #[test]

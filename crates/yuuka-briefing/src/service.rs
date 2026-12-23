@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use jiff::tz::TimeZone;
 use yuuka_core::aux_text::AuxTextGenerator;
+use yuuka_core::text::charset_param;
 
 use crate::model::ReportSettings;
 
@@ -410,16 +411,6 @@ fn response_encoding(resp: &reqwest::Response) -> &'static encoding_rs::Encoding
         .and_then(charset_param)
         .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
         .unwrap_or(encoding_rs::UTF_8)
-}
-
-/// Content-Type の `charset` パラメータ（`text/xml; charset="Shift_JIS"` → `Shift_JIS`）。
-fn charset_param(content_type: &str) -> Option<&str> {
-    content_type.split(';').skip(1).find_map(|param| {
-        let (key, value) = param.split_once('=')?;
-        key.trim()
-            .eq_ignore_ascii_case("charset")
-            .then(|| value.trim().trim_matches('"'))
-    })
 }
 
 /// 1 フィードを取得し、成功（2xx）レスポンスを返す。取れなければ `None`（個別失敗は無視・Node パリティ）。
@@ -833,17 +824,6 @@ mod tests {
 
         let titles: Vec<String> = items.into_iter().map(|it| it.title).collect();
         assert_eq!(titles, vec!["先頭の記事".to_owned()]);
-    }
-
-    #[test]
-    fn charset_param_reads_content_type() {
-        assert_eq!(
-            charset_param("application/rss+xml; charset=Shift_JIS"),
-            Some("Shift_JIS")
-        );
-        assert_eq!(charset_param("text/xml;Charset=\"euc-jp\""), Some("euc-jp"));
-        assert_eq!(charset_param("application/rss+xml"), None);
-        assert_eq!(charset_param("application/rss+xml; q=1"), None);
     }
 
     #[test]

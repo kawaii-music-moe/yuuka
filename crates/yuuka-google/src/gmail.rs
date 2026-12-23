@@ -9,8 +9,9 @@
 
 use async_trait::async_trait;
 use serde::Deserialize;
+use yuuka_core::text::encode_component;
 
-use crate::http::{encode_component, GoogleHttpClient};
+use crate::http::GoogleHttpClient;
 use crate::ports::GoogleError;
 
 /// Gmail の読み取りだけを許すスコープ。

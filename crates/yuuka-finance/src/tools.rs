@@ -18,6 +18,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use yuuka_core::cron_util;
+use yuuka_core::datetime::is_ymd;
 use yuuka_core::text::group_thousands;
 use yuuka_core::tool::FunctionDeclaration;
 use yuuka_core::tool_args::{
@@ -198,22 +199,6 @@ fn year_month_of(date: &str) -> Option<(i64, i64)> {
     let year = parts.next()?.parse().ok()?;
     let month = parts.next()?.parse().ok()?;
     Some((year, month))
-}
-
-/// `isYmd`（'YYYY-MM-DD' 形式か・indexing を避けた実装）。
-fn is_ymd(s: &str) -> bool {
-    let mut it = s.split('-');
-    match (it.next(), it.next(), it.next(), it.next()) {
-        (Some(y), Some(m), Some(d), None) => {
-            y.len() == 4
-                && m.len() == 2
-                && d.len() == 2
-                && y.chars().all(|c| c.is_ascii_digit())
-                && m.chars().all(|c| c.is_ascii_digit())
-                && d.chars().all(|c| c.is_ascii_digit())
-        }
-        _ => false,
-    }
 }
 
 /// 収支タイプの日本語ラベル。

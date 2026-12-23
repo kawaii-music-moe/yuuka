@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use jiff::tz::TimeZone;
 use yuuka_core::datetime::local_to_db;
-use yuuka_core::text::truncate_chars;
+use yuuka_core::text::{charset_param, truncate_chars};
 use yuuka_google::gmail::{GmailMessage, GmailPart};
 
 use crate::model::AttachmentInfo;
@@ -306,11 +306,12 @@ fn collect(part: &GmailPart, depth: usize, found: &mut Bodies) {
                 let bytes = URL_SAFE_NO_PAD
                     .decode(data.trim_end_matches('='))
                     .unwrap_or_default();
-                let charset = header(part, "Content-Type").and_then(|v| charset_param(&v));
+                let content_type = header(part, "Content-Type");
+                let charset = content_type.as_deref().and_then(charset_param);
                 if !target.is_empty() {
                     target.push('\n');
                 }
-                target.push_str(&decode_charset(&bytes, charset.as_deref()));
+                target.push_str(&decode_charset(&bytes, charset));
             }
             None => found.incomplete |= part.body.attachment_id.is_some(),
         }
@@ -318,16 +319,6 @@ fn collect(part: &GmailPart, depth: usize, found: &mut Bodies) {
     for child in &part.parts {
         collect(child, depth + 1, found);
     }
-}
-
-/// `text/plain; charset="utf-8"` の charset。
-fn charset_param(content_type: &str) -> Option<String> {
-    content_type.split(';').skip(1).find_map(|param| {
-        let (key, value) = param.split_once('=')?;
-        key.trim()
-            .eq_ignore_ascii_case("charset")
-            .then(|| value.trim().trim_matches('"').to_owned())
-    })
 }
 
 /// 改行をそろえ、見えない制御文字を除き、続く空行を 1 つにまとめる。

@@ -60,6 +60,17 @@ pub fn db_to_zoned(value: &str, tz: TimeZone) -> Option<ZonedDateTime> {
     naive.to_zoned_datetime(tz).ok()
 }
 
+/// `YYYY-MM-DD` の形か（`^\d{4}-\d{2}-\d{2}$`。暦にある日かどうかは見ない）。
+#[must_use]
+pub fn is_ymd(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, &c)| match i {
+            4 | 7 => c == b'-',
+            _ => c.is_ascii_digit(),
+        })
+}
+
 /// 入力の日時をローカル壁時計の [`DateTime`] に解く（オフセット付きは `tz` へ換算）。
 ///
 /// 日付のみ（`YYYY-MM-DD`）はその日の 0 時。実在しない日時・解釈できない入力は `None`。
@@ -265,6 +276,26 @@ mod tests {
         assert_eq!(db_to_local("2026-07-09 08:00:00"), Some(dt));
         assert_eq!(db_to_local("2026-07-09T08:00:00"), None);
         assert_eq!(db_to_local("broken"), None);
+    }
+
+    #[test]
+    fn is_ymd_checks_the_shape_only() {
+        for s in ["2026-12-24", "2026-99-99"] {
+            assert!(is_ymd(s), "{s}");
+        }
+        for s in [
+            "",
+            "12/24",
+            "2026-1-2",
+            "26-12-24",
+            "2026-12-24 ",
+            "2026-12-24 10:00",
+            "2026/12/24",
+            "２０２６-12-24",
+            "20-26-1224",
+        ] {
+            assert!(!is_ymd(s), "{s}");
+        }
     }
 
     #[test]

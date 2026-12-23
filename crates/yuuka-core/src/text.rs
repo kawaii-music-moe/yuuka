@@ -56,9 +56,55 @@ pub fn parse_int_prefix(s: &str) -> Option<i64> {
     s.get(..end)?.parse().ok()
 }
 
+/// `encodeURIComponent` 相当（URL のクエリ値・パスの 1 区切りに入れる値のパーセントエンコード）。
+#[must_use]
+pub fn encode_component(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// Content-Type の `charset` パラメータ（`text/xml; charset="Shift_JIS"` → `Shift_JIS`）。
+#[must_use]
+pub fn charset_param(content_type: &str) -> Option<&str> {
+    content_type.split(';').skip(1).find_map(|param| {
+        let (key, value) = param.split_once('=')?;
+        key.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| value.trim().trim_matches('"'))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encode_component_encodes_reserved_and_kanji() {
+        assert_eq!(encode_component("a b"), "a%20b");
+        assert_eq!(encode_component("https://x/y"), "https%3A%2F%2Fx%2Fy");
+        assert_eq!(encode_component("東京"), "%E6%9D%B1%E4%BA%AC");
+        // unreserved は素通し。
+        assert_eq!(encode_component("A-z_0.9~"), "A-z_0.9~");
+    }
+
+    #[test]
+    fn charset_param_reads_content_type() {
+        assert_eq!(
+            charset_param("application/rss+xml; charset=Shift_JIS"),
+            Some("Shift_JIS")
+        );
+        assert_eq!(charset_param("text/xml;Charset=\"euc-jp\""), Some("euc-jp"));
+        assert_eq!(charset_param("application/rss+xml"), None);
+        assert_eq!(charset_param("application/rss+xml; q=1"), None);
+    }
 
     #[test]
     fn truncate_counts_chars_not_bytes() {
