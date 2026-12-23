@@ -5,7 +5,7 @@
 import { agentGateway, type Voice } from "@/api";
 import { DEFAULT_CAPTION } from "./preferences";
 import type { SpeakerCondition } from "./tts/pipeline";
-import type { VoiceSpec } from "./tts/protocol";
+import { SPEAKER_DIM, type VoiceSpec } from "./tts/protocol";
 
 export type SavedVoice = Voice;
 
@@ -14,7 +14,6 @@ export type SavedVoice = Voice;
  * 一致しない声は話者条件の意味が違うので使わない。
  */
 export const SPEAKER_MODEL = "irodori-v4.1-small-mf";
-const SPEAKER_DIM = 768;
 const CACHE_DIR = "voices";
 
 async function cacheDir(): Promise<FileSystemDirectoryHandle | undefined> {
