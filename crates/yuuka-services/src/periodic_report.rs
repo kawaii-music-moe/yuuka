@@ -125,38 +125,6 @@ mod tests {
     use super::*;
     use crate::test_support::{ctx_with, seeded_db, RecordingNotifier};
 
-    /// 集計元テーブル（todos/schedules/planned_payments/expenses）を FK 無しで作る（各ドメイン crate の
-    /// テスト DDL と同形）。定期報告・利用者・会話ログは実マイグレーションのスキーマをそのまま使う。
-    const DDL: &str = "\
-        DROP TABLE IF EXISTS todos; CREATE TABLE todos (list TEXT NOT NULL DEFAULT '個人', \
-            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, \
-            bot_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT, \
-            due_date TEXT, start_date TEXT, priority TEXT, tags TEXT NOT NULL DEFAULT '[]', \
-            status TEXT NOT NULL DEFAULT 'open', progress INTEGER NOT NULL DEFAULT 0, parent_id INTEGER, \
-            linked_payment_id INTEGER, due_reminded INTEGER NOT NULL DEFAULT 0, repeat_rule TEXT, \
-            repeat_until TEXT, repeat_count INTEGER, \
-            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), \
-            updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));\
-        DROP TABLE IF EXISTS schedules; CREATE TABLE schedules (\
-            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, \
-            bot_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT, \
-            start_at TEXT NOT NULL, end_at TEXT, remind_before_minutes INTEGER NOT NULL DEFAULT 10, \
-            reminded INTEGER NOT NULL DEFAULT 0, google_event_id TEXT, google_calendar_id TEXT, \
-            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));\
-        DROP TABLE IF EXISTS planned_payments; CREATE TABLE planned_payments (\
-            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, title TEXT NOT NULL, \
-            amount INTEGER NOT NULL, category TEXT, memo TEXT, due_date TEXT NOT NULL, repeat_rule TEXT, \
-            status TEXT NOT NULL DEFAULT 'pending', \
-            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), \
-            updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), \
-            bot_id TEXT NOT NULL);\
-        DROP TABLE IF EXISTS expenses; CREATE TABLE expenses (\
-            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, \
-            bot_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'expense', \
-            amount INTEGER NOT NULL, category TEXT NOT NULL, memo TEXT, date TEXT NOT NULL, time TEXT, \
-            source TEXT NOT NULL DEFAULT 'manual', \
-            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));";
-
     /// 毎年 1/1 の式。前回〜次回が 1 年にまたがるため、「今」の前後に入れた行は必ず期間内になる。
     const YEARLY: &str = "0 0 1 1 *";
 
@@ -166,15 +134,10 @@ mod tests {
         cron: &'static str,
         sections: &'static str,
         target: Option<&'static str>,
-    ) -> (Db, tempfile::TempDir) {
-        let (db, dir) = seeded_db(DDL);
+    ) -> (Db, yuuka_test_support::TestDb) {
+        let (db, dir) = seeded_db(&["u", "other"]);
         db.writer
             .execute(move |conn| {
-                conn.execute(
-                    "INSERT INTO users (id, username, salt) VALUES ('u', 'u', 'x')",
-                    [],
-                )
-                .map_err(map_sqlite)?;
                 conn.execute(
                     "INSERT INTO periodic_reports \
                        (user_id, bot_id, name, enabled, schedule_cron, target_type, target_id, sections) \
@@ -311,10 +274,10 @@ mod tests {
                VALUES ('u','system_default','会議', datetime('now','localtime','+1 hour'));\
              INSERT INTO schedules (user_id, bot_id, title, start_at) \
                VALUES ('u','system_default','終わった会議', datetime('now','localtime','-1 hour'));\
-             INSERT INTO planned_payments (user_id, bot_id, title, amount, due_date, status) \
-               VALUES ('u','system_default','家賃',80000, date('now','localtime'),'pending');\
-             INSERT INTO planned_payments (user_id, bot_id, title, amount, due_date, status) \
-               VALUES ('u','other_bot','別Botのサブスク',980, date('now','localtime'),'pending');\
+             INSERT INTO planned_payments (user_id, bot_id, title, amount, category, due_date, status) \
+               VALUES ('u','system_default','家賃',80000,'housing', date('now','localtime'),'pending');\
+             INSERT INTO planned_payments (user_id, bot_id, title, amount, category, due_date, status) \
+               VALUES ('u','other_bot','別Botのサブスク',980,'other', date('now','localtime'),'pending');\
              INSERT INTO expenses (user_id, bot_id, type, amount, category, date) \
                VALUES ('u','system_default','income',300000,'salary', date('now','localtime'));\
              INSERT INTO expenses (user_id, bot_id, type, amount, category, date) \
@@ -421,8 +384,8 @@ mod tests {
                 VALUES ('other','system_default','別ユーザーのタスク','done',datetime('now','localtime'));
                INSERT INTO schedules (user_id, bot_id, title, start_at)
                 VALUES ('u','system_default','面談',datetime('now','localtime','+1 hour'));
-               INSERT INTO planned_payments (user_id, bot_id, title, amount, due_date)
-                VALUES ('u','system_default','家賃',80000,date('now','localtime'));
+               INSERT INTO planned_payments (user_id, bot_id, title, amount, category, due_date)
+                VALUES ('u','system_default','家賃',80000,'housing',date('now','localtime'));
                INSERT INTO expenses (user_id, bot_id, amount, category, date)
                 VALUES ('u','system_default',1500,'食費',date('now','localtime'));
                INSERT INTO message_logs (user_id, bot_id, role, content, created_at)

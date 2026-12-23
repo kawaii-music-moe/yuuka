@@ -461,39 +461,16 @@ mod tests {
 
     use yuuka_test_support::{find_tool as find, TestDb};
 
-    use rusqlite::Connection;
     use yuuka_core::tool::TurnMode;
     use yuuka_core::{BotId, CapabilitySet, GuildId, UserId};
 
     use super::*;
 
-    // bot_context_notes / bot_guild_notes を FK 無しで先に作る（V17 の bots FK を避ける）。
-    const NOTES_DDL: &str = "CREATE TABLE bot_context_notes (\
-        bot_id TEXT NOT NULL, user_id TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', \
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), PRIMARY KEY (bot_id, user_id));\
-        CREATE TABLE bot_guild_notes (\
-        bot_id TEXT NOT NULL, guild_id TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', \
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), PRIMARY KEY (bot_id, guild_id));";
-
     fn seed_db() -> TestDb {
-        let db = TestDb::with_ddl(&[NOTES_DDL]);
-        let path = db.path().to_path_buf();
-        // bot_members は bots への FK を張る。所有者ユーザーと system_default bot を seed する
-        // （bot_owner('system_default') = 'owner' になり、メンバー FK も満たされる）。
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute(
-                "INSERT OR IGNORE INTO users (id, username, salt) \
-                 VALUES ('owner', 'owner', 'x')",
-                [],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT OR IGNORE INTO bots (id, user_id, name) VALUES ('system_default', 'owner', 'sd')",
-                [],
-            )
-            .unwrap();
-        }
+        // bot_owner('system_default') = 'owner' になる。
+        let db = TestDb::migrated();
+        db.seed_users(&["owner", "u1", "u2"]);
+        db.exec("INSERT INTO bots (id, user_id, name) VALUES ('system_default', 'owner', 'sd')");
         db
     }
 

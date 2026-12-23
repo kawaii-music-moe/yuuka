@@ -658,21 +658,9 @@ mod tests {
 
     use super::*;
 
-    /// Node migrations.ts の credentials 表と一致（暗号化列を含む・ツールは SELECT しない）。
-    const CREDENTIALS_DDL: &str = "CREATE TABLE credentials (
-        user_id TEXT NOT NULL,
-        service_name TEXT NOT NULL,
-        url TEXT,
-        username TEXT NOT NULL,
-        encrypted_password TEXT NOT NULL,
-        iv TEXT NOT NULL,
-        auth_tag TEXT NOT NULL,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        PRIMARY KEY (user_id, service_name)
-    );";
-
     fn seed_db_at() -> (TestDb, std::path::PathBuf) {
-        let db = TestDb::with_ddl(&[CREDENTIALS_DDL]);
+        let db = TestDb::migrated();
+        db.seed_users(&["userA", "userB"]);
         let path = db.path().to_path_buf();
         (db, path)
     }
@@ -819,8 +807,7 @@ mod tests {
         {
             let conn = rusqlite::Connection::open(&path).unwrap();
             conn.execute(
-                "INSERT OR IGNORE INTO users (id, username, salt) \
-                 VALUES ('userA', 'userA', ?1)",
+                "UPDATE users SET salt = ?1 WHERE id = 'userA'",
                 rusqlite::params![salt],
             )
             .unwrap();
@@ -1009,8 +996,7 @@ mod tests {
         {
             let conn = rusqlite::Connection::open(&path).unwrap();
             conn.execute(
-                "INSERT OR IGNORE INTO users (id, username, salt) \
-                 VALUES ('userA', 'userA', ?1)",
+                "UPDATE users SET salt = ?1 WHERE id = 'userA'",
                 rusqlite::params![salt],
             )
             .unwrap();

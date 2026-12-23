@@ -57,43 +57,10 @@ mod tests {
     use crate::dto::{NewTodo, PriorityUpdate, TodoUpdate};
     use crate::repo::TodoRepo;
 
-    const TODOS_DDL: &str =
-        "DROP TABLE IF EXISTS todos; CREATE TABLE todos (list TEXT NOT NULL DEFAULT '個人',
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        description TEXT,
-        due_date TEXT,
-        start_date TEXT,
-        priority TEXT,
-        tags TEXT NOT NULL DEFAULT '[]',
-        status TEXT NOT NULL DEFAULT 'open',
-        progress INTEGER NOT NULL DEFAULT 0,
-        parent_id INTEGER,
-        linked_payment_id INTEGER,
-        due_reminded INTEGER NOT NULL DEFAULT 0,
-        repeat_rule TEXT,
-        repeat_until TEXT,
-        repeat_count INTEGER,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-    );";
-
-    /// task_progress_logs（進捗ログ）。V17__baseline.sql と同列（progress/note の追記対象）。
-    const PROGRESS_LOGS_DDL: &str =
-        "DROP TABLE IF EXISTS task_progress_logs; CREATE TABLE task_progress_logs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        todo_id INTEGER NOT NULL,
-        progress INTEGER NOT NULL,
-        note TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );";
-
     fn seed_db() -> TestDb {
-        TestDb::with_unit_ddl(&[TODOS_DDL, PROGRESS_LOGS_DDL])
+        let db = TestDb::migrated();
+        db.seed_users(&["u", "userA", "userB"]);
+        db
     }
 
     fn scope(user: &str) -> UserScope {

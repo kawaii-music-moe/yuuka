@@ -57,19 +57,6 @@ mod tests {
 
     use crate::repo::CredentialRepo;
 
-    /// Node migrations.ts の credentials 表と一致（暗号化列を含む・SELECT はしない）。
-    const CREDENTIALS_DDL: &str = "CREATE TABLE credentials (
-        user_id TEXT NOT NULL,
-        service_name TEXT NOT NULL,
-        url TEXT,
-        username TEXT NOT NULL,
-        encrypted_password TEXT NOT NULL,
-        iv TEXT NOT NULL,
-        auth_tag TEXT NOT NULL,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        PRIMARY KEY (user_id, service_name)
-    );";
-
     fn scope(user: &str) -> UserScope {
         UserScope::new(UserId::new(user), BotId::system_default())
     }
@@ -263,12 +250,8 @@ mod tests {
         let salt = yuuka_crypto::generate_user_salt().unwrap();
         {
             let conn = rusqlite::Connection::open(&path).unwrap();
-            conn.execute(
-                "INSERT OR IGNORE INTO users (id, username, salt) \
-                 VALUES ('u','u',?1)",
-                params![salt],
-            )
-            .unwrap();
+            conn.execute("UPDATE users SET salt = ?1 WHERE id = 'u'", params![salt])
+                .unwrap();
             for bot in ["system_default", "b1"] {
                 conn.execute(
                     "INSERT OR IGNORE INTO bots (id, user_id, name) VALUES (?1, 'u', 'n')",
@@ -313,7 +296,8 @@ mod tests {
     // ── テスト用ヘルパ（seed パスを明示保持して直挿しする） ─────────────────
 
     fn seed_db_at() -> (TestDb, std::path::PathBuf) {
-        let db = TestDb::with_ddl(&[CREDENTIALS_DDL]);
+        let db = TestDb::migrated();
+        db.seed_users(&["u", "userA", "userB", "owner", "attacker"]);
         let path = db.path().to_path_buf();
         (db, path)
     }

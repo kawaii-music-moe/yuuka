@@ -4787,6 +4787,7 @@ dependencies = [
  "yuuka-playbook",
  "yuuka-reminder",
  "yuuka-schedule",
+ "yuuka-test-support",
  "yuuka-todo",
  "yuuka-web",
 ]
@@ -4901,7 +4902,6 @@ dependencies = [
  "tokio",
  "tower",
  "yuuka-core",
- "yuuka-db",
  "yuuka-types",
  "yuuka-web",
 ]

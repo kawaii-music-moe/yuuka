@@ -12,9 +12,8 @@
 )]
 
 use std::sync::Arc;
-use yuuka_test_support::TestDb;
+use yuuka_test_support::{FakeAuth, TestDb};
 
-use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use axum::Router;
@@ -23,13 +22,12 @@ use secrecy::SecretString;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use yuuka_client_api::voices::{MAX_VOICES_PER_BOT, SPEAKER_DIM};
-use yuuka_core::{AuthError, GeminiError};
+use yuuka_core::GeminiError;
 use yuuka_discord::RateLimiter;
 use yuuka_gemini::GenerateBackend;
 use yuuka_orchestrator::{ChatEngine, GeminiFactory, InMemoryRateLimiter};
 use yuuka_tools::ToolRegistry;
-use yuuka_types::{Role, SessionUser};
-use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+use yuuka_web::{AppState, Db, WebConfig};
 
 const ALICE: &str = "alice";
 const BOB: &str = "bob";
@@ -42,25 +40,6 @@ fn fresh_db() -> (TestDb, std::path::PathBuf) {
     let db = TestDb::migrated();
     let path = db.path().to_path_buf();
     (db, path)
-}
-
-struct FakeAuth;
-
-#[async_trait]
-impl AuthBackend for FakeAuth {
-    async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok([ALICE, BOB, EVE, ADMIN]
-            .contains(&token)
-            .then(|| SessionUser {
-                user_id: token.to_owned(),
-                username: token.to_owned(),
-                role: Role::User,
-            }))
-    }
-
-    async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok(None)
-    }
 }
 
 /// 声のルートはチャットエンジンを使わない。ルータ構築のために渡すだけの、常に失敗するファクトリ。
@@ -101,7 +80,11 @@ fn app(db: Db) -> Router {
         None,
     ));
     let rate_limiter: Arc<dyn RateLimiter> = Arc::new(InMemoryRateLimiter::new(db.clone()));
-    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db);
+    let state = AppState::new(
+        FakeAuth::users(&[ALICE, BOB, EVE, ADMIN]).into_backend(),
+        WebConfig::default(),
+        db,
+    );
     yuuka_client_api::routes_with(engine, rate_limiter).with_state(state)
 }
 

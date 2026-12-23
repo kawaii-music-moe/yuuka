@@ -199,21 +199,13 @@ mod tests {
 
     fn seed_db() -> TestDb {
         let db = TestDb::migrated();
-        let path = db.path().to_path_buf();
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            conn.execute(
-                "INSERT OR IGNORE INTO users (id, username, salt) \
-                 VALUES ('owner', 'owner', 'x')",
-                [],
-            )
-            .expect("seed user");
-            conn.execute(
-                "INSERT INTO bots (id, user_id, name) VALUES ('b1', 'owner', 'TestBot')",
-                [],
-            )
-            .expect("seed bot");
-        }
+        db.seed_users(&["owner"]);
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO bots (id, user_id, name) VALUES ('b1', 'owner', 'TestBot')",
+            [],
+        )
+        .expect("seed bot");
         db
     }
 

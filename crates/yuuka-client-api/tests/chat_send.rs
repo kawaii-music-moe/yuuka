@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use yuuka_test_support::TestDb;
+use yuuka_test_support::{FakeAuth, TestDb};
 
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
@@ -21,7 +21,7 @@ use secrecy::SecretString;
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
-use yuuka_core::{AuthError, BotId, GeminiError, GuildId, UserId};
+use yuuka_core::{BotId, GeminiError, GuildId, UserId};
 use yuuka_crypto::SystemCrypto;
 use yuuka_discord::{RateDecision, RateLimiter};
 use yuuka_gemini::{
@@ -29,32 +29,13 @@ use yuuka_gemini::{
 };
 use yuuka_orchestrator::{message_log, ChatEngine, GeminiFactory, InMemoryRateLimiter};
 use yuuka_tools::ToolRegistry;
-use yuuka_types::{Role, SessionUser};
-use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+use yuuka_web::{AppState, Db, WebConfig};
 
 /// migrations 適用済みの一時 DB（本番 open は CREATE しないので先にファイルを作る）。
 fn fresh_db() -> (TestDb, std::path::PathBuf) {
     let db = TestDb::migrated();
     let path = db.path().to_path_buf();
     (db, path)
-}
-
-/// Cookie トークンが既知ユーザーのものだけ認証する fake バックエンド。
-struct FakeAuth;
-
-#[async_trait]
-impl AuthBackend for FakeAuth {
-    async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok((token == "u1" || token == "u2").then(|| SessionUser {
-            user_id: token.to_owned(),
-            username: token.to_owned(),
-            role: Role::User,
-        }))
-    }
-
-    async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok(None)
-    }
 }
 
 /// 固定テキストを 1 度だけ返す fake backend（tools 無しの単発ターン）。
@@ -262,7 +243,11 @@ fn app_with_rate_limiter(
     db: Db,
     rate_limiter: Arc<dyn RateLimiter>,
 ) -> Router {
-    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db);
+    let state = AppState::new(
+        FakeAuth::users(&["u1", "u2"]).into_backend(),
+        WebConfig::default(),
+        db,
+    );
     yuuka_client_api::routes_with(engine, rate_limiter).with_state(state)
 }
 

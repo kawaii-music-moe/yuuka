@@ -227,15 +227,6 @@ mod tests {
     use std::sync::Arc;
     use yuuka_db::map_sqlite;
 
-    const REMINDERS_DDL: &str = "DROP TABLE IF EXISTS reminders; CREATE TABLE reminders (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL, bot_id TEXT NOT NULL,
-        message TEXT NOT NULL, trigger_at TEXT NOT NULL, repeat_rule TEXT,
-        target_type TEXT NOT NULL DEFAULT 'dm', target_id TEXT,
-        status TEXT NOT NULL DEFAULT 'pending', source TEXT NOT NULL DEFAULT 'manual',
-        source_id TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-    );";
-
     #[test]
     fn display_datetime_drops_seconds() {
         assert_eq!(
@@ -252,14 +243,13 @@ mod tests {
         assert_eq!(format_display_datetime(Some("later")), "later");
     }
 
-    /// 既定送信先をチャンネル `c-default` にしたユーザー `u` を作る（users 表はマイグレーションが作る）。
-    async fn seed_user_with_channel_default(db: &yuuka_web::Db) {
+    /// ユーザー `u` の既定送信先をチャンネル `c-default` にする。
+    async fn set_channel_default(db: &yuuka_web::Db) {
         db.writer
             .execute(|conn| {
                 conn.execute(
-                    "INSERT INTO users \
-                       (id, username, salt, notify_target_type, notify_target_id) \
-                     VALUES ('u', 'u', '', 'channel', 'c-default')",
+                    "UPDATE users SET notify_target_type = 'channel', \
+                       notify_target_id = 'c-default' WHERE id = 'u'",
                     [],
                 )
                 .map_err(map_sqlite)?;
@@ -272,8 +262,8 @@ mod tests {
     /// R17: 保存済みの dm は DM、ID 不明のチャンネル指定はユーザー既定送信先へ届ける。
     #[tokio::test]
     async fn due_reminder_targets_follow_saved_type() {
-        let (db, _dir) = seeded_db(REMINDERS_DDL);
-        seed_user_with_channel_default(&db).await;
+        let (db, _dir) = seeded_db(&["u"]);
+        set_channel_default(&db).await;
         db.writer
             .execute(|conn| {
                 conn.execute_batch(
@@ -304,8 +294,8 @@ mod tests {
     /// R17: 送信先を持たない ToDo 期限通知はユーザー既定送信先へ届ける。
     #[tokio::test]
     async fn todo_due_uses_user_default_target() {
-        let (db, _dir) = seeded_db(REMINDERS_DDL);
-        seed_user_with_channel_default(&db).await;
+        let (db, _dir) = seeded_db(&["u"]);
+        set_channel_default(&db).await;
         db.writer
             .execute(|conn| {
                 conn.execute(
@@ -333,7 +323,7 @@ mod tests {
 
     #[tokio::test]
     async fn due_reminder_sent_and_marked() {
-        let (db, _dir) = seeded_db(REMINDERS_DDL);
+        let (db, _dir) = seeded_db(&["u"]);
         db.writer
             .execute(|conn| {
                 conn.execute(
@@ -372,7 +362,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_send_leaves_pending() {
-        let (db, _dir) = seeded_db(REMINDERS_DDL);
+        let (db, _dir) = seeded_db(&["u"]);
         db.writer
             .execute(|conn| {
                 conn.execute(
@@ -405,7 +395,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeat_rule_reschedules_instead_of_sent() {
-        let (db, _dir) = seeded_db(REMINDERS_DDL);
+        let (db, _dir) = seeded_db(&["u"]);
         db.writer
             .execute(|conn| {
                 conn.execute(

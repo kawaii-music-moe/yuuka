@@ -110,8 +110,8 @@ mod tests {
             self.response.clone()
         }
     }
-    async fn context() -> (ServiceContext, tempfile::TempDir) {
-        let (db, dir) = seeded_db("");
+    async fn context() -> (ServiceContext, yuuka_test_support::TestDb) {
+        let (db, dir) = seeded_db(&[]);
         db.writer.execute(|c| {
             c.execute_batch("INSERT INTO users (id, username, salt, sk_account_id) VALUES ('u','u','s','a'),('other','other','s','b');").map_err(yuuka_db::map_sqlite)?;
             Ok(())

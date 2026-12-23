@@ -68,49 +68,9 @@ mod tests {
         }
     }
 
-    // playbook の FK 無し単体fixture（enabled 0/1・UNIQUE(user_id,playbook_name)・
-    // bot_id 列は保持し、DEFAULT は置かない）。
-    const PLAYBOOKS_DDL: &str = "DROP TABLE IF EXISTS playbooks; CREATE TABLE playbooks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        name TEXT NOT NULL,
-        title TEXT NOT NULL,
-        keywords TEXT DEFAULT '[]',
-        description TEXT DEFAULT '',
-        steps TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        UNIQUE(user_id, bot_id, name)
-    );
-    DROP TABLE IF EXISTS playbook_schedules; CREATE TABLE playbook_schedules (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        playbook_name TEXT NOT NULL,
-        cron_expression TEXT NOT NULL,
-        description TEXT DEFAULT '',
-        enabled INTEGER NOT NULL DEFAULT 1,
-        last_run_at TEXT,
-        next_run_at TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        UNIQUE(user_id, playbook_name)
-    );
-    DROP TABLE IF EXISTS playbook_runs; CREATE TABLE playbook_runs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        schedule_id INTEGER NOT NULL,
-        user_id TEXT NOT NULL,
-        playbook_name TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'running',
-        output TEXT DEFAULT '',
-        started_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        finished_at TEXT,
-        bot_id TEXT NOT NULL
-    );";
-
     fn seed_db_with_path() -> (TestDb, std::path::PathBuf) {
-        let db = TestDb::with_unit_ddl(&[PLAYBOOKS_DDL]);
+        let db = TestDb::migrated();
+        db.seed_users(&["u", "userA", "userB", "owner", "other", "intruder"]);
         let path = db.path().to_path_buf();
         (db, path)
     }
@@ -362,7 +322,10 @@ mod tests {
         {
             let conn = rusqlite::Connection::open(&path).expect("open");
             conn.execute_batch(
-                "INSERT INTO playbook_runs (schedule_id, user_id, bot_id, playbook_name, status, output, started_at) \
+                "INSERT INTO playbook_schedules (id, user_id, bot_id, playbook_name, cron_expression) VALUES \
+                   (1, 'u', 'system_default', 'pb', '0 9 * * *'), \
+                   (2, 'u', 'system_default', 'other', '0 9 * * *');
+                 INSERT INTO playbook_runs (schedule_id, user_id, bot_id, playbook_name, status, output, started_at) \
                    VALUES (1, 'u', 'system_default', 'pb', 'success', 'ok1', '2026-07-01 10:00:00');
                  INSERT INTO playbook_runs (schedule_id, user_id, bot_id, playbook_name, status, output, started_at) \
                    VALUES (1, 'u', 'system_default', 'pb', 'failed', 'err', '2026-07-02 10:00:00');

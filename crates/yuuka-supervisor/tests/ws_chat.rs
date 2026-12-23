@@ -10,7 +10,7 @@
 )]
 
 use std::sync::Arc;
-use yuuka_test_support::TestDb;
+use yuuka_test_support::{user, FakeAuth, TestDb};
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
@@ -18,7 +18,7 @@ use secrecy::SecretString;
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
-use yuuka_core::{AuthError, GeminiError};
+use yuuka_core::GeminiError;
 use yuuka_crypto::SystemCrypto;
 use yuuka_gemini::{
     Content, FunctionDeclaration, GenerateBackend, GenerateContentResponse, ToolConfig,
@@ -26,44 +26,22 @@ use yuuka_gemini::{
 use yuuka_orchestrator::{ChatEngine, GeminiFactory};
 use yuuka_supervisor::{build_app, ws_routes};
 use yuuka_tools::ToolRegistry;
-use yuuka_types::{Role, SessionUser};
-use yuuka_web::{AppState, AuthBackend, WebConfig};
+use yuuka_types::SessionUser;
+use yuuka_web::{AppState, WebConfig};
 
-/// Bearer トークン "good" で固定ユーザーを返す fake 認証。
-struct FakeAuth;
-#[async_trait]
-impl AuthBackend for FakeAuth {
-    async fn session_user(&self, _t: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok(None)
-    }
-    async fn desktop_user(&self, t: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok((t == "good").then(|| SessionUser {
-            user_id: "u1".to_owned(),
-            username: "yuu".to_owned(),
-            role: Role::User,
-        }))
-    }
+/// Bearer トークン "good" で利用者 u1 を返す偽認証。
+fn bearer_auth() -> FakeAuth {
+    let yuu = SessionUser {
+        username: "yuu".to_owned(),
+        ..user("u1")
+    };
+    FakeAuth::none().desktop("good", yuu)
 }
 
-/// Cookie セッション "sess-ok" **と** Bearer "good" の両方を解決する fake（CSWSH 回帰用）。
+/// Cookie セッション "sess-ok" **と** Bearer "good" の両方を解決する偽認証（CSWSH 回帰用）。
 /// これで「Cookie は正当なのに WS では拒否される」＝Bearer 専用化を検証できる。
-struct CookieAndBearerAuth;
-#[async_trait]
-impl AuthBackend for CookieAndBearerAuth {
-    async fn session_user(&self, t: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok((t == "sess-ok").then(|| SessionUser {
-            user_id: "u1".to_owned(),
-            username: "yuu".to_owned(),
-            role: Role::User,
-        }))
-    }
-    async fn desktop_user(&self, t: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok((t == "good").then(|| SessionUser {
-            user_id: "u1".to_owned(),
-            username: "yuu".to_owned(),
-            role: Role::User,
-        }))
-    }
+fn cookie_and_bearer_auth() -> FakeAuth {
+    bearer_auth().session("sess-ok", user("u1"))
 }
 
 /// 固定テキストを返す fake Gemini backend。
@@ -142,7 +120,7 @@ async fn ws_chat_ready_then_msg_returns_done() {
         Arc::new(yuuka_mcp::NullMcpClient),
         None,
     ));
-    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db.db());
+    let state = AppState::new(bearer_auth().into_backend(), WebConfig::default(), db.db());
     let app = build_app(
         state,
         axum::Router::new(),
@@ -245,7 +223,11 @@ async fn ws_chat_rejects_cookie_only_auth() {
         Arc::new(yuuka_mcp::NullMcpClient),
         None,
     ));
-    let state = AppState::new(Arc::new(CookieAndBearerAuth), WebConfig::default(), db.db());
+    let state = AppState::new(
+        cookie_and_bearer_auth().into_backend(),
+        WebConfig::default(),
+        db.db(),
+    );
     let app = build_app(
         state,
         axum::Router::new(),
@@ -354,7 +336,7 @@ async fn ws_buttons_round_trip_and_reject_forged_or_replayed_actions() {
         )),
         dm: Arc::new(yuuka_orchestrator::NullMemberDmSender),
     };
-    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db.db());
+    let state = AppState::new(bearer_auth().into_backend(), WebConfig::default(), db.db());
     let app =
         yuuka_supervisor::ws_routes_with_interactions(engine, 20, deps, true).with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -509,7 +491,7 @@ async fn ws_heavy_plan_sends_interim_then_deferred_done_then_push() {
         )),
         dm: Arc::new(yuuka_orchestrator::NullMemberDmSender),
     };
-    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db.db());
+    let state = AppState::new(bearer_auth().into_backend(), WebConfig::default(), db.db());
     let app =
         yuuka_supervisor::ws_routes_with_interactions(engine, 20, deps, false).with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

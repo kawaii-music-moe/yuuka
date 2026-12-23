@@ -1588,89 +1588,10 @@ mod tests {
 
     use super::*;
 
-    // lib.rs の #[cfg(test)] と同一の実効スキーマ（migrations.ts + bot_id ALTER）。
-    const EXPENSES_DDL: &str = "DROP TABLE IF EXISTS expenses; CREATE TABLE expenses (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        type TEXT NOT NULL DEFAULT 'expense',
-        amount INTEGER NOT NULL,
-        category TEXT NOT NULL,
-        memo TEXT,
-        date TEXT NOT NULL,
-        time TEXT,
-        source TEXT NOT NULL DEFAULT 'manual',
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );";
-
-    // budget_limits を migration 後に FK 無しで置き換える（V17 の users FK を避ける・todo tools テストと同方針）。
-    const BUDGET_LIMITS_DDL: &str =
-        "DROP TABLE IF EXISTS budget_limits; CREATE TABLE budget_limits (
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        category TEXT NOT NULL,
-        limit_amount INTEGER NOT NULL DEFAULT 50000,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        PRIMARY KEY (user_id, bot_id, category)
-    );";
-
-    // planned_payments を migration 後に FK 無しで置き換える（V17 の users FK を避ける）。
-    const PLANNED_PAYMENTS_DDL: &str =
-        "DROP TABLE IF EXISTS planned_payments; CREATE TABLE planned_payments (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        amount INTEGER NOT NULL,
-        category TEXT NOT NULL,
-        memo TEXT,
-        due_date TEXT NOT NULL,
-        repeat_rule TEXT,
-        status TEXT NOT NULL DEFAULT 'pending',
-        settled_expense_id INTEGER,
-        linked_todo_id INTEGER,
-        linked_reminder_id INTEGER,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );";
-
-    // settle_plan が紐付き ToDo を自動完了するため todos を用意（FK 無し・migration の index が参照
-    // する列を欠かさないよう V17 全列を持つ・todo crate テストと同一 DDL）。
-    const TODOS_DDL: &str =
-        "DROP TABLE IF EXISTS todos; CREATE TABLE todos (list TEXT NOT NULL DEFAULT '個人',
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        title TEXT NOT NULL, description TEXT, due_date TEXT, start_date TEXT,
-        priority TEXT, tags TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'open',
-        progress INTEGER NOT NULL DEFAULT 0, parent_id INTEGER, linked_payment_id INTEGER,
-        due_reminded INTEGER NOT NULL DEFAULT 0, repeat_rule TEXT, repeat_until TEXT,
-        repeat_count INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));";
-
-    // link_reminder が reminders へ挿入するため FK 無しで用意（V17 の users FK を避ける）。
-    const REMINDERS_DDL: &str = "DROP TABLE IF EXISTS reminders; CREATE TABLE reminders (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        message TEXT NOT NULL,
-        trigger_at TEXT NOT NULL,
-        repeat_rule TEXT,
-        target_type TEXT NOT NULL DEFAULT 'dm',
-        target_id TEXT,
-        status TEXT NOT NULL DEFAULT 'pending',
-        source TEXT NOT NULL DEFAULT 'manual',
-        source_id TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));";
-
     fn seed_db() -> TestDb {
-        TestDb::with_unit_ddl(&[
-            EXPENSES_DDL,
-            BUDGET_LIMITS_DDL,
-            PLANNED_PAYMENTS_DDL,
-            TODOS_DDL,
-            REMINDERS_DDL,
-        ])
+        let db = TestDb::migrated();
+        db.seed_users(&["userA", "userB", "other"]);
+        db
     }
 
     fn ctx() -> ToolContext {

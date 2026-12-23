@@ -1,9 +1,9 @@
-//! テスト用ヘルパ: 指定 DDL でシード済みの一時 Db とサービスコンテキストを作る。
+//! テスト用ヘルパ: 一時 Db とサービスコンテキストを作る。
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use yuuka_test_support::TestDb;
 use yuuka_web::Db;
 
 use crate::backup::BackupRunner;
@@ -12,23 +12,12 @@ use crate::metrics::MetricsRegistry;
 use crate::notifier::{Notification, Notifier, NullNotifier};
 use crate::turn::{NullPlaybookRunner, PlaybookRunner};
 
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// 指定 DDL で表を作った一時ファイル DB を開く。返す `TempDir` は生存させておくこと
+/// 実マイグレーションだけで作り、`users` の利用者を登録した一時 DB。返す [`TestDb`] は生存させておくこと
 /// （drop でファイル削除）。
-pub fn seeded_db(ddl: &str) -> (Db, tempfile::TempDir) {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = dir.path().join(format!("svc_test_{seq}.sqlite"));
-    {
-        let mut conn = rusqlite::Connection::open(&path).expect("open seed conn");
-        // Migrate a real schema before installing isolated FK-free unit fixtures.
-        // `todos` を置き換える DDL でも、V28 の自動タグ予約トリガーは張り直す。
-        yuuka_db::run_migrations(&mut conn).expect("migrate before unit fixture");
-        yuuka_db::test_support::execute_unit_ddl(&conn, ddl).expect("seed ddl");
-    }
-    let db = Db::open(&path).expect("open db");
-    (db, dir)
+pub fn seeded_db(users: &[&str]) -> (Db, TestDb) {
+    let test_db = TestDb::migrated();
+    test_db.seed_users(users);
+    (test_db.db(), test_db)
 }
 
 /// `NullNotifier`（配信不可＝false）付きコンテキスト。

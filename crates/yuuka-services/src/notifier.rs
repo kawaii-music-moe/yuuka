@@ -243,7 +243,7 @@ mod tests {
 
     #[tokio::test]
     async fn default_target_follows_user_setting() {
-        let (db, _dir) = seeded_db("");
+        let (db, _dir) = seeded_db(&[]);
         insert_user(&db, "chan", "channel", Some("c-default")).await;
         insert_user(&db, "dm", "dm", None).await;
 
@@ -264,7 +264,7 @@ mod tests {
 
     #[tokio::test]
     async fn web_users_get_notifications_in_the_inbox_instead_of_discord() {
-        let (db, _dir) = seeded_db("");
+        let (db, _dir) = seeded_db(&[]);
         insert_user(&db, "web", "web", None).await;
         let rec = Arc::new(RecordingNotifier::new(true));
         let notifier = DefaultTargetNotifier::new(db.clone(), rec.clone());
@@ -304,7 +304,7 @@ mod tests {
     #[tokio::test]
     async fn delivered_notifications_are_mirrored_to_the_device_hub() {
         let hub = yuuka_device::DeviceHub::global();
-        let (db, _dir) = seeded_db("");
+        let (db, _dir) = seeded_db(&[]);
         let user = "device-mirror-user";
         insert_user(&db, user, "dm", None).await;
         let first = hub
@@ -349,7 +349,7 @@ mod tests {
     /// 届いた通知はその Bot のチャット履歴にも残る（お知らせの印付き・LLM コンテキスト外）。失敗した通知は残さない。
     #[tokio::test]
     async fn delivered_notifications_are_kept_in_the_chat() {
-        let (db, _dir) = seeded_db("");
+        let (db, _dir) = seeded_db(&[]);
         let user = "chat-notice-user";
         insert_user(&db, user, "dm", None).await;
 
@@ -389,7 +389,7 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_targets_ignore_user_setting() {
-        let (db, _dir) = seeded_db("");
+        let (db, _dir) = seeded_db(&[]);
         insert_user(&db, "chan", "channel", Some("c-default")).await;
 
         assert_eq!(

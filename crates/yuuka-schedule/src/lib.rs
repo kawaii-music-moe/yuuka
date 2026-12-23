@@ -55,24 +55,10 @@ mod tests {
     use crate::dto::NewSchedule;
     use crate::repo::ScheduleRepo;
 
-    // schedules テーブル: CREATE TABLE 定義 + 移行で後付けされる bot_id 列を含む。
-    const SCHEDULES_DDL: &str = "DROP TABLE IF EXISTS schedules; CREATE TABLE schedules (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        description TEXT,
-        start_at TEXT NOT NULL,
-        end_at TEXT,
-        remind_before_minutes INTEGER NOT NULL DEFAULT 10,
-        reminded INTEGER NOT NULL DEFAULT 0,
-        google_event_id TEXT,
-        google_calendar_id TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );";
-
     fn seed_db() -> TestDb {
-        TestDb::with_unit_ddl(&[SCHEDULES_DDL])
+        let db = TestDb::migrated();
+        db.seed_users(&["u", "userA", "userB", "other"]);
+        db
     }
 
     fn scope(user: &str) -> UserScope {

@@ -62,19 +62,8 @@ mod tests {
     // これで正しい列構成が揃う。
     fn seed_db() -> TestDb {
         let db = TestDb::migrated();
-        let path = db.path().to_path_buf();
         // expenses/todos は users への FK を張るため、対象ユーザーを先に作る（Node は作成済み前提）。
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed users conn");
-            for uid in ["u", "userA", "userB", "other"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (id, username, salt) \
-                     VALUES (?1, ?1, 'x')",
-                    rusqlite::params![uid],
-                )
-                .expect("seed user");
-            }
-        }
+        db.seed_users(&["u", "userA", "userB", "other"]);
         db
     }
 
