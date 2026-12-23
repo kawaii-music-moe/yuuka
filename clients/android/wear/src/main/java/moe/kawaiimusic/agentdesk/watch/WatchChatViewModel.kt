@@ -15,48 +15,22 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-/** 時計の 2 つのモード（[WatchChatMode] の値）。 */
-enum class ChatMode(val wire: String) {
-    /** 指示を送るだけ。返事はスマホに通知され、スマホで読む。 */
-    Notify(WatchChatMode.NOTIFY),
-
-    /** 会話。返事を時計に表示して読み上げ、続けて聞き取る。 */
-    Conversation(WatchChatMode.CONVERSATION),
-}
-
-sealed interface Phase {
-    data object Idle : Phase
-
-    /** スマホへ送っている（サーバーが受け付けるまで）。 */
-    data object Sending : Phase
-
-    /** 返事を待っている（会話モード）。 */
-    data object Waiting : Phase
-
-    /** 返事を読み上げている（会話モード）。 */
-    data object Speaking : Phase
-
-    /** 送り終えた（通知モード）。 */
-    data class Sent(val message: String) : Phase
-
-    data class Failed(val message: String) : Phase
-}
-
-data class Turn(val fromUser: Boolean, val text: String, val speaker: String? = null)
-
 /**
  * 時計のチャット。音声で聞き取った指示をスマホへ送り（[WearPaths.CHAT_SEND]）、
  * スマホが選択中のエージェントのチャットへ送って返事を待つ。
  */
-class WatchChatViewModel(private val app: Application, val mode: ChatMode) : AndroidViewModel(app) {
+class WatchChatViewModel(private val app: Application, private val mode: ChatMode) : AndroidViewModel(app) {
     var phase by mutableStateOf<Phase>(Phase.Idle)
         private set
 
+    private val _turns = mutableStateListOf<Turn>()
+
     /** この画面で話したこと（会話モードの表示用。スマホのチャットにも同じものが残る）。 */
-    val turns = mutableStateListOf<Turn>()
+    val turns: List<Turn> get() = _turns
 
     /** 会話モードで、読み上げのあと続けて聞き取るか。 */
     var autoListen by mutableStateOf(true)
+        private set
 
     private val listen = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -65,7 +39,11 @@ class WatchChatViewModel(private val app: Application, val mode: ChatMode) : And
 
     /** 読み上げ。TextToSpeech のバインドは重いので、会話モードで初めて要るときに作る（通知モードでは作らない）。 */
     private var speaker: WatchSpeaker? = null
+
+    /** 応答を待っている指示の `requestId`。 */
     private var pendingId: String? = null
+
+    /** 応答が来ないまま時間切れになったら失敗にする。 */
     private var watchdog: Job? = null
     private var speaking: Job? = null
 
@@ -83,6 +61,10 @@ class WatchChatViewModel(private val app: Application, val mode: ChatMode) : And
         phase = Phase.Failed("この時計では音声入力が使えません。")
     }
 
+    fun toggleAutoListen() {
+        autoListen = !autoListen
+    }
+
     /** 読み上げを止める（聞き取りを始める前など）。 */
     fun stopSpeaking() {
         speaking?.cancel()
@@ -90,65 +72,66 @@ class WatchChatViewModel(private val app: Application, val mode: ChatMode) : And
         if (phase == Phase.Speaking) phase = Phase.Idle
     }
 
-    fun submit(text: String) {
+    private fun submit(text: String) {
         stopSpeaking()
         forgetPending()
         // 返事を待つ間にエンジンの初期化を済ませておく（最初の読み上げが遅れないように）。
         if (mode == ChatMode.Conversation) speakerOrCreate()
-        val id = UUID.randomUUID().toString()
-        pendingId = id
-        WatchBus.awaiting += id
-        turns += Turn(fromUser = true, text = text)
+        val request = WatchChatRequest(UUID.randomUUID().toString(), text, mode.wire)
+        pendingId = request.requestId
+        WatchBus.startAwaiting(request.requestId)
+        _turns += Turn(fromUser = true, text = text)
         phase = Phase.Sending
         watchdog = viewModelScope.launch {
-            val sent = PhoneLink.send(app, WearPaths.CHAT_SEND, encode(WatchChatRequest.serializer(), WatchChatRequest(id, text, mode.wire)))
-            if (!sent) {
-                fail(id, "スマホにつながりません。スマホの Bluetooth と Yuuka アプリを確認してください。")
+            if (!PhoneLink.send(app, WearPaths.CHAT_SEND, encode(WatchChatRequest.serializer(), request))) {
+                fail(request.requestId, "スマホにつながりません。スマホの Bluetooth と Yuuka アプリを確認してください。")
                 return@launch
             }
             delay(ACCEPT_TIMEOUT_MS)
-            fail(id, "スマホから応答がありません。スマホの Yuuka アプリを確認してください。")
+            fail(request.requestId, "スマホから応答がありません。スマホの Yuuka アプリを確認してください。")
         }
     }
 
     private fun onIncoming(incoming: ChatIncoming) {
+        // 待つのをやめた指示への遅れた知らせは捨てる。
+        if (incoming.requestId != pendingId) return
         when (incoming) {
-            is ChatIncoming.Status -> {
-                val status = incoming.status
-                if (status.requestId != pendingId) return
-                if (status.state != WatchChatStatus.ACCEPTED) {
-                    fail(status.requestId, status.failureMessage)
-                    return
-                }
-                watchdog?.cancel()
-                when (mode) {
-                    ChatMode.Notify -> {
-                        // 返事はスマホに通知される（時計にも転送される）。この画面ではもう待たない。
-                        forgetPending()
-                        phase = Phase.Sent("送りました。返事はスマホに通知します。")
-                    }
-                    ChatMode.Conversation -> {
-                        phase = Phase.Waiting
-                        watchdog = viewModelScope.launch {
-                            delay(REPLY_TIMEOUT_MS)
-                            fail(status.requestId, "時間内に返事が届きませんでした。スマホのチャットで確認してください。")
-                        }
-                    }
-                }
-            }
-            is ChatIncoming.Reply -> {
-                val reply = incoming.reply
-                if (reply.requestId != pendingId) return
+            is ChatIncoming.Status -> onStatus(incoming.status)
+            is ChatIncoming.Reply -> onReply(incoming.reply)
+        }
+    }
+
+    private fun onStatus(status: WatchChatStatus) {
+        if (status.state != WatchChatStatus.ACCEPTED) {
+            fail(status.requestId, status.failureMessage)
+            return
+        }
+        when (mode) {
+            ChatMode.Notify -> {
+                // 返事はスマホに通知される（時計にも転送される）。この画面ではもう待たない。
                 forgetPending()
-                turns += Turn(fromUser = false, text = reply.text, speaker = reply.agentName)
-                phase = Phase.Speaking
-                speaking = viewModelScope.launch {
-                    speakerOrCreate().speak(reply.speech)
-                    phase = Phase.Idle
-                    // 画面が見えているときだけ続けて聞き取る（腕を下ろして画面が消えたら会話を終える）。
-                    if (autoListen && WatchBus.uiVisible) listen.tryEmit(Unit)
+                phase = Phase.Sent("送りました。返事はスマホに通知します。")
+            }
+            ChatMode.Conversation -> {
+                phase = Phase.Waiting
+                watchdog?.cancel()
+                watchdog = viewModelScope.launch {
+                    delay(REPLY_TIMEOUT_MS)
+                    fail(status.requestId, "時間内に返事が届きませんでした。スマホのチャットで確認してください。")
                 }
             }
+        }
+    }
+
+    private fun onReply(reply: WatchChatReply) {
+        forgetPending()
+        _turns += Turn(fromUser = false, text = reply.text, speaker = reply.agentName)
+        phase = Phase.Speaking
+        speaking = viewModelScope.launch {
+            speakerOrCreate().speak(reply.speech)
+            phase = Phase.Idle
+            // 画面が見えているときだけ続けて聞き取る（腕を下ろして画面が消えたら会話を終える）。
+            if (autoListen && WatchBus.uiVisible) listen.tryEmit(Unit)
         }
     }
 
@@ -164,7 +147,7 @@ class WatchChatViewModel(private val app: Application, val mode: ChatMode) : And
     private fun forgetPending() {
         watchdog?.cancel()
         watchdog = null
-        pendingId?.let { WatchBus.awaiting -= it }
+        pendingId?.let(WatchBus::stopAwaiting)
         pendingId = null
     }
 

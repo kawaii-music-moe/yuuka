@@ -8,24 +8,23 @@ import android.content.Intent
 /** アラームの通知の「停止」「スヌーズ」。スマホのアラームへ伝え、時計の振動と画面を閉じる。 */
 class AlarmActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val snooze = when (intent.action) {
-            ACTION_DISMISS -> false
-            ACTION_SNOOZE -> true
-            else -> return
-        }
+        val action = AlarmAction.entries.firstOrNull { it.intentAction == intent.action } ?: return
         // スマホへ送り終えるまでプロセスを生かしておく。
         val pending = goAsync()
-        WatchAlarms.stopLocal(context, snooze) { pending.finish() }
+        WatchAlarms.resolve(context, action) { pending.finish() }
     }
 
     companion object {
-        const val ACTION_DISMISS = "moe.kawaiimusic.agentdesk.watch.ALARM_DISMISS"
-        const val ACTION_SNOOZE = "moe.kawaiimusic.agentdesk.watch.ALARM_SNOOZE"
+        private val AlarmAction.intentAction: String
+            get() = when (this) {
+                AlarmAction.Dismiss -> "moe.kawaiimusic.agentdesk.watch.ALARM_DISMISS"
+                AlarmAction.Snooze -> "moe.kawaiimusic.agentdesk.watch.ALARM_SNOOZE"
+            }
 
-        fun pending(context: Context, action: String): PendingIntent = PendingIntent.getBroadcast(
+        fun pending(context: Context, action: AlarmAction): PendingIntent = PendingIntent.getBroadcast(
             context,
-            action.hashCode(),
-            Intent(context, AlarmActionReceiver::class.java).setAction(action),
+            action.intentAction.hashCode(),
+            Intent(context, AlarmActionReceiver::class.java).setAction(action.intentAction),
             WatchNotifications.PENDING_FLAGS,
         )
     }

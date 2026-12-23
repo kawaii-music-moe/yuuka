@@ -10,20 +10,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.json.Json
-
-val WatchJson = Json {
-    ignoreUnknownKeys = true
-    explicitNulls = false
-    encodeDefaults = true
-}
-
-fun <T> encode(serializer: KSerializer<T>, value: T): ByteArray =
-    WatchJson.encodeToString(serializer, value).toByteArray(Charsets.UTF_8)
-
-fun <T> decode(serializer: KSerializer<T>, data: ByteArray): T? =
-    runCatching { WatchJson.decodeFromString(serializer, String(data, Charsets.UTF_8)) }.getOrNull()
 
 /** スマホのアプリ（[CAPABILITY_PHONE] を名乗る端末）へメッセージを送る。 */
 object PhoneLink {
