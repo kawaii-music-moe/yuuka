@@ -8,16 +8,15 @@ Web クライアント（PWA・[`clients/pwa`](../pwa)）と同じ機能を持�
 
 | 画面 | 内容 |
 |---|---|
-| 全体 | ☰ で開くサイドバー（8 項目・エージェント切り替え・ユーザー名・管理画面・ログアウト）。すべての画面は選択中のエージェント（Bot）のデータを扱い、使えるエージェントが無ければ案内を出す。アプリに戻るたびに一覧を取り直す |
-| ホーム | 未完了タスク（4 件）・クイックリンク |
-| チャット | 応答待ちの間は入力欄の右端が停止ボタンになり、押すと送信を取り消す（入力欄へ戻る）。今日の発言だけを表示（毎日 0 時に空になる）、ヘッダー右端のアーカイブのアイコンから過去の会話を日付指定で閲覧（読むだけ）、Markdown（GFM・コードハイライト）、Embed、添付（画像プレビュー・音声/動画の再生・ダウンロード）、ファイルの添付送信（画像・音声・動画・PDF・テキスト／4 件・合計 7MB まで・画像は長辺 2000px の JPEG に縮小）、参照カードから各画面へ移動して「チャットに戻る」、`202` + 履歴ポーリング、再起動後の応答待ち再開、400/409/413/429 は入力欄へ戻して案内文表示 |
-| 音声で話す | 話す → 送信 → 返答を読み上げる。ハンズフリー、聞き取り中の文字表示、文字での送信（音声入力が無い端末）、エージェントの声での読み上げ（声は管理画面の Bot設定 › 声 で作って選ぶ。選ばれていなければ既定の声）、話す速さ |
+| 全体 | ☰ で開くサイドバー（チャット・タスク・予定・家計・タイムライン・アラーム・設定と、エージェント切り替え・ユーザー名・管理画面・ログアウト）。ホーム画面は無く、開くとチャットを出す。すべての画面は選択中のエージェント（Bot）のデータを扱い、使えるエージェントが無ければ案内を出す。アプリに戻るたびに一覧を取り直す |
+| チャット | 応答待ちの間は入力欄の右端が停止ボタンになり、押すと送信を取り消す（入力欄へ戻る）。今日の発言だけを表示（毎日 0 時に空になる）、ヘッダー右端のアーカイブのアイコンから過去の会話を日付指定で閲覧（読むだけ）、Markdown（GFM・コードハイライト）、Embed、添付（画像プレビュー・音声/動画の再生・ダウンロード）、ファイルの添付送信（画像・音声・動画・PDF・テキスト／4 件・合計 7MB まで・画像は長辺 2000px の JPEG に縮小）、参照カードから各画面へ移動して「チャットに戻る」、`202` + 履歴ポーリング、再起動後の応答待ち再開、400/409/413/429 は入力欄へ戻して案内文表示。開いたときは未読の先頭までスクロールする。リマインドなどの通知は「お知らせ」として並ぶ。入力欄のマイクで音声入力（話し終えるとそのまま送信）、長押しでハンズフリー（聞き取り → 送信 → 返事の読み上げを止めるまで繰り返す） |
+| 音声で話す | いまはメニューから外してある（音声入力とハンズフリーはチャットの入力欄に統合した）。話す → 送信 → 返答を読み上げる。ハンズフリー、聞き取り中の文字表示、文字での送信（音声入力が無い端末）、エージェントの声での読み上げ（声は管理画面の Bot設定 › 声 で作って選ぶ。選ばれていなければ既定の声）、話す速さ |
 | タスク | 追加（期限・リスト）、完了切り替え、完了済みの表示切り替え |
 | カレンダー | 日・週・月の表示切り替え（端末に保存）、前へ／今日／次へ、予定の追加（空き枠・日付のタップからも）、日付のタップで日表示。幅 640dp 以上は月・週の格子、狭い画面は日ごとの一覧（日表示は常に時間軸） |
 | 家計 | 月の収入・支出・差引、取引の追加（カテゴリ選択）、レシートの読み取り（画像を選ぶ・撮影する → 確認してから登録）、履歴 |
 | タイムライン | デイリータイムライン（管理画面から移した）。日付の移動（前後は計画・記録のある日へ）、計画の追加・編集・削除、記録（メモ・支出・完了・写真/動画・場所）の追加・削除 |
 | 共有ノート | 設定（またはチャットの「共有ノート」）から開く。タイトルと Markdown 本文の編集・保存（保存すると開いた元に戻る） |
-| 設定 | Google 連携（ブラウザで開始）、使用モデル、共有ノート、ペルソナ、エージェントの切り替え |
+| 設定 | Google 連携（ブラウザで開始）、使用モデル、共有ノート、アプリの更新（サーバーの APK と版を比べて、アプリ内でダウンロード・インストール）、この端末（通知・位置情報。下記） |
 
 PWA との違いはプラットフォーム由来のものだけです。
 
@@ -25,7 +24,7 @@ PWA との違いはプラットフォーム由来のものだけです。
   同じ **デバイスフロー**（`/api/auth/device/*`）で Bearer トークンを取得します。承認はブラウザで同じ共有ログイン
   画面を経由するので、アカウントは共通です。トークンは Android Keystore で暗号化して保存し、ログアウト時は
   `/api/devices/revoke` でサーバー側でも失効させます。
-- **音声で話す**: 音声入力は端末の音声認識（SpeechRecognizer）。読み上げはサーバーの Irodori-TTS
+- **音声入力と読み上げ**: 音声入力は端末の音声認識（SpeechRecognizer）。読み上げはサーバーの Irodori-TTS
   （`/api/client/tts/*`・`TTS_SERVER_URL` が設定されているとき）を使い、無ければ端末標準の読み上げ（TextToSpeech）。
   PWA のように端末の GPU で音声モデルを動かす機能は無いので、エージェントの声で読むにはサーバーでの音声生成が必要です。
 - **月の選択**（家計）は `<input type="month">` の代わりに前月 / 次月ボタン。
@@ -34,19 +33,20 @@ PWA との違いはプラットフォーム由来のものだけです。
 
 ## Android だけの機能（端末連携）
 
-FCM（Google のプッシュ）を使わず、アプリがサーバーへのロングポーリング（`GET /api/client/device/events`・
-[`crates/yuuka-device`](../../crates/yuuka-device)）をつなぎっぱなしにして、サーバーから端末へイベントを届けます。
-前景サービスなので、通知バーに「Yuuka に接続中」が常に出ます（重要度は最小）。設定 → この端末 でオフにできます。
+サーバーは端末向けのイベント（通知・チャットの返信・コマンド）を積み、FCM（Google Play 開発者サービス）の中身の無い合図で
+アプリを起こします。起きたアプリが `GET /api/client/device/events`（[`crates/yuuka-device`](../../crates/yuuka-device)）で
+イベントを読むので、通知の本文や位置情報は Google を通りません。常駐接続は持ちません。サーバーに FCM の設定が必要です
+（[docs/guide/android_fcm.md](../../docs/guide/android_fcm.md)）。設定 → この端末 の「サーバーからの通知を受け取る」でオフにできます。
 
 | 機能 | 内容 |
 |---|---|
-| 通知 | リマインド・予定・定期タスクの結果など、サーバーの Notifier が届けた通知を端末にも出す。チャットの返信は、アプリが前面にいないときだけ通知する。タップでそのエージェントのチャットを開く |
+| 通知 | リマインド・予定・定期タスクの結果など、サーバーの Notifier が届けた通知を端末にも出す。チャットの返信は、アプリが前面にいないときだけ通知する。返信とお知らせは設定で別々にオフにできる。タップでそのエージェントのチャットを開く |
 | アラーム | メニューの「アラーム」で一覧・オン/オフ。ヘッダーの＋で追加、行を押して編集（時刻は 24 時間表記のホイール・曜日の繰り返し・名前・バイブ・スヌーズ）、左へスワイプで削除。`setAlarmClock` で定刻に鳴り、ロック画面の上に停止／スヌーズの画面を出す。再起動・時刻変更のあとに登録し直す。エージェントもツール（`setDeviceAlarm` / `listDeviceAlarms` / `deleteDeviceAlarm`）で登録・削除できる |
 | 位置情報の共有 | 設定でオンにし、位置情報を「常に許可」にすると、エージェントがツール（`getDeviceLocation`）で必要なときに現在地を取得できる。端末の LocationManager で測り（Play 開発者サービス不要）、結果をその場で返すだけで、端末にもサーバーにも保存しない |
 
 - サーバーのイベントはプロセス内メモリのリングバッファ（利用者ごとに 200 件・24 時間）で、少しの間オフラインでも取りこぼしません。
-  サーバーの再起動で消えます（通知先が Web の利用者は受信箱にも残ります）。
-- 電池の最適化で接続が止められる端末では、設定 → この端末 の「制限を外す」から除外してください。
+  サーバーの再起動で消えます（届いた通知はチャットの「お知らせ」に、通知先が Web か端末の利用者は受信箱にも残ります）。
+- Google Play 開発者サービスの無い端末では、通知もコマンドも受け取れません（設定 → この端末 にその旨が出ます）。
 - アラームが鳴らないときは、アラーム画面に出る案内（通知・「アラームとリマインダー」・全画面通知の許可）を確認してください。
 
 ## 時計（Wear OS・Pixel Watch 3 など）
@@ -79,12 +79,12 @@ adb -s <時計の IP>:<ポート> install -r clients/android/wear/build/outputs/
 ## 配布（PWA からダウンロード）
 
 本番デプロイ（`pnpm run deploy` = [`deploy/prod/deploy-develop.sh`](../../deploy/prod/deploy-develop.sh)）が APK もビルドして
-`dist/public/pwa/android/` に置き、PWA の **設定 → Android アプリ** からダウンロードできます（バックエンドが
+`dist/public/pwa/android/` に置き、PWA の **設定 → Android アプリ** か、管理画面の **あなたの設定 → アプリのダウンロード** からダウンロードできます（バックエンドが
 `/android/agent-desk.apk` と `/android/version.json` を配信。
 [`crates/yuuka-web/src/static_files.rs`](../../crates/yuuka-web/src/static_files.rs) の `serve_android`）。
 
 - 本番ホストに **JDK 17 と Android SDK**（`platforms;android-35`・`build-tools;35.0.0`。`ANDROID_HOME` か
-  `clients/android/local.properties` の `sdk.dir`）が必要です。無いとき・ビルドに失敗したときは警告を出して
+  `clients/android/local.properties` の `sdk.dir`）、それに **FCM の設定**（[android_fcm.md](../../docs/guide/android_fcm.md)）が必要です。無いとき・ビルドに失敗したときは警告を出して
   APK なしでデプロイを続けます（PWA には「配信されていません」と出ます）。
 - **署名鍵**は初回のデプロイで `deploy/prod/android-release.jks` とパスワード（`deploy/prod/android-keystore.env`）を
   作り、以後同じ鍵で署名します（git 管理外）。**無くすと既存のインストールを上書き更新できなくなる**ので、別の場所にも
@@ -117,14 +117,28 @@ scripts/run-build.sh clients/android/gradlew -p clients/android :app:exportApk  
 
 ```
 app/src/main/java/moe/kawaiimusic/agentdesk/
-├─ voice/        音声で話す（読み上げ文の整形・サーバー TTS・端末の読み上げ・音声認識・録音・声の保存）
-├─ data/         API 契約（Contracts.kt = PWA の contracts.ts）、AgentGateway（= gateway.ts / httpAdapter.ts）、
-│                ChatPolling（= chatPolling.ts）、DeviceAuth（デバイスフロー）、TokenStore（Keystore 暗号化）
-├─ ui/           AppRoot（= App.vue のセッション確認）、LoginScreen、AppShell（ヘッダー + 下部ナビ）、Navigation
-├─ ui/screens/   各画面（= client/pwa/src/pages/*）
-├─ ui/components/ 共通部品（Markdown・参照カード・Embed/添付・入力欄）
-└─ util/Format.kt 表示形式（= utils/format.ts）
+├─ data/          API 契約（Contracts.kt = PWA の contracts.ts、Models.kt = models.ts）、AgentGateway（= gateway.ts / httpAdapter.ts）、
+│                 ChatPolling（= chatPolling.ts）、Agents（エージェントの一覧と選択）、AppUpdate（アプリ内アップデート）、
+│                 DeviceAuth（デバイスフロー）、TokenStore（Keystore 暗号化）
+├─ device/        端末連携（FCM の受信 PushService・宛先の登録 PushRegistration・イベントの処理・通知・位置情報）
+├─ alarm/         アラーム（保存と登録・鳴動サービス・停止／スヌーズの画面）
+├─ voice/         読み上げ文の整形・サーバー TTS・端末の読み上げ・音声認識・ハンズフリーの状態遷移
+├─ wear/          時計との通信（PhoneWearService・WatchChatWorker・WearProtocol）
+├─ ui/            AppRoot（= App.vue のセッション確認）、LoginScreen、AppShell（ヘッダー + サイドバー AppSidebar）、
+│                 AgentNavHost / Navigation（画面の一覧と遷移）
+├─ ui/screens/    各画面（= clients/pwa/src/pages/*）。大きい画面は状態と部品をファイルに分ける
+│                 （Chat: Screen / ViewModel / MessageList / Composer / HandsFree、Calendar: Screen / Views / EventDialog、
+│                 Timeline: Screen / Cards / Editors、Finance: Screen / ReceiptScanner）
+├─ ui/components/ 共通部品（Markdown・参照カード・Embed/添付・入力欄・日付と時刻の入力・ダイアログ）
+└─ util/          表示形式（Format.kt = utils/format.ts）、カレンダーの計算、失敗処理の共通化（Failures.kt の attempt）など
+
+wear/src/main/java/moe/kawaiimusic/agentdesk/watch/
+├─ MainActivity・HomeScreen・ChatScreen・AlarmScreen  画面
+├─ WatchChatViewModel・ChatState                      会話の状態
+├─ WatchBus・WatchListenerService・PhoneLink          スマホとの通信（受け取った返事を画面か通知へ振り分ける）
+├─ WatchAlarms・AlarmVibrator・WatchNotifications     アラーム・振動・通知
+└─ WearProtocol・WearCodec                            メッセージの形（スマホ側と同じ内容）と JSON の変換
 ```
 
-PWA 側の API 契約（`client/pwa/src/api/contracts.ts`・`models.ts`）を変更したら、`data/Contracts.kt`・`data/Models.kt`
+PWA 側の API 契約（`clients/pwa/src/api/contracts.ts`・`models.ts`）を変更したら、`data/Contracts.kt`・`data/Models.kt`
 も揃えてください。

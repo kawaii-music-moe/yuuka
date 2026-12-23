@@ -11,7 +11,8 @@
 docs/
 ├── index.md                 ← このファイル（目次）
 ├── project_overview.md      ← AI/開発者向けの全体像・クレート/ディレクトリマップ（現行の入口）
-├── guide/                   ← 現行の利用・運用ガイド（features / setup / deployment）
+├── architecture-current.html ← 現行アーキテクチャの図解（HTML）
+├── guide/                   ← 現行の利用・運用ガイド（features / setup / deployment / android_fcm / pr-validation / assets）
 ├── architecture/            ← 設計資料
 │   └── architecture_v2.md   ← ⚠️ 旧 Node/TS 実装（schema v16）時点の履歴資料（現行の規範ではない）
 ├── spec/                    ← 機能仕様・要件
@@ -23,7 +24,10 @@ docs/
 │   ├── function_modularization.md          ← 機能モジュール化（P1〜P6 実装済み）
 │   ├── synapse_cognitive_architecture.md   ← 設計思想・研究裏付け（R0/R1 実装済み）
 │   ├── self_hosting.md                     ← セルフホスト化の設計（ログイン・配布・上限・TZ・バックアップ。提案）
-│   ├── memory_retention.md                 ← 会話記憶（シナプス）の評価と選別（入口フィルタ・LLM 評価・忘却。段階 1〜4 実装済み）
+│   ├── bundled_login.md                    ← 同梱ログインの設計（提案のみ・未実装）
+│   ├── optional_discord.md                 ← Discord 連携の任意化（内部ユーザー ID・招待制・Web 通知。実装済み）
+│   ├── settings-restructure.md             ← 管理画面の設定の構成（実装済み）
+│   ├── memory_retention.md                 ← 会話記憶（シナプス）の評価と選別（入口フィルタ・LLM 評価・忘却。段階 1〜5 実装済み）
 │   ├── mcp_standard_protocol.md            ← MCP を標準仕様どおりに使う（OAuth 2.1・MCP Apps。実装済み）
 │   └── desktop_client/                     ← 汎用チャットAPI/デスクトップ（Phase 0/1 実装済み）
 ├── audits/                  ← 調査記録（日付付き。機能差分・重複整理・障害の時系列）
@@ -39,11 +43,16 @@ docs/
 | **現行アーキテクチャを図で把握する（HTML）** | [architecture-current.html](architecture-current.html) |
 | プロジェクト全体像・どのファイルを触ればよいか | [project_overview.md](project_overview.md) |
 | Node → Rust の機能欠落・重複と全API/会話ツールの対応表 | [機能差分・重複の棚卸し（2026-10-08）](audits/2026-10-08-feature-parity.md) |
-| 現行の実装（バックエンド）・DB スキーマ | `crates/`（クレート一覧は [../Cargo.toml](../Cargo.toml)）/ `crates/yuuka-db/migrations/`（V17 baseline〜V36） |
+| 現行の実装（バックエンド）・DB スキーマ | `crates/`（クレート一覧は [../Cargo.toml](../Cargo.toml)）/ `crates/yuuka-db/migrations/`（V17 baseline〜V48） |
 | ローカルセットアップ・本番デプロイ（systemd）・機能一覧 | [guide/setup.md](guide/setup.md) / [guide/deployment.md](guide/deployment.md) / [guide/features.md](guide/features.md) |
 | PWA クライアント（Vue）の開発手順 | [../clients/pwa/README.md](../clients/pwa/README.md) |
+| Android / Wear OS クライアントの機能・開発・配布 | [../clients/android/README.md](../clients/android/README.md) |
+| Android アプリへの通知（FCM）の設定 | [guide/android_fcm.md](guide/android_fcm.md) |
+| CI（PR 検証）の対象と運用 | [../CONTRIBUTING.md](../CONTRIBUTING.md#ci) / [guide/pr-validation.md](guide/pr-validation.md) |
+| Discord を使わない構成と、利用者 ID・招待制・Web 通知の設計 | [guide/setup.md](guide/setup.md#discord-を使わずに立てる最小構成) / [design/optional_discord.md](design/optional_discord.md) |
+| 管理画面の設定の構成（どの設定がどこにあるか） | [design/settings-restructure.md](design/settings-restructure.md) |
 | セルフホスト化の設計（ログイン方式・設定項目・着手順・利用者ごとの上限） | [design/self_hosting.md](design/self_hosting.md) |
-| 会話記憶（シナプス）を全部残さず評価して選別する計画 | [design/memory_retention.md](design/memory_retention.md) |
+| 会話記憶（シナプス）を評価して選別する仕組み（実装済み） | [design/memory_retention.md](design/memory_retention.md) |
 | MCP の認可（OAuth 2.1）と画面（MCP Apps）・サンドボックスのオリジン | [design/mcp_standard_protocol.md](design/mcp_standard_protocol.md) |
 | Gemini 503・応答遅延の時系列と対策案の比較（2026-11-11） | [audits/2026-11-11-gemini-503-countermeasures.md](audits/2026-11-11-gemini-503-countermeasures.md) |
 | DB の定期バックアップ（`yuuka backup`・timer・戻し方） | [guide/deployment.md](guide/deployment.md#db-のバックアップ) |
@@ -64,15 +73,15 @@ docs/
 
 ### 1. 現行の実装（一次情報）
 - **バックエンド**: `crates/`（Rust workspace。クレート構成は [../Cargo.toml](../Cargo.toml)、各クレートの役割は [project_overview.md](project_overview.md) §5）。
-- **DB スキーマ**: `crates/yuuka-db/migrations/`（`V17__baseline.sql` ＋ `V18`〜`V26` の前方専用マイグレーション）。
-- **管理画面 / PWA**: `frontend/`（Svelte 5 + Vite）/ `clients/pwa/`（Vue 3 + Vite）。
+- **DB スキーマ**: `crates/yuuka-db/migrations/`（`V17__baseline.sql` ＋ `V18`〜`V48` の前方専用マイグレーション）。
+- **管理画面 / PWA / Android**: `frontend/`（Svelte 5 + Vite）/ `clients/pwa/`（Vue 3 + Vite）/ `clients/android/`（Kotlin。時計用は `wear/`）。
 - **セットアップ・運用**: [guide/setup.md](guide/setup.md) / [guide/deployment.md](guide/deployment.md)。
 
 ### 2. [spec/bot_attributes_requirements.md](spec/bot_attributes_requirements.md) — Bot 属性拡張要件
 Bot の動作モード（**secretary 秘書 / mcp_assistant 汎用**）の能力プリセット、2 層メモリ、汎用モードの分離スコープ（`bot_id × user_id` / `bot_id × guild_id`）を規定。要件としては有効だが、実装への言及（`gemini.ts`・`migrations.ts` 等）は旧 Node 実装時点のもの。
 
-### 3. [spec/discordbot_spec.md](spec/discordbot_spec.md) — マスター機能仕様（v0.6.4）
-全機能の要件定義。§3 Bot 機能（対話・タスク・リマインド・家計・ブラウザ・マクロ・メモリ・日報・連絡先・会話ログ要約・Webhook・音声）、§4 ペルソナ/API/MCP、§5 ユーザー/Bot 管理、§6 PW マネージャ、§7 会話履歴、§8 バックアップ、§9 外部連携、§10 非機能要件。v0.6.4 で認証（§5.4 sk-account 一本化）・Webhook の Bot 帰属・グラフ描画を現行に合わせた。それ以外の実装への言及（Node.js・`*.ts` 等）は旧実装時点のもの。
+### 3. [spec/discordbot_spec.md](spec/discordbot_spec.md) — マスター機能仕様（v0.6.5）
+全機能の要件定義。§3 Bot 機能（対話・タスク・リマインド・家計・ブラウザ・マクロ・メモリ・日報・連絡先・会話ログ要約・Webhook・音声）、§4 ペルソナ/API/MCP、§5 ユーザー/Bot 管理、§6 PW マネージャ、§7 会話履歴、§8 バックアップ、§9 外部連携、§10 非機能要件。v0.6.4 で Webhook の Bot 帰属・グラフ描画を、v0.6.5 で利用者 ID・認証（§5.4 OIDC・招待制）・定期報告・バックアップ（§8）を現行に合わせた。それ以外の実装への言及（Node.js・`*.ts` 等）は旧実装時点のもの。
 
 ### 4. [skills/search_skills.md](skills/search_skills.md) — 検索クロールスキル
 LLM が `searchWeb` / `fetchDynamicPage` を使う際の推奨ドメイン・クエリ・巡回フロー（天気=気象庁優先、運行=Yahoo、ニュース=一次ソース）。
