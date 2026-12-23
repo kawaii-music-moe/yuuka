@@ -143,7 +143,9 @@ where
 /// supervisor はこれに各ドメインの `routes()` を `merge` し、[`apply_common_layers`] を
 /// 被せてから `with_state` する。
 pub fn framework_routes() -> Router<AppState> {
-    Router::new().route("/api/me", get(routes::me))
+    Router::new()
+        .route("/api/me", get(routes::me))
+        .route("/api/legal", get(routes::legal))
 }
 
 /// アプリのルータを構築する（Phase 1 増分2 時点は `/api/me` + 共通レイヤ）。
@@ -385,6 +387,48 @@ mod tests {
             j["termsUrl"],
             serde_json::json!("https://example.test/terms")
         );
+    }
+
+    #[tokio::test]
+    async fn legal_is_public_and_reports_the_operator() {
+        let get_legal = |config: WebConfig| async move {
+            let auth = Arc::new(FakeAuth {
+                cookie_token: "good-token".to_owned(),
+                user: session_user(Role::User),
+            });
+            let resp = super::build_router(AppState::new(auth, config, test_db()))
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/legal")
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(resp.status(), StatusCode::OK);
+            body_json(resp).await
+        };
+        let configured = get_legal(WebConfig {
+            terms_url: "https://example.test/terms".to_owned(),
+            operator_name: "Example".to_owned(),
+            operator_contact: "admin@example.test".to_owned(),
+            ..WebConfig::default()
+        })
+        .await;
+        assert_eq!(
+            configured,
+            serde_json::json!({
+                "success": true,
+                "operatorName": "Example",
+                "operatorContact": "admin@example.test",
+                "privacyPolicyUrl": "",
+                "termsUrl": "https://example.test/terms",
+            })
+        );
+        // 未設定なら空文字（画面が「未設定」と出す）。
+        let unset = get_legal(WebConfig::default()).await;
+        assert_eq!(unset["operatorName"], serde_json::json!(""));
+        assert_eq!(unset["operatorContact"], serde_json::json!(""));
     }
 
     #[tokio::test]

@@ -11,6 +11,19 @@ use crate::auth::AuthenticatedUser;
 use crate::error::{not_found, ApiError};
 use crate::state::AppState;
 
+/// `GET /api/legal`（認証なし）。規約・ポリシーのリンク先と、運営者の表示名・連絡先を返す。
+pub async fn legal(State(state): State<AppState>) -> Response {
+    let (privacy_policy_url, terms_url) = crate::settings::public_legal_urls(&state).await;
+    Json(serde_json::json!({
+        "success": true,
+        "operatorName": state.config.operator_name,
+        "operatorContact": state.config.operator_contact,
+        "privacyPolicyUrl": privacy_policy_url,
+        "termsUrl": terms_url,
+    }))
+    .into_response()
+}
+
 /// `GET /api/me`（auth: user）。認証済みユーザーと規約 URL を返す。
 ///
 /// セッション解決後に **SQLite を再取得**して最新の username/role を返し、ユーザーが消失して

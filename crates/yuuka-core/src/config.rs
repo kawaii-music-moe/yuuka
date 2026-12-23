@@ -60,6 +60,10 @@ pub struct Config {
     pub privacy_policy_url: String,
     /// 利用規約 URL（`TERMS_URL`・同上）。
     pub terms_url: String,
+    /// 運営者の表示名（`OPERATOR_NAME`・規約とポリシーに差し込む。未設定は空文字）。
+    pub operator_name: String,
+    /// 運営者の連絡先（`OPERATOR_CONTACT`・URL・メールアドレス・任意の文字。未設定は空文字）。
+    pub operator_contact: String,
     /// 保存時暗号化のマスタ秘密（`YUUKA_ENCRYPTION_SECRET`）。API キー・Discord トークン・
     /// OAuth トークン・資格情報等の at-rest 暗号鍵の導出材料（Node `config.secretKey`）。
     /// 未設定なら `None`＝暗号層は fail-closed（[`crate::secrets`] で redact 保持）。
@@ -175,6 +179,11 @@ impl Config {
                 .map(|s| s.trim().trim_end_matches('/').to_owned()),
             privacy_policy_url: get("PRIVACY_POLICY_URL").unwrap_or_default(),
             terms_url: get("TERMS_URL").unwrap_or_default(),
+            operator_name: get("OPERATOR_NAME").unwrap_or_default().trim().to_owned(),
+            operator_contact: get("OPERATOR_CONTACT")
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
             encryption_secret: non_empty(get("YUUKA_ENCRYPTION_SECRET")).map(SecretString::from),
             encryption_secret_new: non_empty(get("YUUKA_ENCRYPTION_SECRET_NEW"))
                 .map(SecretString::from),

@@ -1,6 +1,7 @@
 <script lang="ts">
 import { onMount } from "svelte";
 import { authApi } from "$lib/api/services";
+import { externalLegalUrl } from "$lib/legalUrls";
 import { withBasePath } from "$lib/router";
 
 // ログイン先の表示名はサーバーの設定（`OIDC_LABEL`）由来なので、受け取るまでは運用者固有の名前を出さず
@@ -8,8 +9,25 @@ import { withBasePath } from "$lib/router";
 const FALLBACK_LABEL = "OIDC プロバイダー";
 let label = $state(FALLBACK_LABEL);
 let enabled = $state(true);
+// 運営者が自分のページを設定していれば、組み込みページの代わりにそちらへリンクする。
+let termsHref = $state(withBasePath("/terms"));
+let privacyHref = $state(withBasePath("/privacy"));
+
+async function loadLegalLinks(): Promise<void> {
+	try {
+		const legal = await authApi.legal();
+		const { origin } = window.location;
+		termsHref = externalLegalUrl(legal.termsUrl, "/terms", origin) ?? termsHref;
+		privacyHref =
+			externalLegalUrl(legal.privacyPolicyUrl, "/privacy", origin) ??
+			privacyHref;
+	} catch {
+		// 取得できなければ組み込みページへのリンクのままにする。
+	}
+}
 
 onMount(async () => {
+	void loadLegalLinks();
 	try {
 		const res = await authApi.provider();
 		enabled = res.enabled;
@@ -47,8 +65,8 @@ function login(): void {
 			<p class="login-note">ログインが設定されていません。管理者に連絡してください。</p>
 		{/if}
 		<div class="login-footer">
-			<a href={withBasePath("/terms")}>利用規約</a>
-			<a href={withBasePath("/privacy")}>プライバシーポリシー</a>
+			<a href={termsHref}>利用規約</a>
+			<a href={privacyHref}>プライバシーポリシー</a>
 		</div>
 	</div>
 </div>
