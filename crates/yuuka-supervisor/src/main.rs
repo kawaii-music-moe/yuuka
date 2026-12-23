@@ -124,19 +124,25 @@ async fn run() -> Result<(), String> {
     //    （CompositeAuth）で同一ストアを共有する（同じ clone を両者へ渡す）。
     let sessions = SessionStore::connect(&cfg.redis_url).await;
 
-    // 3.5) ログインに使う OIDC プロバイダー（標準は sk-account）。シークレット未設定ならログインできない
+    // 3.5) ログインに使う OIDC プロバイダー。issuer かシークレットが未設定ならログインできない
     //      （既存のセッションはそのまま使える）。ログインのルートとセッション検証で同じものを共有する。
     let public_base = cfg
         .base_url
         .as_deref()
         .map(|b| b.trim_end_matches('/').to_owned())
         .unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
-    let oidc = OidcClient::from_settings(&cfg.oidc, &public_base).map(Arc::new);
+    let oidc = cfg
+        .oidc
+        .as_ref()
+        .and_then(|settings| OidcClient::from_settings(settings, &public_base))
+        .map(Arc::new);
     if oidc.is_none() {
-        tracing::warn!(
-            issuer = %cfg.oidc.issuer,
-            "OIDC_CLIENT_SECRET が未設定のためログインできません"
-        );
+        let missing = if cfg.oidc.is_none() {
+            "OIDC_ISSUER"
+        } else {
+            "OIDC_CLIENT_SECRET"
+        };
+        tracing::warn!("{missing} が未設定のためログインできません");
     }
 
     // 4) 実 AuthBackend（Cookie=Redis / Bearer=SQLite）。
@@ -259,7 +265,7 @@ async fn run() -> Result<(), String> {
         )))
         .with_metrics(metrics.clone())
         // システム Bot の案内に出すログイン先の名前（config `OIDC_LABEL`）。運用者ごとに違う。
-        .with_login_label(cfg.oidc.label.clone())
+        .with_login_label(cfg.oidc.as_ref().map(|oidc| oidc.label.clone()))
         .with_rate_limiter(rate_limiter.clone()),
     );
 

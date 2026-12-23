@@ -33,7 +33,8 @@ Yuuka は利用者を Discord ID で識別する（Bot が DM を送る相手＝
 
 決定:
 - `AUTH_PROVIDER` を新設し、`discord`（標準）と `oidc`（今の実装）を選べるようにする。
-- `OIDC_ISSUER` の既定値（sk-9.net）を外す。`AUTH_PROVIDER=oidc` で issuer 未設定なら起動時にエラーにする（こちらの本番は config.yaml に issuer を明記する）。
+- **決定・実装済み（2026-12-23）**: `OIDC_ISSUER` の既定値（sk-9.net）を外した。未設定でも起動はするが、ログインはできない（警告を出す）。Android の release ビルドの既定の接続先も外した。
+- （当初案）`OIDC_ISSUER` の既定値を外す。`AUTH_PROVIDER=oidc` で issuer 未設定なら起動時にエラーにする（こちらの本番は config.yaml に issuer を明記する）。
 - Discord OAuth2 の戻り先は `{BASE_URL}/api/auth/discord/callback`。`BASE_URL` 未設定（`http://127.0.0.1:3000`）でも動くようにし、手順書で「Discord Developer Portal の Redirects に同じ URL を登録する」と書く。
 - Back-Channel Logout は OIDC だけ。Discord 側には無い。
 - 既存の利用者行（`users.discord_id`）はそのまま使えるので、データ移行は不要。OIDC の `sub` との結び付き（`oidc_links` 相当）は `AUTH_PROVIDER=discord` では作らない。
@@ -72,7 +73,7 @@ Yuuka は利用者を Discord ID で識別する（Bot が DM を送る相手＝
 |---|---|---|---|
 | `AUTH_PROVIDER` | `discord` | `discord` / `oidc` | 2.1 |
 | `DISCORD_OAUTH_CLIENT_ID` / `DISCORD_OAUTH_CLIENT_SECRET` | なし（`discord` では必須） | Discord アプリの OAuth2 | 2.1 |
-| `OIDC_ISSUER` | **なし**（今は sk-9.net） | `oidc` のとき必須 | 2.1 |
+| `OIDC_ISSUER` | **なし** | `oidc` のとき必須 | 2.1 |
 | `OIDC_LABEL` | issuer のホスト名 | ログインボタン | 2.2 |
 | `OPERATOR_NAME` / `OPERATOR_CONTACT` | なし | 規約・ポリシー・フッター | 2.2 |
 | `TZ` | ホストの設定 | 日時の解釈 | 2.3 |

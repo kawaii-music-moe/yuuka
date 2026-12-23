@@ -54,7 +54,7 @@ VITE_API_TARGET=http://localhost:8787 VITE_PWA_DEV_SERVER=http://localhost:5173 
   pnpm exec vite --config frontend/vite.config.ts --port 5174 --strictPort
 ```
 
-`http://localhost:5173` を開くと `/manage/login` へ送られ、「sk-9 Accountでログイン」を押すと（モックでは sk-account を経由せず）`admin` でログインして PWA へ戻ります。
+`http://localhost:5173` を開くと `/manage/login` へ送られ、「OIDC プロバイダーでログイン」を押すと（モックでは外部の認証を経由せず）`admin` でログインして PWA へ戻ります。
 
 開発サーバーは `/api` を `VITE_API_PROXY_TARGET`（未設定時は `http://localhost:3000`。`clients/pwa/vite.config.ts`）へプロキシし、`/manage` 配下を `VITE_ADMIN_DEV_SERVER`（未設定時は `http://localhost:5174`）へプロキシし、`/login` を同一オリジンの `/manage/login` へリダイレクトします。`VITE_API_PROXY_TARGET` を付けない `npm run dev` はモックに接続しません。
 

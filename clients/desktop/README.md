@@ -20,7 +20,7 @@ Windows 常駐オーバーレイ型チャットクライアント（Rust / egui�
 cargo build
 
 # 本番（URL 焼き込み・最小化リリースビルド）
-YUUKA_API_BASE=https://yuuka.kawaii-music.moe cargo build --release
+YUUKA_API_BASE=https://yuuka.example.com cargo build --release
 ```
 
 `YUUKA_API_BASE` 未設定時は `http://127.0.0.1:7854`（ローカル backend）が既定。

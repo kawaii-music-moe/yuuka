@@ -270,10 +270,10 @@ impl ChatEngine {
     }
 
     /// システム Bot の案内に出すログイン先の表示名（設定の `OIDC_LABEL`）を注入する。
-    /// 未注入なら提供元の名前を出さずに案内する。
+    /// `None`（ログイン先が未設定）なら提供元の名前を出さずに案内する。
     #[must_use]
-    pub fn with_login_label(mut self, label: impl Into<String>) -> Self {
-        self.login_label = Some(label.into());
+    pub fn with_login_label(mut self, label: Option<String>) -> Self {
+        self.login_label = label;
         self
     }
 

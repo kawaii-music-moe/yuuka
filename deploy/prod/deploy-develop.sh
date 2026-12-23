@@ -162,6 +162,10 @@ rollback() {
 deploy() {
   [ "$(git branch --show-current)" = develop ] || die '本体のチェックアウトが develop ではありません'
   git diff --quiet HEAD -- || die '追跡中のファイルに未コミットの変更があります'
+  # ログイン先に既定値は無い。書き忘れたまま入れ替えると、本番でログインできなくなる。
+  if grep -qE '^OIDC_CLIENT_SECRET:' "$PROD/config.yaml" && ! grep -qE '^OIDC_ISSUER:[[:space:]]*"?https?://' "$PROD/config.yaml"; then
+    die "$PROD/config.yaml に OIDC_ISSUER がありません（deploy/README.md のログインの節）"
+  fi
   log 'develop を最新にする'
   git fetch -q origin develop
   git merge -q --ff-only origin/develop
