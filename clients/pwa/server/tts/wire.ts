@@ -1,7 +1,7 @@
-/** サーバーでの音声生成の入出力（検証と変換）。PWA 側（`src/voice/serverTts.ts`）と形を合わせる。 */
+/** サーバーでの音声生成の入出力（検証と変換）。要求の形は PWA 側（`src/voice/serverTts.ts`）と共通の `protocol.ts` にある。 */
 import type { SpeakerCondition } from "../../src/voice/tts/pipeline";
+import { SPEAKER_DIM, type SpeakRequest } from "../../src/voice/tts/protocol";
 
-const SPEAKER_DIM = 768;
 const MAX_TEXT_CHARS = 400;
 
 export class ServerTtsError extends Error {
@@ -12,21 +12,6 @@ export class ServerTtsError extends Error {
 		super(message);
 	}
 }
-
-export type SpeakRequest = {
-	text: string;
-	voice:
-		| { kind: "design"; caption: string; voiceSeed: number }
-		| {
-				kind: "clone";
-				caption: string;
-				key: string;
-				stateBase64?: string;
-				mask?: boolean[];
-		  };
-	seed: number;
-	durationScale: number;
-};
 
 export function parseSpeakRequest(raw: unknown): SpeakRequest {
 	const body = raw as Partial<SpeakRequest> & {

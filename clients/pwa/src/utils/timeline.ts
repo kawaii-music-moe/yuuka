@@ -1,7 +1,6 @@
 // デイリータイムラインの表示用の純関数（管理画面から移した表記と同じ）。
 import type { TimelinePlanType, TimelineRecordType } from "../api/contracts";
-
-const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
+import { WEEKDAYS } from "./format";
 
 /** `YYYY-MM-DD` → `12/3(水)`。 */
 export function timelineDayLabel(day: string): string {

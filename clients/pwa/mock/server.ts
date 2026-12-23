@@ -3,23 +3,34 @@ import { stat } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import type { ChatMessage } from "../src/api/contracts";
+import type {
+	AgentSettings,
+	CalendarEvent,
+	ChatAttachment,
+	ChatMessage,
+	SharedNote,
+	TimelinePlanBlock,
+	TimelineRecord,
+	Todo,
+	Transaction,
+} from "../src/api/contracts";
 import { DEFAULT_GEMINI_MODEL, GEMINI_MODELS } from "../src/api/models";
+import type { PushState } from "../src/api/push";
 import { localDateKey } from "../src/utils/format";
 
-let settings = {
+let settings: AgentSettings = {
 	googleConnected: true,
 	googleAccount: "agent@example.com",
-	model: DEFAULT_GEMINI_MODEL as string,
+	model: DEFAULT_GEMINI_MODEL,
 	persona: "簡潔で、先回りして支援するパーソナルエージェント。",
 };
-let note = {
+let note: SharedNote = {
 	id: "shared-note",
 	title: "共有ノート",
 	body: "# 今週の方針\n\n- 平日の予定は朝に確認する\n- 支出は当日中に記録する",
 	updatedAt: new Date().toISOString(),
 };
-const todos = [
+const todos: Todo[] = [
 	{
 		id: "1",
 		title: "今週の買い物リストを整理",
@@ -36,7 +47,7 @@ const todos = [
 	},
 	{ id: "3", title: "電気料金を支払う", completed: true, list: "個人" },
 ];
-const transactions = [
+const transactions: Transaction[] = [
 	{
 		id: "1",
 		date: "2026-08-12",
@@ -62,7 +73,7 @@ const transactions = [
 		kind: "income",
 	},
 ];
-const events = [
+const events: CalendarEvent[] = [
 	{
 		id: "1",
 		title: "チーム定例",
@@ -136,45 +147,20 @@ const chatDelayMs = Number(process.env.MOCK_CHAT_DELAY_MS ?? 2500);
 // 同一ユーザーの同時ターンは 409（本番の InFlightTurns と同じ挙動）。
 let turnInFlight = false;
 // プッシュ通知の登録と設定。モックは送信しないので、公開鍵は形だけ正しい固定値（P-256 の基点）にする。
-const push = {
+const push: PushState = {
 	publicKey:
 		"BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
 	enabled: true,
 	hideContent: false,
 	discordLinked: false,
-	endpoints: [] as string[],
+	endpoints: [],
 };
 // 応答を返すタイマー（送信の取り消しで止める）。
 let pendingTurn: ReturnType<typeof setTimeout> | undefined;
 
 // デイリータイムライン（本番は `/api/timeline/*`・`{ success, ... }` の封筒）。モックでは Bot で分けずメモリに置く。
-type MockPlan = {
-	id: number;
-	date: string;
-	start_time: string | null;
-	end_time: string | null;
-	type: string;
-	title: string;
-	description: string | null;
-	transit_from: string | null;
-	transit_to: string | null;
-	transit_line: string | null;
-};
-type MockRecord = {
-	id: number;
-	date: string;
-	recorded_at: string;
-	type: string;
-	title: string | null;
-	content: string | null;
-	amount: number | null;
-	expense_category: string | null;
-	media_path: string | null;
-	media_type: string | null;
-	location: string | null;
-};
 let timelineSeq = 0;
-const timelinePlans: MockPlan[] = [
+const timelinePlans: TimelinePlanBlock[] = [
 	{
 		id: ++timelineSeq,
 		date: localDateKey(new Date()),
@@ -188,7 +174,7 @@ const timelinePlans: MockPlan[] = [
 		transit_line: null,
 	},
 ];
-const timelineRecords: MockRecord[] = [];
+const timelineRecords: TimelineRecord[] = [];
 const orNull = (value: unknown) =>
 	typeof value === "string" && value.trim() ? value.trim() : null;
 
@@ -586,10 +572,6 @@ createServer(async (req, res) => {
 		}
 		return json(res, settings);
 	}
-	if (req.method === "POST" && apiPath === "/api/integrations/google/authorize")
-		return json(res, {
-			authorizationUrl: "https://example.com/google-authorize",
-		});
 	if (apiPath === "/api/shared-note") {
 		if (req.method === "PUT")
 			note = {
@@ -739,7 +721,7 @@ createServer(async (req, res) => {
 				const existing = timelinePlans.find((plan) => plan.id === body.id);
 				if (path === "/plan/update" && !existing)
 					return json(res, { success: false, message: "Not found" }, 404);
-				const plan: MockPlan = {
+				const plan: TimelinePlanBlock = {
 					id: existing?.id ?? ++timelineSeq,
 					date: body.date ?? existing?.date,
 					start_time: orNull(body.startTime),
@@ -756,7 +738,7 @@ createServer(async (req, res) => {
 				return json(res, { success: true, block: plan });
 			}
 			if (path === "/record" || path === "/media") {
-				const record: MockRecord = {
+				const record: TimelineRecord = {
 					id: ++timelineSeq,
 					date: body.date,
 					recorded_at: `${body.date} ${new Date().toTimeString().slice(0, 8)}`,
@@ -798,9 +780,7 @@ createServer(async (req, res) => {
 					409,
 				);
 			const sinceId = String(chatSeq);
-			const files = (
-				sent as { name: string; mimeType: string; dataBase64: string }[]
-			).map((file) => {
+			const files = (sent as ChatAttachment[]).map((file) => {
 				const id = String(Object.keys(attachments).length + 1);
 				attachments[id] = {
 					name: file.name,

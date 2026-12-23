@@ -4,29 +4,29 @@
  * 届くので、届いた分から鳴らす。
  */
 import { readServerMessage } from "../api/http";
+import { toBase64 } from "../utils/base64";
 import {
 	type ChunkPlayer,
 	type ReplySpeaker,
 	SpeechMeter,
 	type SpeechStats,
 } from "./speaker";
-import type { VoiceSpec } from "./tts/protocol";
+import type { SpeakRequest, VoiceSpec } from "./tts/protocol";
 import { REFERENCE_SAMPLE_RATE } from "./tts/referenceAudio";
 
 const BASE = "/api/client/tts";
 /** これだけ溜まったら鳴らす（細かすぎる区切りで再生が途切れないように）。 */
 const MIN_PLAY_SAMPLES = REFERENCE_SAMPLE_RATE / 4;
 
-async function post(
-	path: string,
-	body: unknown,
-	signal?: AbortSignal,
+function postSpeak(
+	request: SpeakRequest,
+	signal: AbortSignal,
 ): Promise<Response> {
-	return fetch(`${BASE}/${path}`, {
+	return fetch(`${BASE}/speak`, {
 		method: "POST",
 		credentials: "include",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify(body),
+		body: JSON.stringify(request),
 		signal,
 	});
 }
@@ -35,13 +35,6 @@ async function failure(res: Response, fallback: string): Promise<Error> {
 	return new Error(
 		(await readServerMessage(res)) || `${fallback}（${res.status}）`,
 	);
-}
-
-function toBase64(bytes: Uint8Array): string {
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += 0x8000)
-		binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	return btoa(binary);
 }
 
 /** サーバーでの音声生成が使えるか（設定されていて、音声生成サーバーが動いているか）。 */
@@ -53,32 +46,21 @@ export async function serverTtsAvailable(): Promise<boolean> {
 	}
 }
 
-type WireVoice =
-	| { kind: "design"; caption: string; voiceSeed: number }
-	| {
-			kind: "clone";
-			caption: string;
-			key: string;
-			stateBase64?: string;
-			mask?: boolean[];
-	  };
-
-function wireVoice(voice: VoiceSpec, withState: boolean): WireVoice {
+function wireVoice(
+	voice: VoiceSpec,
+	withState: boolean,
+): SpeakRequest["voice"] {
 	if (voice.kind === "design") return voice;
-	const key = voice.key ?? "unsaved";
-	if (!withState) return { kind: "clone", caption: voice.caption, key };
+	const { kind, caption, key, state, mask } = voice;
+	if (!withState) return { kind, caption, key };
 	return {
-		kind: "clone",
-		caption: voice.caption,
+		kind,
+		caption,
 		key,
 		stateBase64: toBase64(
-			new Uint8Array(
-				voice.state.buffer,
-				voice.state.byteOffset,
-				voice.state.byteLength,
-			),
+			new Uint8Array(state.buffer, state.byteOffset, state.byteLength),
 		),
-		mask: voice.mask,
+		mask,
 	};
 }
 
@@ -132,10 +114,9 @@ export class ServerSpeaker implements ReplySpeaker {
 		signal: AbortSignal,
 		onFirst: () => void,
 	): Promise<number> {
-		const key = voice.kind === "clone" ? (voice.key ?? "unsaved") : undefined;
+		const key = voice.kind === "clone" ? voice.key : undefined;
 		const request = (withState: boolean) =>
-			post(
-				"speak",
+			postSpeak(
 				{ text, voice: wireVoice(voice, withState), seed, durationScale },
 				signal,
 			);
