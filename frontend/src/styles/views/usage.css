@@ -74,10 +74,6 @@
 	stroke-dasharray: 3 3;
 }
 
-.usage-chart-dot {
-	fill: #a78bfa;
-}
-
 /* レート制限グリッド */
 .usage-ratelimit-grid {
 	display: grid;
@@ -115,18 +111,6 @@
 	font-size: 0.85rem;
 	color: var(--text-disabled);
 	padding: 8px 2px;
-}
-
-.usage-ratelimit-note {
-	margin-top: 14px;
-	font-size: 0.78rem;
-	line-height: 1.6;
-	color: var(--text-medium);
-}
-
-.usage-ratelimit-note strong {
-	color: var(--color-primary);
-	font-weight: 700;
 }
 
 @media (max-width: 1024px) {

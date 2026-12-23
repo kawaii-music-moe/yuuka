@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 // パーソナル タブ（旧 app.js の context-note / clipboard / contacts + index.html
 // #tab-personal を移植）。activeBot 変更で3本 fetch（fetchContextNote /
@@ -9,6 +7,7 @@ import { asyncState } from "$lib/asyncState";
 
 import { personalApi } from "$lib/api/services";
 import type { ClipboardEntry, ContactView } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Button,
 	CharCounter,
@@ -157,14 +156,9 @@ async function deleteContactRow(c: ContactView) {
 	}
 }
 
-const loadContextNoteRequest = asyncState();
-const loadClipboardRequest = asyncState();
-const loadContactsRequest = asyncState();
-onDestroy(() => {
-	loadContextNoteRequest.cancel();
-	loadClipboardRequest.cancel();
-	loadContactsRequest.cancel();
-});
+const loadContextNoteRequest = componentAsyncState();
+const loadClipboardRequest = componentAsyncState();
+const loadContactsRequest = componentAsyncState();
 </script>
 
 <section class="tab-view">

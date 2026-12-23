@@ -1,22 +1,14 @@
-import type { BudgetLimit as WireBudgetLimit } from "./generated/BudgetLimit";
-import type { BudgetLimitListData } from "./generated/BudgetLimitListData";
-import type { CategoryTotal as WireCategoryTotal } from "./generated/CategoryTotal";
 import type { ClipboardEntry as WireClipboardEntry } from "./generated/ClipboardEntry";
 import type { ClipboardListData } from "./generated/ClipboardListData";
 import type { Contact as WireContactView } from "./generated/Contact";
 import type { ContactListData } from "./generated/ContactListData";
 import type { ContextNoteData } from "./generated/ContextNoteData";
-import type { Credential as WireCredentialView } from "./generated/Credential";
 import type { CredentialListData } from "./generated/CredentialListData";
 import type { Envelope } from "./generated/Envelope";
-import type { Expense as WireExpenseRecord } from "./generated/Expense";
 import type { ExpenseListData } from "./generated/ExpenseListData";
 import type { MeData } from "./generated/MeData";
-import type { MonthlyTrendPoint as WireMonthlyTrendPoint } from "./generated/MonthlyTrendPoint";
 import type { Persona as WirePersonaRecord } from "./generated/Persona";
 import type { PersonaListData } from "./generated/PersonaListData";
-import type { PlannedPayment as WirePlannedPayment } from "./generated/PlannedPayment";
-import type { PlannedPaymentListData } from "./generated/PlannedPaymentListData";
 import type { Playbook as WirePlaybookRecord } from "./generated/Playbook";
 import type { PlaybookListData } from "./generated/PlaybookListData";
 import type { PlaybookRun as WirePlaybookRunRecord } from "./generated/PlaybookRun";
@@ -27,10 +19,7 @@ import type { RunListData } from "./generated/RunListData";
 import type { Schedule as WireScheduleRecord } from "./generated/Schedule";
 import type { ScheduleListData } from "./generated/ScheduleListData";
 import type { SessionUser as WireSessionUser } from "./generated/SessionUser";
-import type { TaskData } from "./generated/TaskData";
-import type { TaskDetailData } from "./generated/TaskDetailData";
 import type { TaskListData } from "./generated/TaskListData";
-import type { TaskProgressLog as WireTaskProgressLogRecord } from "./generated/TaskProgressLog";
 import type { Todo as WireTodoRecord } from "./generated/Todo";
 import type { TodoWithSubtasks as WireTodoWithSubtasks } from "./generated/TodoWithSubtasks";
 import type { JsonWire } from "./wire";
@@ -105,42 +94,17 @@ export type BotUsageResponse = ApiResponse<{
 
 // ─── tasks（todoRepo） ────────────────────────────────────────────────────────
 
-export type TodoPriority = "high" | "medium" | "low";
-
 export type TodoRecord = JsonWire<WireTodoRecord>;
 
 export type TodoWithSubtasks = JsonWire<WireTodoWithSubtasks>;
 
-export type TaskProgressLogRecord = JsonWire<WireTaskProgressLogRecord>;
-
-/** GET /api/tasks・/api/tasks/someday（親タスクのみ・subtasks ネスト付き）。 */
+/** GET /api/tasks（親タスクのみ・subtasks ネスト付き）。 */
 export type TasksResponse = ApiResponse<JsonWire<TaskListData>>;
-export type TaskDetailResponse = ApiResponse<JsonWire<TaskDetailData>>;
-export type TaskResponse = ApiResponse<JsonWire<TaskData>>;
-export type TaskGanttResponse = ApiResponse<JsonWire<TaskListData>>;
 
-// ─── expenses（expenseRepo / plannedPaymentRepo） ─────────────────────────────
-
-export type ExpenseType = "income" | "expense";
-
-export type ExpenseRecord = JsonWire<WireExpenseRecord>;
-
-export type CategoryTotal = JsonWire<WireCategoryTotal>;
-
-export type MonthlyTrendPoint = JsonWire<WireMonthlyTrendPoint>;
-
-export type BudgetLimit = JsonWire<WireBudgetLimit>;
-
-export type PlannedPaymentStatus = "pending" | "settled" | "cancelled";
-
-export type PlannedPayment = JsonWire<WirePlannedPayment>;
+// ─── expenses（expenseRepo） ────────────────────────────────────────────────
 
 /** GET /api/expenses（一覧＋指定月の支出合計 total・収入合計 incomeTotal・内訳・6 ヶ月推移）。 */
 export type ExpensesResponse = ApiResponse<JsonWire<ExpenseListData>>;
-export type BudgetLimitsResponse = ApiResponse<JsonWire<BudgetLimitListData>>;
-export type PlannedPaymentsResponse = ApiResponse<
-	JsonWire<PlannedPaymentListData>
->;
 
 // ─── schedules（scheduleRepo） ───────────────────────────────────────────────
 
@@ -148,9 +112,6 @@ export type ScheduleRecord = JsonWire<WireScheduleRecord>;
 export type SchedulesResponse = ApiResponse<JsonWire<ScheduleListData>>;
 
 // ─── reminders（reminderRepo） ───────────────────────────────────────────────
-
-export type ReminderTargetType = "dm" | "channel";
-export type ReminderStatus = "pending" | "sent" | "cancelled";
 
 export type ReminderRecord = JsonWire<WireReminderRecord>;
 export type RemindersResponse = ApiResponse<JsonWire<ReminderListData>>;
@@ -317,7 +278,6 @@ export type McpAppResultResponse = ApiResponse<{
 
 // ─── credentials（credentialRepo） ───────────────────────────────────────────
 
-export type CredentialView = JsonWire<WireCredentialView>;
 export type CredentialsResponse = ApiResponse<JsonWire<CredentialListData>>;
 
 // ─── 定期報告（/api/periodic-reports） ───────────────────────────────────────
@@ -642,24 +602,6 @@ export type AdminSystemSettingsResponse = ApiResponse<{
 	privacyPolicyUrl: string;
 	termsUrl: string;
 }>;
-
-// ─── device auth (OAuth device flow) ─────────────────────────────────────────
-
-/** POST /api/auth/device/code のレスポンス（OAuth device authorization 形状） */
-export interface DeviceCodeResponse {
-	device_code: string;
-	user_code: string;
-	verification_uri: string;
-	verification_uri_complete?: string;
-	expires_in: number;
-	interval: number;
-}
-
-/** deviceApi.pollToken の戻り（§10.4。汎用 request を通さない専用形状） */
-export type PollResult =
-	| { status: "authorized"; token: string }
-	| { status: "pending"; slowDown: boolean }
-	| { status: "error"; code: string };
 
 /**
  * Bot の読み上げの声（`/api/bots/voices`・Irodori-TTS の話者条件）。話者条件の本体（f32 の tokens × 768）は

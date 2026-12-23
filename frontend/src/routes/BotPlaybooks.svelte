@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 // Playbook タブ（旧 app.js playbook 系 + index.html #tab-playbooks を移植）。
 // 一度に出す量を減らすため、次の 3 つをページ内タブで切り替える:
@@ -16,6 +14,8 @@ import type {
 	PlaybookRunRecord,
 	PlaybookScheduleRecord,
 } from "$lib/api/types";
+import { parseCommaList } from "$lib/commaList";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Button,
 	confirmDialog,
@@ -28,11 +28,7 @@ import { activeBot } from "$lib/stores/activeBot";
 import { setHeaderExtra } from "$lib/stores/headerExtra";
 import { pushToast, toastError } from "$lib/stores/toast";
 import CronField from "./delivery/CronField.svelte";
-import {
-	formatRunDuration,
-	runStatusIcon,
-	runStatusLabel,
-} from "./playbooks/playbookUtils";
+import PlaybookRunList from "./playbooks/PlaybookRunList.svelte";
 
 const VIEWS = [
 	{ id: "list", label: "一覧", icon: "list_alt" },
@@ -152,10 +148,7 @@ async function savePlaybook(e: SubmitEvent) {
 	const title = pbTitle.trim();
 	const steps = pbSteps.trim();
 	if (!name || !title || !steps) return;
-	const keywords = pbKeywords
-		.split(",")
-		.map((k) => k.trim())
-		.filter((k) => k.length > 0);
+	const keywords = parseCommaList(pbKeywords);
 	try {
 		const res = await playbookApi.save({
 			name,
@@ -252,14 +245,9 @@ async function deleteSchedule(s: PlaybookScheduleRecord) {
 // タブはシェルのヘッダーに出す（Discord ページと同じ）。
 setHeaderExtra(headerTabs);
 
-const loadPlaybooksRequest = asyncState();
-const loadSchedulesRequest = asyncState();
-const loadRunsRequest = asyncState();
-onDestroy(() => {
-	loadPlaybooksRequest.cancel();
-	loadSchedulesRequest.cancel();
-	loadRunsRequest.cancel();
-});
+const loadPlaybooksRequest = componentAsyncState();
+const loadSchedulesRequest = componentAsyncState();
+const loadRunsRequest = componentAsyncState();
 </script>
 
 {#snippet headerTabs()}
@@ -537,49 +525,12 @@ onDestroy(() => {
 	<!-- 実行履歴 -->
 	{#if view === "runs"}
 	<div class="card">
-		<div class="run-list">
-			{#if runs.length > 0}
-				{#each pagedRuns as run (run.id)}
-					<div
-						class="run-entry"
-						class:failed={run.status === "failed"}
-						class:success={run.status === "success"}
-					>
-						<div class="pb-run-head">
-							<Icon name={runStatusIcon(run.status)} />
-							<span class="pb-run-name">{run.playbook_name}</span>
-							<span class="pb-run-status">{runStatusLabel(run.status)}</span>
-						</div>
-						<div class="pb-run-meta">
-							{run.started_at}{#if formatRunDuration(run)}
-								・所要 {formatRunDuration(run)}{/if}
-						</div>
-						{#if run.output}
-							<pre class="pb-run-output">{run.output.slice(0, 300)}</pre>
-						{/if}
-					</div>
-				{/each}
-				{#if runsTotalPages > 1}
-					<div class="pb-pager">
-						<Button
-							variant="secondary"
-							small
-							disabled={runsPage === 0}
-							onclick={() => (runsPage -= 1)}>前へ</Button
-						>
-						<span class="pb-pager-info">{runsPage + 1} / {runsTotalPages}</span>
-						<Button
-							variant="secondary"
-							small
-							disabled={runsPage + 1 >= runsTotalPages}
-							onclick={() => (runsPage += 1)}>次へ</Button
-						>
-					</div>
-				{/if}
-			{:else}
-				<EmptyState icon="history" message="実行履歴がありません。" />
-			{/if}
-		</div>
+		<PlaybookRunList
+			runs={pagedRuns}
+			page={runsPage}
+			totalPages={runsTotalPages}
+			onpage={(page) => (runsPage = page)}
+		/>
 	</div>
 	{/if}
 </section>
@@ -600,17 +551,6 @@ onDestroy(() => {
 		min-height: 150px;
 		font-family: var(--font-family-mono);
 		font-size: 0.8rem;
-	}
-	.pb-pager {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 12px;
-		margin-top: 8px;
-	}
-	.pb-pager-info {
-		font-size: 0.85rem;
-		color: var(--text-secondary);
 	}
 	.pb-search-row {
 		display: flex;
@@ -653,33 +593,5 @@ onDestroy(() => {
 		flex-wrap: wrap;
 		gap: 4px;
 		margin-top: 6px;
-	}
-	.pb-run-head {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.pb-run-name {
-		font-weight: 600;
-		font-size: 0.85rem;
-	}
-	.pb-run-status {
-		font-size: 0.72rem;
-		color: var(--color-zinc-muted);
-	}
-	.pb-run-meta {
-		font-size: 0.72rem;
-		color: var(--color-zinc-muted);
-		margin-top: 2px;
-	}
-	.pb-run-output {
-		white-space: pre-wrap;
-		word-break: break-word;
-		max-height: 80px;
-		overflow-y: auto;
-		font-size: 0.72rem;
-		margin: 6px 0 0;
-		font-family: var(--font-family-mono);
-		color: var(--color-zinc-muted);
 	}
 </style>

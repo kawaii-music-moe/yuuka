@@ -45,9 +45,6 @@ export const botAttributeApi = {
 	/** POST /api/bots/assistant/gemini-key */
 	setGeminiKey: (body: { botId: string; apiKey: string }) =>
 		api.post<ApiResponse>("/api/bots/assistant/gemini-key", body, USER),
-	/** POST /api/bots/assistant/persona */
-	setPersona: (body: { botId: string; personaId: number | null }) =>
-		api.post<ApiResponse>("/api/bots/assistant/persona", body, USER),
 	/** POST /api/bots/assistant/guilds */
 	setGuilds: (body: { botId: string; [k: string]: unknown }) =>
 		api.post<ApiResponse>("/api/bots/assistant/guilds", body, USER),
@@ -78,10 +75,6 @@ export const botAttributeApi = {
 	/** POST /api/bots/assistant/guild-note */
 	setGuildNote: (body: { botId: string; [k: string]: unknown }) =>
 		api.post<ApiResponse>("/api/bots/assistant/guild-note", body, USER),
-
-	/** POST /api/bots/recommended-persona — 推奨ペルソナ設定（personaRoutes 側） */
-	setRecommendedPersona: (body: { botId: string; personaId: number | null }) =>
-		api.post<ApiResponse>("/api/bots/recommended-persona", body, USER),
 
 	// 共有・利用申請・Discord 同期・プロフィール・一覧も botApi の定義を参照する（互換名）。
 	shares: botApi.shares,
