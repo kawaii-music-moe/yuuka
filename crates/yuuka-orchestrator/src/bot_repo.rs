@@ -2199,42 +2199,47 @@ mod crud_tests {
     }
 
     #[tokio::test]
-    async fn enabled_channel_add_query_remove() {
+    async fn channel_list_add_query_remove() {
         let db = seed_db();
         create_bot(&db, "b1", "owner", "Bot").await.unwrap();
         let (g, c1, c2) = ("g1", "c1", "c2");
 
-        // 未登録は false（＝メンション必須のまま）。
-        assert!(!is_channel_enabled(&db, "b1", g, c1).await.unwrap());
+        for (list, other) in [
+            (ChannelList::Enabled, ChannelList::Muted),
+            (ChannelList::Muted, ChannelList::Enabled),
+        ] {
+            let listed = |g, c| is_channel_listed(&db, list, "b1", g, c);
+            let add = |c| add_channel(&db, list, "b1", g, c, "owner");
+            let remove = |c| remove_channel(&db, list, "b1", g, c);
 
-        // 追加できたら true、二重追加は false（INSERT OR IGNORE）。
-        assert!(add_enabled_channel(&db, "b1", g, c1, "owner")
-            .await
-            .unwrap());
-        assert!(!add_enabled_channel(&db, "b1", g, c1, "owner")
-            .await
-            .unwrap());
-        add_enabled_channel(&db, "b1", g, c2, "owner")
-            .await
-            .unwrap();
+            assert!(!listed(g, c1).await.unwrap());
 
-        // 登録済みチャンネルは true、別チャンネル・別ギルドは false。
-        assert!(is_channel_enabled(&db, "b1", g, c1).await.unwrap());
-        assert!(is_channel_enabled(&db, "b1", g, c2).await.unwrap());
-        assert!(!is_channel_enabled(&db, "b1", "other", c1).await.unwrap());
-        assert!(!is_channel_enabled(&db, "b1", g, "c3").await.unwrap());
+            // 追加できたら true、二重追加は false（INSERT OR IGNORE）。
+            assert!(add(c1).await.unwrap());
+            assert!(!add(c1).await.unwrap());
+            assert!(add(c2).await.unwrap());
 
-        // 一覧は created_at ASC（挿入順）。
-        let list = list_enabled_channels(&db, "b1").await.unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].channel_id, c1);
-        assert_eq!(list[1].channel_id, c2);
-        assert_eq!(list[0].added_by, "owner");
+            // 登録済みチャンネルは true、別チャンネル・別ギルドは false。
+            assert!(listed(g, c1).await.unwrap());
+            assert!(listed(g, c2).await.unwrap());
+            assert!(!listed("other", c1).await.unwrap());
+            assert!(!listed(g, "c3").await.unwrap());
 
-        // 削除できたら true、未登録の削除は false。以後 gate は false。
-        assert!(remove_enabled_channel(&db, "b1", g, c1).await.unwrap());
-        assert!(!remove_enabled_channel(&db, "b1", g, c1).await.unwrap());
-        assert!(!is_channel_enabled(&db, "b1", g, c1).await.unwrap());
-        assert_eq!(list_enabled_channels(&db, "b1").await.unwrap().len(), 1);
+            // もう一方の一覧には入らない。
+            assert!(!is_channel_listed(&db, other, "b1", g, c1).await.unwrap());
+
+            // 一覧は created_at ASC（挿入順）。
+            let rows = list_channels(&db, list, "b1").await.unwrap();
+            let ids: Vec<&str> = rows.iter().map(|r| r.channel_id.as_str()).collect();
+            assert_eq!(ids, [c1, c2]);
+            assert_eq!(rows[0].added_by, "owner");
+
+            // 削除できたら true、未登録の削除は false。以後の判定は false。
+            assert!(remove(c1).await.unwrap());
+            assert!(!remove(c1).await.unwrap());
+            assert!(!listed(g, c1).await.unwrap());
+            assert!(remove(c2).await.unwrap());
+            assert!(list_channels(&db, list, "b1").await.unwrap().is_empty());
+        }
     }
 }

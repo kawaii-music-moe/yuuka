@@ -31,7 +31,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use jiff::ZonedDateTime;
 use serde_json::{json, Value};
+use yuuka_core::datetime::db_to_zoned;
 use yuuka_core::text::truncate_chars;
 use yuuka_core::tool::{FunctionDeclaration, ToolExposure};
 use yuuka_core::{BotId, ToolContext, ToolError, ToolName, ToolOutcome, ToolProvider};
@@ -297,14 +299,14 @@ impl McpProvider {
     ) -> Vec<Vec<McpTool>> {
         // 状態を持たないクライアント（未配線・テスト用）では、このターン限りの状態で済ませる。
         let state = client.tools_refresh_state().unwrap_or_default();
-        let now_secs = now_unix_secs();
+        let now = ZonedDateTime::now();
         let deadline = tokio::time::Instant::now() + initial_wait;
 
         // 先に全サーバーの取得を起こしてから待つ（未取得のサーバー同士を並行にする）。
         let pending: Vec<Option<RefreshHandle>> = servers
             .iter()
             .map(|server| {
-                match cache_freshness(server.tools_cache_updated.as_deref(), now_secs) {
+                match cache_freshness(server.tools_cache_updated.as_deref(), &now) {
                     CacheFreshness::Fresh => None,
                     CacheFreshness::Stale => {
                         // JoinHandle を捨てても取得は続く。結果は DB に保存され、次のターンから使う。
@@ -515,57 +517,24 @@ enum CacheFreshness {
     Missing,
 }
 
-/// キャッシュの鮮度を判定する。`now_secs` は [`now_unix_secs`] と同じ基準の現在時刻。
+/// キャッシュの鮮度を判定する。
 ///
-/// `tools_cache_updated` は `datetime('now','localtime')` 形式（`YYYY-MM-DD HH:MM:SS`・ローカル時刻）。
-/// null/パース不能は「未取得」とみなす（Node `Number.isFinite(parsedTs) ? ... : Infinity`）。
-fn cache_freshness(updated: Option<&str>, now_secs: i64) -> CacheFreshness {
-    match updated.and_then(parse_local_datetime_secs) {
-        // now < then（時計巻き戻し等）でも stale 扱いにはしない（差が TTL 未満なら fresh）。
-        Some(then) if now_secs.saturating_sub(then) > TOOLS_CACHE_TTL.as_secs() as i64 => {
-            CacheFreshness::Stale
-        }
-        Some(_) => CacheFreshness::Fresh,
-        None => CacheFreshness::Missing,
+/// `tools_cache_updated` は DB が `datetime('now','localtime')` で書くローカル時刻なので、`now` の
+/// タイムゾーンの時刻として読み、時差込みで比べる。null/パース不能は「未取得」とみなす
+/// （Node `Number.isFinite(parsedTs) ? ... : Infinity`）。
+fn cache_freshness(updated: Option<&str>, now: &ZonedDateTime) -> CacheFreshness {
+    let updated =
+        updated.and_then(|raw| db_to_zoned(&raw.trim().replace('T', " "), now.time_zone().clone()));
+    let Some(updated) = updated else {
+        return CacheFreshness::Missing;
+    };
+    let age_secs = now.timestamp().as_second() - updated.timestamp().as_second();
+    // now < updated（時計巻き戻し等）でも stale 扱いにはしない（差が TTL 未満なら fresh）。
+    if age_secs > TOOLS_CACHE_TTL.as_secs() as i64 {
+        CacheFreshness::Stale
+    } else {
+        CacheFreshness::Fresh
     }
-}
-
-/// 現在時刻の Unix 秒（ローカルとの整合のため実時間で比較する）。
-fn now_unix_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// `YYYY-MM-DD HH:MM:SS`（ローカル時刻）を Unix 秒へ変換する。
-///
-/// `tools_cache_updated` は DB がローカルタイムゾーンで書く。TTL 比較には現在時刻もローカル基準で得た
-/// Unix 秒を使うため、ここではローカル時刻の壁時計を「そのまま」秒へ換算し、同じローカル基準の now と
-/// 引き算する（両者が同一 TZ オフセットのため差分は正しい）。DST 境界の 1 時間ずれは TTL=1h の再取得を
-/// 高々 1 回早める/遅らせるだけで実害はない（Node も `Date.parse(local)` で同等の近似）。
-fn parse_local_datetime_secs(raw: &str) -> Option<i64> {
-    let raw = raw.trim().replace('T', " ");
-    let (date, time) = raw.split_once(' ')?;
-    let mut d = date.split('-');
-    let year: i64 = d.next()?.parse().ok()?;
-    let month: i64 = d.next()?.parse().ok()?;
-    let day: i64 = d.next()?.parse().ok()?;
-    let mut t = time.split(':');
-    let hour: i64 = t.next()?.parse().ok()?;
-    let min: i64 = t.next()?.parse().ok()?;
-    let sec: i64 = t.next().unwrap_or("0").parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    // 民間暦 → 通算日数（Howard Hinnant days_from_civil）。ローカル壁時計を「UTC とみなす」秒へ。
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
 }
 
 /// MCP ツールの宣言 description を組む（Node `[MCP拡張: {name}] {desc} {confirmNote}`・1000 字切り詰め）。
@@ -692,6 +661,10 @@ impl McpProvider {
 
 #[cfg(test)]
 mod tests {
+    use jiff::tz::{Offset, TimeZone};
+    use jiff::{SignedDuration, Timestamp};
+    use yuuka_core::datetime::local_to_db;
+
     use super::*;
 
     // ── 動的ツール名の生成・衝突退避 ─────────────────────────────────────────────
@@ -798,40 +771,55 @@ mod tests {
 
     // ── キャッシュ TTL 判定 ───────────────────────────────────────────────────
 
-    #[test]
-    fn cache_missing_for_null_and_bad_dates() {
-        let now = now_unix_secs();
-        assert_eq!(cache_freshness(None, now), CacheFreshness::Missing);
-        assert_eq!(
-            cache_freshness(Some("not-a-date"), now),
-            CacheFreshness::Missing
-        );
-        assert_eq!(cache_freshness(Some(""), now), CacheFreshness::Missing);
+    /// UTC・UTC より進んだ／遅れたタイムゾーンの同じ瞬間。
+    fn now_in_zones() -> Vec<ZonedDateTime> {
+        [0, 9, -5]
+            .map(|hours| {
+                Timestamp::from_second(1_800_000_000)
+                    .unwrap()
+                    .to_zoned_datetime(TimeZone::fixed(Offset::constant(hours)))
+            })
+            .to_vec()
+    }
+
+    /// `now` から `secs` 秒ずらした時刻を、DB が書く形（ローカル時刻）にする。
+    fn db_time(now: &ZonedDateTime, secs: i64) -> String {
+        local_to_db(&now.checked_add(SignedDuration::from_secs(secs)).unwrap())
     }
 
     #[test]
-    fn cache_fresh_when_recent_stale_when_old() {
-        // 現在時刻（ローカル壁時計を Unix 秒換算した基準）から数秒前 → fresh。
-        let now = now_unix_secs();
-        let recent = secs_to_local_string(now - 10);
-        assert_eq!(
-            cache_freshness(Some(&recent), now),
-            CacheFreshness::Fresh,
-            "10 秒前は fresh: {recent}"
-        );
-        // ちょうど TTL は fresh、TTL を 1 秒でも過ぎたら stale。
+    fn cache_missing_for_null_and_bad_dates() {
+        for now in now_in_zones() {
+            for updated in [None, Some("not-a-date"), Some("")] {
+                assert_eq!(cache_freshness(updated, &now), CacheFreshness::Missing);
+            }
+        }
+    }
+
+    #[test]
+    fn cache_ttl_is_one_hour_in_any_time_zone() {
         let ttl = TOOLS_CACHE_TTL.as_secs() as i64;
-        let edge = secs_to_local_string(now - ttl);
-        assert_eq!(cache_freshness(Some(&edge), now), CacheFreshness::Fresh);
-        let old = secs_to_local_string(now - ttl - 1);
-        assert_eq!(
-            cache_freshness(Some(&old), now),
-            CacheFreshness::Stale,
-            "TTL 超過は stale: {old}"
-        );
-        // 未来の日時（時計の巻き戻し）は fresh。
-        let future = secs_to_local_string(now + 3_600);
-        assert_eq!(cache_freshness(Some(&future), now), CacheFreshness::Fresh);
+        for now in now_in_zones() {
+            for (offset, expected) in [
+                (-10, CacheFreshness::Fresh),
+                (-ttl, CacheFreshness::Fresh),
+                (-ttl - 1, CacheFreshness::Stale),
+                // 未来の日時（時計の巻き戻し）は fresh。
+                (3_600, CacheFreshness::Fresh),
+            ] {
+                let updated = db_time(&now, offset);
+                assert_eq!(
+                    cache_freshness(Some(&updated), &now),
+                    expected,
+                    "now={now} updated={updated}"
+                );
+                // `T` 区切りも受ける（Node は " " を "T" へ置換して Date.parse）。
+                assert_eq!(
+                    cache_freshness(Some(&updated.replace(' ', "T")), &now),
+                    expected
+                );
+            }
+        }
     }
 
     // ── 再取得の重複抑止・バックオフ ─────────────────────────────────────────────
@@ -897,36 +885,6 @@ mod tests {
         let now = Instant::now();
         assert!(!state.try_begin(1, now));
         assert!(state.try_begin(1, now + TOOLS_REFRESH_FAILURE_BACKOFF));
-    }
-
-    #[test]
-    fn datetime_parse_roundtrip() {
-        // parse → 文字列化 → parse が一致（換算の可逆性）。
-        let secs = 1_700_000_000;
-        let s = secs_to_local_string(secs);
-        assert_eq!(parse_local_datetime_secs(&s), Some(secs));
-        // `T` 区切りも受ける（Node は " " を "T" へ置換して Date.parse）。
-        let with_t = s.replace(' ', "T");
-        assert_eq!(parse_local_datetime_secs(&with_t), Some(secs));
-    }
-
-    /// テスト用: Unix 秒を `YYYY-MM-DD HH:MM:SS` へ（`parse_local_datetime_secs` の逆写像）。
-    fn secs_to_local_string(secs: i64) -> String {
-        let days = secs.div_euclid(86_400);
-        let rem = secs.rem_euclid(86_400);
-        let (h, mi, s) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
-        // days_from_civil の逆（civil_from_days）。
-        let z = days + 719_468;
-        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-        let y = yoe + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let year = if m <= 2 { y + 1 } else { y };
-        format!("{year:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}")
     }
 }
 

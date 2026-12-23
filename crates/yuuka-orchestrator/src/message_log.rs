@@ -699,23 +699,20 @@ pub async fn fail_orphaned_pwa_turns(db: &Db, content: &str) -> Result<usize, Db
         let written = db
             .writer
             .transaction(move |tx| {
-                let orphans = {
-                    let rows = query_all(
-                        tx,
-                        "SELECT t.user_id, t.bot_id \
-                             FROM ( \
-                               SELECT user_id, bot_id, MAX(id) AS last_id FROM message_logs \
-                               WHERE source = 'pwa' AND is_notification = 0 \
-                               GROUP BY user_id, bot_id \
-                             ) t \
-                             JOIN message_logs m ON m.id = t.last_id \
-                             WHERE m.role = 'user' \
-                             LIMIT ?1",
-                        params![ORPHAN_SWEEP_BATCH],
-                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                    )?;
-                    rows
-                };
+                let orphans = query_all(
+                    tx,
+                    "SELECT t.user_id, t.bot_id \
+                         FROM ( \
+                           SELECT user_id, bot_id, MAX(id) AS last_id FROM message_logs \
+                           WHERE source = 'pwa' AND is_notification = 0 \
+                           GROUP BY user_id, bot_id \
+                         ) t \
+                         JOIN message_logs m ON m.id = t.last_id \
+                         WHERE m.role = 'user' \
+                         LIMIT ?1",
+                    params![ORPHAN_SWEEP_BATCH],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )?;
                 for (user_id, bot_id) in &orphans {
                     insert_pwa_notice(tx, user_id, bot_id, &content)?;
                 }

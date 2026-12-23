@@ -798,8 +798,8 @@ mod tests {
     }
 
     #[test]
-    fn snowflake_and_parse_int() {
-        use super::{is_snowflake, parse_int};
+    fn snowflake_accepts_only_long_digit_strings() {
+        use super::is_snowflake;
         assert!(is_snowflake("123456"));
         assert!(!is_snowflake("12"));
         assert!(!is_snowflake("12a456"));

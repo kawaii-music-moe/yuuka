@@ -2,8 +2,8 @@
 // チャンネル指定の入力。選択ギルドのチャンネルを guild-options から引き、候補つき入力に渡す。
 // Bot 未起動・未参加で候補が引けないときは ID の手入力だけになる。
 
-import { botAttributeApi } from "$lib/api/services";
-import type { GuildOptionItem, GuildOptionsResp } from "../config/configTypes";
+import type { GuildOptionItem } from "../config/configTypes";
+import { loadGuildOptions } from "./guildOptionsCache";
 import OptionCombobox from "./OptionCombobox.svelte";
 
 interface Props {
@@ -26,9 +26,7 @@ $effect(() => {
 
 async function load(gid: string) {
 	try {
-		const res = (await botAttributeApi.guildOptions(botId, {
-			guildId: gid,
-		})) as GuildOptionsResp;
+		const res = await loadGuildOptions(botId, gid);
 		if (gid === guildId && res.success) options = res.channels ?? [];
 	} catch {
 		/* 候補なし（手入力）で継続 */

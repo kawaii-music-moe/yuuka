@@ -3,7 +3,7 @@
 // 全体管理（Admin）オーバービュー（旧 app.js: fetchAdminData 一式 + #tab-admin）。
 //
 // 移植方針:
-//   - 8 セクションを $effect で並列取得（旧 fetchAdminData の Promise.all）。
+//   - 開いたセクションに要るデータだけを取得し、取得済みは使い回す（#331）。
 //   - テーブル行は createElement 全廃 → {#each}。ロール/ステータスバッジは既存クラス再利用。
 //   - confirm()/alert() → confirmDialog / pushToast。
 //   - 自己保護（自分の行は操作ボタンを出さず「自分」表示）は旧仕様どおり currentUser.discordId で判定。
@@ -25,7 +25,8 @@ import {
 	SecretInput,
 	SecretSetMark,
 } from "$lib/components/ui";
-import { ADMIN_SECTIONS } from "$lib/managementSections";
+import { ADMIN_SECTIONS, sectionFromRoute } from "$lib/managementSections";
+import { currentRoute } from "$lib/router";
 import { currentUser } from "$lib/stores/session";
 import { pushToast, toastError } from "$lib/stores/toast";
 import AuditLogTable from "./admin/AuditLogTable.svelte";
@@ -57,77 +58,79 @@ let auditOpen = $state(false);
 
 const selfId = $derived($currentUser?.discordId ?? "");
 
-// ── 各セクション取得 ──
+// ── 各セクション取得（失敗は呼び出し側がトーストに出す） ──
 async function loadStats() {
-	try {
-		stats = (await adminApi.stats()).stats;
-	} catch (e) {
-		toastError(e);
-	}
+	stats = (await adminApi.stats()).stats;
 }
 async function loadUsers() {
-	try {
-		users = (await adminApi.users()).users ?? [];
-	} catch (e) {
-		toastError(e);
-	}
+	users = (await adminApi.users()).users ?? [];
 }
 async function loadBots() {
-	try {
-		botsList = (await adminApi.bots()).bots ?? [];
-	} catch (e) {
-		toastError(e);
-	}
+	botsList = (await adminApi.bots()).bots ?? [];
 }
 async function loadSystemSettings() {
-	try {
-		const s = await adminApi.systemSettings();
-		privacyUrl = s.privacyPolicyUrl || "";
-		termsUrl = s.termsUrl || "";
-	} catch (e) {
-		toastError(e);
-	}
+	const s = await adminApi.systemSettings();
+	privacyUrl = s.privacyPolicyUrl || "";
+	termsUrl = s.termsUrl || "";
 }
 async function loadAuditPreview() {
-	try {
-		const res = await adminApi.auditLogs({ limit: AUDIT_PREVIEW_LIMIT });
-		auditPreview = res.logs ?? [];
-	} catch (e) {
-		toastError(e);
-	}
+	const res = await adminApi.auditLogs({ limit: AUDIT_PREVIEW_LIMIT });
+	auditPreview = res.logs ?? [];
 }
 async function loadPersonas() {
-	try {
-		personas = (await personaApi.marketplace()).personas ?? [];
-	} catch (e) {
-		toastError(e);
-	}
+	personas = (await personaApi.marketplace()).personas ?? [];
 }
 async function loadBotAttrSettings() {
-	try {
-		const res = await adminApi.botAttributeSettings();
-		const byId = new Map(res.presets.map((p) => [p.id, p]));
-		presetSecretary = byId.get("secretary")?.displayName ?? "";
-		presetMcp = byId.get("mcp_assistant")?.displayName ?? "";
-		const rl = res.rate_limits ?? {};
-		rateUserMin = rl.userPerMinute ?? 5;
-		rateUserDay = rl.userPerDay ?? 100;
-		rateGuildDay = rl.guildPerDay ?? 1000;
-	} catch (e) {
-		toastError(e);
-	}
+	const res = await adminApi.botAttributeSettings();
+	const byId = new Map(res.presets.map((p) => [p.id, p]));
+	presetSecretary = byId.get("secretary")?.displayName ?? "";
+	presetMcp = byId.get("mcp_assistant")?.displayName ?? "";
+	const rl = res.rate_limits ?? {};
+	rateUserMin = rl.userPerMinute ?? 5;
+	rateUserDay = rl.userPerDay ?? 100;
+	rateGuildDay = rl.guildPerDay ?? 1000;
 }
 
-// 初回に全セクションを並列取得（旧 fetchAdminData）。
-$effect(() => {
-	void loadStats();
-	void loadUsers();
-	void loadBots();
-	void loadSystemSettings();
-	void loadAuditPreview();
-	void loadPersonas();
-	void loadBotAttrSettings();
+type Loader = () => Promise<void>;
+
+/** セクションごとに要るデータ。招待コードは InviteSection が自分で取得する。 */
+const SECTION_LOADERS: Record<string, Loader | undefined> = {
+	"default-bot": loadStats,
+	system: loadSystemSettings,
+	"bot-attributes": loadBotAttrSettings,
+	users: loadUsers,
+	moderation: loadBots,
+	personas: loadPersonas,
+	audit: loadAuditPreview,
+};
+
+// 開いているセクションに要るデータ（一覧の画面は KPI の集計）。
+const needed = $derived.by(() => {
+	const section = sectionFromRoute($currentRoute, "/admin", ADMIN_SECTIONS);
+	return section ? SECTION_LOADERS[section.key] : loadStats;
 });
+// 取得を始めたもの。失敗したら外し、次に開いたときに取り直す。
+const requested = new Set<Loader>();
+// 取得を終えたもの（失敗を含む）。終わるまでは中身を出さない（「いません」や空の入力欄が一瞬出るため）。
+let settled = $state.raw<ReadonlySet<Loader>>(new Set());
+const ready = $derived(!needed || settled.has(needed));
+
+// 見ているセクションの分だけ取得する。取得済みなら使い回す（入力途中のフォームも上書きしない）。
+$effect(() => {
+	if (needed) void ensureLoaded(needed);
+});
+
+async function ensureLoaded(load: Loader) {
+	if (requested.has(load)) return;
+	requested.add(load);
+	try {
+		await load();
+	} catch (e) {
+		requested.delete(load);
+		toastError(e);
+	}
+	settled = new Set([...settled, load]);
+}
 
 // ── ユーザー: ロール変更 / 削除 ──
 async function toggleRole(user: AdminUserView) {
@@ -163,7 +166,8 @@ async function deleteUser(user: AdminUserView) {
 		if (res.message) pushToast(res.message, "success");
 		await loadUsers();
 		await loadStats();
-		await loadBots();
+		// 利用者の Bot も消えるので、Bot の一覧は次に開いたときに取り直す。
+		requested.delete(loadBots);
 	} catch (e) {
 		toastError(e);
 	}
@@ -312,7 +316,8 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 	{/snippet}
 
 	{#snippet children(section)}
-<section id="tab-admin" class="tab-view">
+<section id="tab-admin" class="tab-view" aria-busy={!ready}>
+	{#if ready}
 	{#if section === "default-bot"}
 		<form class="admin-form-top" onsubmit={submitDefaultBotToken}>
 			<div class="form-group">
@@ -570,6 +575,7 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 				<Icon name="open_in_full" />すべて表示
 			</Button>
 		</div>
+	{/if}
 	{/if}
 </section>
 	{/snippet}

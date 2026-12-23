@@ -92,9 +92,18 @@ pub fn routes_with(
 
 // ─── GET /api/bots ───────────────────────────────────────────────────────────
 
+/// `GET /api/bots` の query。
+#[derive(Deserialize)]
+struct ListBotsQuery {
+    /// 指定すると、一覧のうちその Bot だけを返す（見えない Bot なら空）。
+    #[serde(default, rename = "botId")]
+    bot_id: Option<String>,
+}
+
 async fn list_bots(
     user: AuthenticatedUser,
     State(db): State<Db>,
+    Query(q): Query<ListBotsQuery>,
     Extension(rt): Extension<Arc<dyn BotViewRuntime>>,
     Extension(ViewCrypto(crypto)): Extension<ViewCrypto>,
 ) -> Response {
@@ -108,6 +117,7 @@ async fn list_bots(
     };
     let views: Vec<Value> = bots
         .iter()
+        .filter(|b| q.bot_id.as_deref().is_none_or(|id| id == b.id))
         .map(|b| bot_view(b, rt.as_ref(), crypto.as_deref(), &sec_name, &mcp_name))
         .collect();
     json_ok(json!({ "success": true, "bots": views }))
@@ -639,6 +649,34 @@ mod tests {
                 .0,
             StatusCode::FORBIDDEN
         );
+    }
+
+    #[tokio::test]
+    async fn list_can_be_narrowed_to_one_visible_bot() {
+        let db = seed_db();
+        db.exec(
+            "INSERT INTO bots (id, user_id, name) VALUES \
+             ('mine', 'owner', 'A'), ('mine-2', 'owner', 'B'), ('theirs', 'other', 'C')",
+        );
+        let app = TestApp::with_auth(super::routes(), auth(), db);
+        for (query, expected) in [
+            ("", vec!["mine", "mine-2"]),
+            ("?botId=mine-2", vec!["mine-2"]),
+            // 他人の Bot は、ID を指定しても見えない。
+            ("?botId=theirs", vec![]),
+        ] {
+            let res = app.get(format!("/api/bots{query}")).token("owner").await;
+            assert_eq!(res.status, StatusCode::OK);
+            let body = res.json();
+            let mut ids: Vec<&str> = body["bots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|b| b["id"].as_str())
+                .collect();
+            ids.sort_unstable();
+            assert_eq!(ids, expected, "{query}");
+        }
     }
 
     #[tokio::test]
