@@ -13,6 +13,7 @@ import {
 	Button,
 	confirmDialog,
 	EmptyState,
+	EntryActions,
 	Icon,
 	Select,
 } from "$lib/components/ui";
@@ -289,37 +290,14 @@ $effect(() => {
 						.join(rule.match_type === "all" ? " かつ " : " または ")}
 				</div>
 			</div>
-			<div class="entry-actions">
-				<button
-					type="button"
-					class="icon-plain"
-					aria-label="「{rule.name}」を編集"
-					title="編集"
-					onclick={() => edit(rule)}
-				>
-					<Icon name="edit" />
-				</button>
-				<button
-					type="button"
-					class="btn-mini"
-					class:is-on={rule.enabled}
-					aria-pressed={rule.enabled}
-					title={rule.enabled ? "クリックで無効にする" : "クリックで有効にする"}
-					disabled={busy}
-					onclick={() => toggle(rule)}
-				>
-					{rule.enabled ? "有効" : "無効"}
-				</button>
-				<button
-					type="button"
-					class="icon-plain danger"
-					aria-label="「{rule.name}」を削除"
-					title="削除"
-					onclick={() => remove(rule)}
-				>
-					<Icon name="delete" />
-				</button>
-			</div>
+			<EntryActions
+				name={rule.name}
+				enabled={rule.enabled}
+				toggleDisabled={busy}
+				onedit={() => edit(rule)}
+				ontoggle={() => toggle(rule)}
+				ondelete={() => remove(rule)}
+			/>
 		</div>
 	{:else}
 		<EmptyState icon="filter_alt" message="ルールはまだありません。すべてのメールを要約します。" />
