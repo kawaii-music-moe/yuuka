@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde_json::{json, Value};
-use yuuka_core::BotId;
+use yuuka_core::{BotId, CapabilitySet};
 use yuuka_db::context_floor;
 use yuuka_web::error::{conflict, forbidden, not_found};
 use yuuka_web::response::{json_ok, ok_message};
@@ -54,7 +54,7 @@ pub(crate) async fn overview(
 
     let mut bots = Vec::with_capacity(owned.len());
     for bot in owned {
-        let caps = repo::parse_capabilities(bot.capabilities.as_deref());
+        let caps = CapabilitySet::parse(bot.capabilities.as_deref().unwrap_or_default());
         let status = rt.lifecycle.run_status(&bot.id);
         let granted_mcp_ids = repo::list_server_ids_for_bot(db, &bot.id, user_id).await?;
         let granted_credentials = repo::list_credential_names_for_bot(db, &bot.id, user_id).await?;
@@ -183,7 +183,11 @@ pub(crate) async fn bots_clear_history(
         return Ok(forbidden("このBotへのアクセス権がありません。"));
     }
     // 汎用モード Bot は会話が owner DM コンテキスト（別キー）に保存されるため、そちらをクリアする。
-    let caps = repo::parse_capabilities(bot.as_ref().and_then(|b| b.capabilities.as_deref()));
+    let caps = CapabilitySet::parse(
+        bot.as_ref()
+            .and_then(|b| b.capabilities.as_deref())
+            .unwrap_or_default(),
+    );
     let floor_key = if repo::is_guild_assistant(&caps) {
         context_floor::bot_dm_key(user_id, &bot_id)
     } else {

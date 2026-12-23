@@ -7,12 +7,9 @@
 
 use rusqlite::params;
 use serde_json::Value;
-use yuuka_core::DbError;
+use yuuka_core::{CapabilitySet, DbError};
 use yuuka_db::{context_floor, execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
-
-/// 既知ケーパビリティ（Node `KNOWN_CAPABILITIES`・core は暗黙付与のため書かない）。
-const KNOWN_CAPABILITIES: [&str; 4] = ["persona", "memory", "mcp", "secretary"];
 
 /// Bot 1 件の統合管理ビュー（Node `BotRecord` のうち本ページで使う列のみ）。
 #[derive(Debug, Clone)]
@@ -83,26 +80,6 @@ pub struct CredentialRow {
     pub updated_at: Option<String>,
 }
 
-/// ケーパビリティ JSON をパースする（Node `parseCapabilities`）。`null`/非配列は秘書相当のフル集合へ
-/// フォールバックし、既知ケーパビリティのみを残す（順序は入力順を保つ・重複除去はしない＝
-/// 集合判定 `contains` にのみ使うため十分）。
-#[must_use]
-pub fn parse_capabilities(raw: Option<&str>) -> Vec<String> {
-    let parsed: Option<Value> = raw
-        .filter(|s| !s.is_empty())
-        .and_then(|s| serde_json::from_str(s).ok());
-    match parsed {
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(|v| v.as_str())
-            .filter(|c| KNOWN_CAPABILITIES.contains(c))
-            .map(str::to_owned)
-            .collect(),
-        // `null`・非配列・パース失敗 → 秘書相当のフル集合。
-        _ => KNOWN_CAPABILITIES.iter().map(|s| (*s).to_owned()).collect(),
-    }
-}
-
 /// `tools_cache`（JSON 配列文字列）の要素数（Node `parseToolsCache(s).length`）。非配列/壊れ/NULL は 0。
 #[must_use]
 pub fn parse_tools_len(raw: Option<&str>) -> usize {
@@ -114,8 +91,8 @@ pub fn parse_tools_len(raw: Option<&str>) -> usize {
 
 /// ケーパビリティからプリセット ID を逆引きする（Node `presetIdForCapabilities`）。
 #[must_use]
-pub fn preset_id_for(caps: &[String]) -> &'static str {
-    if caps.iter().any(|c| c == "secretary") {
+pub fn preset_id_for(caps: &CapabilitySet) -> &'static str {
+    if caps.has("secretary") {
         "secretary"
     } else {
         "mcp_assistant"
@@ -124,8 +101,8 @@ pub fn preset_id_for(caps: &[String]) -> &'static str {
 
 /// 汎用モード（ギルド常駐）Bot か（Node `isGuildAssistantBot`＝`secretary` を持たない）。
 #[must_use]
-pub fn is_guild_assistant(caps: &[String]) -> bool {
-    !caps.iter().any(|c| c == "secretary")
+pub fn is_guild_assistant(caps: &CapabilitySet) -> bool {
+    !caps.has("secretary")
 }
 
 /// Bot 1 件を引く（Node `getBotById`）。不在は `None`。
@@ -592,12 +569,13 @@ mod tests {
 
     use rusqlite::{Connection, OptionalExtension};
     use serde_json::{json, Value};
+    use yuuka_core::CapabilitySet;
 
     use super::{
         clear_context_floor, credential_exists, grant_credential_to_bot, grant_mcp_to_bot,
         is_guild_assistant, js_int, list_bot_grant_views, list_credential_names_for_bot,
-        list_server_ids_for_bot, parse_capabilities, preset_id_for, revoke_credential_from_bot,
-        revoke_mcp_from_bot, revoke_mcp_from_bot_any, set_bot_stopped,
+        list_server_ids_for_bot, preset_id_for, revoke_credential_from_bot, revoke_mcp_from_bot,
+        revoke_mcp_from_bot_any, set_bot_stopped,
     };
 
     fn fresh_db() -> (TestDb, std::path::PathBuf) {
@@ -626,28 +604,14 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_parse_and_preset() {
-        // null/空 → 秘書相当フル集合。
-        let full = parse_capabilities(None);
-        assert!(full.iter().any(|c| c == "secretary"));
+    fn preset_follows_the_secretary_capability() {
+        let full = CapabilitySet::secretary_full();
         assert_eq!(preset_id_for(&full), "secretary");
         assert!(!is_guild_assistant(&full));
 
-        // 非配列（オブジェクト）→ フル集合フォールバック。
-        assert!(parse_capabilities(Some("{\"a\":1}"))
-            .iter()
-            .any(|c| c == "secretary"));
-
-        // secretary 無し配列 → 汎用モード・未知値は捨てる。
-        let caps = parse_capabilities(Some("[\"persona\",\"mcp\",\"bogus\"]"));
-        assert_eq!(caps, vec!["persona".to_owned(), "mcp".to_owned()]);
+        let caps = CapabilitySet::parse("[\"persona\",\"mcp\"]");
         assert_eq!(preset_id_for(&caps), "mcp_assistant");
         assert!(is_guild_assistant(&caps));
-
-        // 壊れた JSON → フル集合フォールバック。
-        assert!(parse_capabilities(Some("["))
-            .iter()
-            .any(|c| c == "secretary"));
     }
 
     #[test]

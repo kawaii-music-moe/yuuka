@@ -282,7 +282,7 @@ async fn resolve_caps(
 ) -> Result<yuuka_core::CapabilitySet, yuuka_core::DbError> {
     Ok(bot_repo::get_bot(db, bot_id)
         .await?
-        .map_or_else(bot_repo::secretary_full_capabilities, |b| {
+        .map_or_else(yuuka_core::CapabilitySet::secretary_full, |b| {
             b.capability_set()
         }))
 }

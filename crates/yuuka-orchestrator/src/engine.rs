@@ -778,7 +778,7 @@ impl ChatEngine {
         let caps = match &bot_row {
             _ if is_system_bot => CapabilitySet::from_granted(Vec::new()),
             Some(bot) => bot.capability_set(),
-            None => bot_repo::secretary_full_capabilities(),
+            None => CapabilitySet::secretary_full(),
         };
 
         // 6. FC ループ（tools 往復・完了是正・max iterations は crate 内で処理）。秘書経路のツールカタログ。

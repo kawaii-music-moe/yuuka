@@ -1,7 +1,7 @@
 //! Bot プリセット/ケーパビリティ解決サービス（Node `services/botCapabilities.ts`）。
 //!
 //! Bot 単位の capabilities（JSON 配列）とプリセット（内部 ID 固定・表示名は管理ページから変更可）を扱う。
-//! capabilities のパース（不正値→秘書相当フォールバック）は [`crate::bot_repo::parse_capabilities`] に既存の
+//! capabilities のパース（不正値→秘書相当フォールバック）は [`CapabilitySet::parse`] に既存の
 //! ため本モジュールはプリセット定義・逆引き・適用・表示名（`system_settings` 上書き）を担う。
 //! Node のインメモリキャッシュは持たない（capabilities は都度 `bots` 行から解決するため不要）。
 
