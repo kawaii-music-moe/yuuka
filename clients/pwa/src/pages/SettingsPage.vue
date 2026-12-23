@@ -12,6 +12,7 @@ import ContentSection from "@/components/ContentSection.vue";
 import FormField from "@/components/FormField.vue";
 import PageState from "@/components/PageState.vue";
 import PageTitle from "@/components/PageTitle.vue";
+import PushSettings from "@/components/PushSettings.vue";
 import UiButton from "@/components/UiButton.vue";
 import { useAsyncState } from "@/composables/useAsyncState";
 import { useSavedNotice } from "@/composables/useSavedNotice";
@@ -84,6 +85,7 @@ async function authorize() {
         </div>
         <p class="hint">管理画面の「あなたの設定 › AI モデル」と同じ設定です。秘書の Bot はこのモデルで応答します。</p>
       </ContentSection>
+      <PushSettings />
       <ContentSection title="共有ノート">
         <div class="integration">
           <div>

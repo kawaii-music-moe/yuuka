@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, watch } from "vue";
 import { useRoute } from "vue-router";
 import { logout, type SessionUser } from "../api/auth";
 import { buildLoginUrl } from "../api/loginRedirect";
+import { disableOnThisDevice } from "../api/push";
 import AgentSelect from "./AgentSelect.vue";
 import AppIcon from "./AppIcon.vue";
 
@@ -30,6 +31,8 @@ watch(
 
 async function handleLogout() {
 	try {
+		// ログアウトした端末に通知が届き続けないよう、先に登録を外す（ログアウト後は API を呼べない）。
+		await disableOnThisDevice().catch(() => {});
 		await logout();
 	} catch {
 		// セッションが既に切れている場合でも、ログイン画面へは戻す。

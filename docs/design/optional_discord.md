@@ -108,7 +108,7 @@ CREATE UNIQUE INDEX idx_users_oidc ON users(oidc_issuer, oidc_sub) WHERE oidc_su
 ### 6.1 通知（`yuuka-services::Notifier`）
 
 - `NotifyTarget` に `Web` を足す。ユーザー既定（`users.notify_target_type`）の選択肢にも `web` を加える。
-- 新設の `WebNotifier` は、アプリ内通知テーブル（`notifications`）へ保存し、接続中の WS（`/ws/chat`）へ配信する。PWA の Web Push は今回の範囲外（[#277](https://github.com/kawaii-music-moe/yuuka/issues/277)）。
+- 新設の `WebNotifier` は、アプリ内通知テーブル（`notifications`）へ保存し、接続中の WS（`/ws/chat`）へ配信する。PWA の Web Push は [#277](https://github.com/kawaii-music-moe/yuuka/issues/277) で追加した（[web_push.md](web_push.md)）。
 - `DefaultTargetNotifier` の解決規則:
   - 既定が `dm`/`channel` で Discord 連携済み、かつ Discord Bot が稼働中 → Discord へ送る。
   - それ以外 → Web へ送る（現行の「配信できなければ pending のまま再試行」をやめ、Web に落とす）。
@@ -156,4 +156,4 @@ Discord Bot（`yuuka-discord`）を起動しない構成も正式にサポート
 - `REGISTRATION_MODE` の既定は **`invite`**。
 - Discord 連携の衝突（その Discord ID が別ユーザーに連携済み）は、**統合せずエラーにする**。後付け連携（§5）でも、ログイン時の自動連携（§4.1-5）でも同じ扱い。
 - 連携の解除は、**OIDC の紐付け（`oidc_sub`）があれば許可する**。Discord ID を前提にした機能は、解除と同時に止まる（§6.2）。
-- Web Push（PWA）は**今回の範囲に含めない**。[#277](https://github.com/kawaii-music-moe/yuuka/issues/277) で扱う。
+- Web Push（PWA）は**今回の範囲に含めない**。[#277](https://github.com/kawaii-music-moe/yuuka/issues/277) で扱う（その後に実装。[web_push.md](web_push.md)）。

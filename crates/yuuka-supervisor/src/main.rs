@@ -192,6 +192,8 @@ async fn run() -> Result<(), String> {
         .unwrap_or_default();
     // 4.55) Android アプリを FCM（Google Play 開発者サービス）で起こす。設定が無ければ端末へは届かない。
     init_fcm(&cfg, &db, &http_client).await;
+    // 4.56) PWA へのプッシュ通知（Web Push）。設定は要らない（鍵は初回起動時に作って DB に保存する）。
+    init_web_push(&db, crypto.as_deref(), &public_base).await;
     // Google OAuth/Calendar クライアント（A3・reqwest）。暗号鍵 + GOOGLE_CLIENT_ID/SECRET があれば
     // GoogleHttpClient、無ければ Null へ縮退する。ChatEngine の systemInstruction（連携カレンダー一覧・
     // P2-E-2）と settings/integrated ルートで同一 Arc を共有するため、ツールレジストリ（予定の Google 同期）・ChatEngine 構築前にここで 1 度だけ生成する。
@@ -906,6 +908,18 @@ async fn init_fcm(cfg: &Config, db: &Db, http: &reqwest::Client) {
         Err(e) => {
             tracing::warn!(error = %e, "FCM を使えません（Android アプリへ通知を届けません）")
         }
+    }
+}
+
+/// PWA へのプッシュ通知（Web Push）を使えるようにする。失敗しても起動は止めない（PWA へ届かないだけ）。
+async fn init_web_push(db: &Db, crypto: Option<&SystemCrypto>, public_base: &str) {
+    let Some(crypto) = crypto else {
+        tracing::warn!("暗号鍵が無いため、PWA へのプッシュ通知を使えません");
+        return;
+    };
+    match yuuka_device::web_push::init(db.clone(), crypto, public_base).await {
+        Ok(()) => tracing::info!("PWA へのプッシュ通知（Web Push）を使えます"),
+        Err(e) => tracing::warn!(error = %e, "PWA へのプッシュ通知を使えません"),
     }
 }
 

@@ -135,6 +135,15 @@ const chatMessages: ChatMessage[] = [
 const chatDelayMs = Number(process.env.MOCK_CHAT_DELAY_MS ?? 2500);
 // 同一ユーザーの同時ターンは 409（本番の InFlightTurns と同じ挙動）。
 let turnInFlight = false;
+// プッシュ通知の登録と設定。モックは送信しないので、公開鍵は形だけ正しい固定値（P-256 の基点）にする。
+const push = {
+	publicKey:
+		"BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+	enabled: true,
+	hideContent: false,
+	discordLinked: false,
+	endpoints: [] as string[],
+};
 // 応答を返すタイマー（送信の取り消しで止める）。
 let pendingTurn: ReturnType<typeof setTimeout> | undefined;
 
@@ -471,6 +480,22 @@ createServer(async (req, res) => {
 			success: true,
 			user: { discordId: "admin", username: "admin", role: "admin" },
 		});
+	}
+	if (url.pathname === "/api/me/push-subscriptions") {
+		const body = req.method === "GET" ? {} : await read(req);
+		if (req.method === "POST")
+			push.endpoints = [...new Set([...push.endpoints, body.endpoint])];
+		if (req.method === "DELETE")
+			push.endpoints = push.endpoints.filter(
+				(endpoint) => !body.all && endpoint !== body.endpoint,
+			);
+		return json(res, { success: true, ...push });
+	}
+	if (req.method === "PUT" && url.pathname === "/api/me/push-settings") {
+		const body = await read(req);
+		push.enabled = body.enabled ?? push.enabled;
+		push.hideContent = body.hideContent ?? push.hideContent;
+		return json(res, { success: true });
 	}
 	// The administration application verifies that the system bot already has a
 	// token immediately after an admin signs in. The mock represents a ready-to-

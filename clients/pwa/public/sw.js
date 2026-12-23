@@ -126,6 +126,89 @@ function isOk(response) {
 	return response.ok;
 }
 
+// ── プッシュ通知（Web Push・docs/design/web_push.md） ──
+
+/** サーバーが送る JSON（`crates/yuuka-device/src/web_push`）を、通知の題名と中身にする。 */
+function notificationFrom(text) {
+	let data;
+	try {
+		data = JSON.parse(text);
+	} catch {
+		// 読めなくても通知は必ず出す（出さないとブラウザが購読を取り消すことがある）。
+	}
+	const textOf = (value) =>
+		typeof value === "string" && value ? value : undefined;
+	const agent = textOf(data?.agent);
+	return {
+		title: textOf(data?.title) ?? "Yuuka",
+		options: {
+			body: textOf(data?.body) ?? "新しいお知らせがあります。",
+			tag: textOf(data?.tag),
+			data: {
+				url: agent ? `/chat?agent=${encodeURIComponent(agent)}` : "/chat",
+			},
+		},
+	};
+}
+
+/** 開いている PWA があればその画面で、無ければ新しい画面で開く。 */
+async function openFromNotification(url) {
+	const windows = await self.clients.matchAll({
+		type: "window",
+		includeUncontrolled: true,
+	});
+	const client = windows.find(
+		(window) => !isAdminPath(new URL(window.url).pathname),
+	);
+	if (!client) return self.clients.openWindow(url);
+	// 書きかけの入力を消さないよう、読み込み直さずに画面の移動だけを頼む（src/main.ts が受け取る）。
+	client.postMessage({ type: "open-notification", url });
+	return client.focus();
+}
+
+function sendSubscription(method, body) {
+	return fetch("/api/me/push-subscriptions", {
+		method,
+		credentials: "include",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+	});
+}
+
+/** ブラウザが購読を取り替えたら、新しい宛先をサーバーに登録し直す。 */
+async function renewSubscription(previous, renewed) {
+	const applicationServerKey = previous?.options?.applicationServerKey;
+	const next =
+		renewed ??
+		(applicationServerKey
+			? await self.registration.pushManager.subscribe({
+					userVisibleOnly: true,
+					applicationServerKey,
+				})
+			: undefined);
+	if (next) await sendSubscription("POST", next);
+	if (previous)
+		await sendSubscription("DELETE", { endpoint: previous.endpoint });
+}
+
+self.addEventListener("push", (event) => {
+	const { title, options } = notificationFrom(event.data?.text() ?? "");
+	event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener("notificationclick", (event) => {
+	event.notification.close();
+	event.waitUntil(
+		openFromNotification(event.notification.data?.url ?? "/chat"),
+	);
+});
+
+self.addEventListener("pushsubscriptionchange", (event) => {
+	event.waitUntil(
+		renewSubscription(event.oldSubscription, event.newSubscription),
+	);
+});
+
 self.addEventListener("fetch", (event) => {
 	const { request } = event;
 	const url = new URL(request.url);

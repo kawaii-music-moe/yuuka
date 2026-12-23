@@ -28,6 +28,17 @@ export function selectAgent(id: string) {
 	else removeStorage(STORAGE_KEY);
 }
 
+/**
+ * 通知のリンクなど、画面の外から渡された ID のエージェントを選ぶ。一覧を取ったあとなら、一覧に無いものは
+ * 選ばない（取る前なら選んでおき、`refreshAgents` が確かめる）。
+ */
+export function selectKnownAgent(id: string) {
+	if (!id || id === SYSTEM_AGENT_ID) return;
+	if (agents.value.length && !agents.value.some((agent) => agent.id === id))
+		return;
+	selectAgent(id);
+}
+
 /** `/api/client/*` のパスに選択中エージェントの `botId` を付ける。 */
 export function withSelectedAgent(path: string): string {
 	return `${path}${path.includes("?") ? "&" : "?"}botId=${encodeURIComponent(selectedAgentId.value)}`;
