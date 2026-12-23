@@ -1,6 +1,7 @@
 /**
  * 声のサンプル（参照音声）の前処理。上流 `DACVAECodec.encode_waveform` の参照音声の扱いに合わせる:
- * モノラル化 → 48 kHz → 長さの上限で切る → 積分ラウドネスを -16 LUFS にそろえる → ピークを 1 以下にする。
+ * 長さの上限で切る → 積分ラウドネスを -16 LUFS にそろえる → ピークを 1 以下にする。その前のモノラル化と
+ * 48 kHz への変換は、送る側（管理画面の `voiceSample.ts`）で済ませてある。
  *
  * ラウドネスは audiotools（pyloudnorm 由来）の ITU-R BS.1770-4 実装の移植: K 特性フィルタ（2 段の
  * 双二次）、0.4 秒ブロック・75% 重ね、-70 LUFS の絶対ゲートと -10 LU の相対ゲート、0.5 秒未満は
@@ -86,15 +87,6 @@ export function integratedLoudness(
 	const relative = loud(gatedMean(-70)) - 10;
 	const lufs = loud(gatedMean(relative));
 	return Number.isFinite(lufs) ? Math.max(lufs, MIN_LOUDNESS) : MIN_LOUDNESS;
-}
-
-/** 複数チャンネルを平均してモノラルにする（上流は `mean(dim=channel)`）。 */
-export function downmix(channels: Float32Array[]): Float32Array {
-	if (channels.length === 1) return channels[0];
-	const out = new Float32Array(channels[0].length);
-	for (const ch of channels)
-		for (let i = 0; i < out.length; i++) out[i] += ch[i] / channels.length;
-	return out;
 }
 
 /** 48 kHz モノラルの参照音声を、エンコーダに渡す形にする（長さの上限・ラウドネス・ピーク）。 */

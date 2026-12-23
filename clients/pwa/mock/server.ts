@@ -572,10 +572,6 @@ createServer(async (req, res) => {
 		}
 		return json(res, settings);
 	}
-	if (req.method === "POST" && apiPath === "/api/integrations/google/authorize")
-		return json(res, {
-			authorizationUrl: "https://example.com/google-authorize",
-		});
 	if (apiPath === "/api/shared-note") {
 		if (req.method === "PUT")
 			note = {
