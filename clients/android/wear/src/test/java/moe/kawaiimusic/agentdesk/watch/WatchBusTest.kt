@@ -1,5 +1,7 @@
 package moe.kawaiimusic.agentdesk.watch
 
+import moe.kawaiimusic.agentdesk.wear.WatchChatReply
+import moe.kawaiimusic.agentdesk.wear.WatchChatStatus
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test

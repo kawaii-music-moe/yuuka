@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import moe.kawaiimusic.agentdesk.wear.CAPABILITY_PHONE
 import java.util.concurrent.atomic.AtomicInteger
 
 /** スマホのアプリ（[CAPABILITY_PHONE] を名乗る端末）へメッセージを送る。 */

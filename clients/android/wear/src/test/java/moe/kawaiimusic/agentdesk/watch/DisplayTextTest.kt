@@ -1,5 +1,8 @@
 package moe.kawaiimusic.agentdesk.watch
 
+import moe.kawaiimusic.agentdesk.wear.PhoneStatus
+import moe.kawaiimusic.agentdesk.wear.WatchAlarm
+import moe.kawaiimusic.agentdesk.wear.WatchChatStatus
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

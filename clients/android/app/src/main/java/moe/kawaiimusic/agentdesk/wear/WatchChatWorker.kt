@@ -40,7 +40,7 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork(): Result {
         val nodeId = inputData.getString(KEY_NODE) ?: return Result.failure()
         val request = inputData.getString(KEY_REQUEST)
-            ?.let { WatchLink.decode(WatchChatRequest.serializer(), it.toByteArray(Charsets.UTF_8)) }
+            ?.let { WearCodec.decodeText(WatchChatRequest.serializer(), it) }
             ?: return Result.failure()
 
         suspend fun fail(message: String): Result {
@@ -93,7 +93,7 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 text = reply.content.take(MAX_TEXT_CHARS),
                 speech = speechSentences(reply.content).joinToString("").take(MAX_SPEECH_CHARS),
             )
-            val delivered = WatchLink.send(applicationContext, nodeId, WearPaths.CHAT_REPLY, WatchLink.encode(WatchChatReply.serializer(), payload))
+            val delivered = WatchLink.send(applicationContext, nodeId, WearPaths.CHAT_REPLY, WearCodec.encode(WatchChatReply.serializer(), payload))
             // 時計に届けられなかった（離れた・電源が切れた）ときは、スマホの通知で読めるようにする。
             if (delivered) return Result.success()
         }
@@ -102,7 +102,7 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
     }
 
     private suspend fun sendStatus(nodeId: String, status: WatchChatStatus) {
-        WatchLink.send(applicationContext, nodeId, WearPaths.CHAT_STATUS, WatchLink.encode(WatchChatStatus.serializer(), status))
+        WatchLink.send(applicationContext, nodeId, WearPaths.CHAT_STATUS, WearCodec.encode(WatchChatStatus.serializer(), status))
     }
 
     /** Android 11 以前で急ぎの作業を前景サービスとして動かすときの表示。 */
@@ -132,7 +132,7 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
         /** 時計からの指示を受け付ける（同じ `requestId` の二重送信は 1 回にまとめる）。 */
         fun enqueue(context: Context, nodeId: String, request: WatchChatRequest) {
-            val json = String(WatchLink.encode(WatchChatRequest.serializer(), request), Charsets.UTF_8)
+            val json = WearCodec.encodeText(WatchChatRequest.serializer(), request)
             val work = OneTimeWorkRequestBuilder<WatchChatWorker>()
                 .setInputData(workDataOf(KEY_NODE to nodeId, KEY_REQUEST to json))
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)

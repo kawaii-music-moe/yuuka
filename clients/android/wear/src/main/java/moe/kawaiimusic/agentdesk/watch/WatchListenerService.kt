@@ -2,6 +2,13 @@ package moe.kawaiimusic.agentdesk.watch
 
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.WearableListenerService
+import moe.kawaiimusic.agentdesk.wear.PhoneStatus
+import moe.kawaiimusic.agentdesk.wear.WatchAlarm
+import moe.kawaiimusic.agentdesk.wear.WatchAlarmRef
+import moe.kawaiimusic.agentdesk.wear.WatchChatReply
+import moe.kawaiimusic.agentdesk.wear.WatchChatStatus
+import moe.kawaiimusic.agentdesk.wear.WearCodec
+import moe.kawaiimusic.agentdesk.wear.WearPaths
 
 /**
  * スマホのアプリからのメッセージを受ける（アプリが動いていなくても Google Play 開発者サービスが起こす）。
@@ -11,11 +18,11 @@ class WatchListenerService : WearableListenerService() {
     override fun onMessageReceived(event: MessageEvent) {
         val data = event.data
         when (event.path) {
-            WearPaths.ALARM_RING -> decode(WatchAlarm.serializer(), data)?.let { WatchAlarms.start(this, it) }
-            WearPaths.ALARM_STOPPED -> decode(WatchAlarmRef.serializer(), data)?.let { WatchAlarms.stopped(this, it.id) }
-            WearPaths.STATUS -> decode(PhoneStatus.serializer(), data)?.let(WatchBus::setPhone)
-            WearPaths.CHAT_STATUS -> decode(WatchChatStatus.serializer(), data)?.let { onChat(ChatIncoming.Status(it)) }
-            WearPaths.CHAT_REPLY -> decode(WatchChatReply.serializer(), data)?.let { onChat(ChatIncoming.Reply(it)) }
+            WearPaths.ALARM_RING -> WearCodec.decode(WatchAlarm.serializer(), data)?.let { WatchAlarms.start(this, it) }
+            WearPaths.ALARM_STOPPED -> WearCodec.decode(WatchAlarmRef.serializer(), data)?.let { WatchAlarms.stopped(this, it.id) }
+            WearPaths.STATUS -> WearCodec.decode(PhoneStatus.serializer(), data)?.let(WatchBus::setPhone)
+            WearPaths.CHAT_STATUS -> WearCodec.decode(WatchChatStatus.serializer(), data)?.let { onChat(ChatIncoming.Status(it)) }
+            WearPaths.CHAT_REPLY -> WearCodec.decode(WatchChatReply.serializer(), data)?.let { onChat(ChatIncoming.Reply(it)) }
         }
     }
 

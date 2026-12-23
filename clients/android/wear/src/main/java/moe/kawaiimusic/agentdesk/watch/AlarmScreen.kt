@@ -22,6 +22,7 @@ import androidx.wear.compose.material.ButtonDefaults
 import androidx.wear.compose.material.Icon
 import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Text
+import moe.kawaiimusic.agentdesk.wear.WatchAlarm
 
 /** 鳴っているアラームの時刻・名前と、「スヌーズ」「停止」のボタン。 */
 @Composable

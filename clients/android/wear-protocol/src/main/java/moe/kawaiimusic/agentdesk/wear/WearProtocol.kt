@@ -3,8 +3,11 @@ package moe.kawaiimusic.agentdesk.wear
 import kotlinx.serialization.Serializable
 
 /*
- * スマホと時計（clients/android/wear）の間のメッセージ（Wearable Data Layer の MessageClient・本文は JSON）。
- * 時計側の wear/src/main/java/moe/kawaiimusic/agentdesk/watch/WearProtocol.kt と同じ内容に揃えること。
+ * スマホ（clients/android/app）と時計（clients/android/wear）の間のメッセージ（Wearable Data Layer の
+ * MessageClient・本文は JSON）。このソースは 1 つで、両方のアプリがそのままコンパイルする（各 build.gradle.kts の sourceSets）。
+ *
+ * スマホと時計のアプリは別々に更新されるので、片方が古いままでも通じるように変える（項目を足すときは既定値を付け、
+ * 今ある項目とパスの名前は変えない）。
  *
  * Data Layer は同じパッケージ名・同じ署名鍵のアプリ同士でしか届かないので、受け取ったメッセージは
  * 自分の時計アプリからのものとして扱ってよい。時計はトークンを持たず、サーバーとのやり取りはすべてスマホが行う。
@@ -38,7 +41,7 @@ object WearPaths {
     const val ALARM_SNOOZE = "/yuuka/alarm/snooze"
 }
 
-/** スマホのアプリが Data Layer で名乗る機能名（res/values/wear.xml）。 */
+/** スマホのアプリが Data Layer で名乗る機能名（app/src/main/res/values/wear.xml）。 */
 const val CAPABILITY_PHONE = "yuuka_phone"
 
 /** 時計のアプリが名乗る機能名（wear/src/main/res/values/wear.xml）。 */

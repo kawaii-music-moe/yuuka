@@ -6,6 +6,10 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import moe.kawaiimusic.agentdesk.wear.PhoneStatus
+import moe.kawaiimusic.agentdesk.wear.WatchChatReply
+import moe.kawaiimusic.agentdesk.wear.WatchChatRequest
+import moe.kawaiimusic.agentdesk.wear.WatchChatStatus
 import java.util.Collections
 
 /** スマホから届いたチャットの知らせ。 */
