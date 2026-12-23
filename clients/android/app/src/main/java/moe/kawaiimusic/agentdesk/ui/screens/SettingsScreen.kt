@@ -21,7 +21,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.AgentSettings
@@ -37,6 +36,7 @@ import moe.kawaiimusic.agentdesk.ui.components.SelectField
 import moe.kawaiimusic.agentdesk.ui.components.openInBrowser
 import moe.kawaiimusic.agentdesk.ui.components.rememberSavedNotice
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
+import moe.kawaiimusic.agentdesk.util.attempt
 
 @Composable
 fun SettingsScreen(gateway: AgentGateway, onOpenNotes: () -> Unit) {
@@ -50,11 +50,7 @@ fun SettingsScreen(gateway: AgentGateway, onOpenNotes: () -> Unit) {
 
     LaunchedEffect(Unit) {
         try {
-            settings = gateway.getSettings()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            error = "設定を取得できません。"
+            attempt(onFailure = { error = "設定を取得できません。" }) { settings = gateway.getSettings() }
         } finally {
             loading = false
         }
@@ -64,25 +60,17 @@ fun SettingsScreen(gateway: AgentGateway, onOpenNotes: () -> Unit) {
         val current = settings ?: return
         saveError = ""
         scope.launch {
-            try {
+            attempt(onFailure = { saveError = "設定を保存できませんでした。もう一度お試しください。" }) {
                 settings = gateway.saveSettings(current)
                 saved.show()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                saveError = "設定を保存できませんでした。もう一度お試しください。"
             }
         }
     }
 
     fun authorize() {
         scope.launch {
-            try {
+            attempt(onFailure = { saveError = "Google 連携を開始できませんでした。" }) {
                 openInBrowser(context, gateway.startGoogleAuthorization())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                saveError = "Google 連携を開始できませんでした。"
             }
         }
     }
@@ -154,12 +142,8 @@ private fun AppUpdateSection() {
     fun check() {
         state = UpdateState.Checking
         scope.launch {
-            state = try {
+            state = attempt(onFailure = { UpdateState.Failed("更新を確認できませんでした。") }) {
                 updater.fetchLatest()?.let { UpdateState.Ready(it) } ?: UpdateState.Unavailable
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                UpdateState.Failed("更新を確認できませんでした。")
             }
         }
     }
@@ -172,14 +156,10 @@ private fun AppUpdateSection() {
         }
         state = UpdateState.Downloading(info, 0f)
         scope.launch {
-            try {
+            attempt(onFailure = { state = UpdateState.Failed("ダウンロードできませんでした。もう一度お試しください。") }) {
                 val apk = updater.download { p -> state = UpdateState.Downloading(info, p) }
                 state = UpdateState.Ready(info)
                 context.startActivity(updater.installIntent(apk))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                state = UpdateState.Failed("ダウンロードできませんでした。もう一度お試しください。")
             }
         }
     }

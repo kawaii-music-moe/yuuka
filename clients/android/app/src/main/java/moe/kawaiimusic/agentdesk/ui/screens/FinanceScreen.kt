@@ -1,8 +1,5 @@
 package moe.kawaiimusic.agentdesk.ui.screens
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,20 +9,16 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -41,25 +34,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
-import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import moe.kawaiimusic.agentdesk.data.AgentGateway
-import moe.kawaiimusic.agentdesk.data.ApiException
 import moe.kawaiimusic.agentdesk.data.FinanceSummary
-import moe.kawaiimusic.agentdesk.data.ReceiptDraft
 import moe.kawaiimusic.agentdesk.data.Transaction
 import moe.kawaiimusic.agentdesk.data.TransactionInput
 import moe.kawaiimusic.agentdesk.data.TransactionKind
@@ -73,13 +58,11 @@ import moe.kawaiimusic.agentdesk.ui.components.SectionTitle
 import moe.kawaiimusic.agentdesk.ui.components.SelectField
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 import moe.kawaiimusic.agentdesk.util.EXPENSE_CATEGORIES
-import moe.kawaiimusic.agentdesk.util.RECEIPT_MIME_TYPES
 import moe.kawaiimusic.agentdesk.util.applyReceiptDraft
-import moe.kawaiimusic.agentdesk.util.describeLocalFile
+import moe.kawaiimusic.agentdesk.util.attempt
 import moe.kawaiimusic.agentdesk.util.localDateKey
 import moe.kawaiimusic.agentdesk.util.localMonthKey
 import moe.kawaiimusic.agentdesk.util.monthLabel
-import moe.kawaiimusic.agentdesk.util.prepareReceiptImage
 import moe.kawaiimusic.agentdesk.util.transactionFormErrors
 import moe.kawaiimusic.agentdesk.util.yen
 
@@ -108,17 +91,15 @@ fun FinanceScreen(gateway: AgentGateway) {
     LaunchedEffect(month, reload) {
         loading = true
         try {
-            coroutineScope {
-                val key = localMonthKey(month)
-                val s = async { gateway.getFinanceSummary(key) }
-                val t = async { gateway.listTransactions(key) }
-                summary = s.await()
-                transactions = t.await()
+            attempt(onFailure = { error = "家計データを取得できません。" }) {
+                coroutineScope {
+                    val key = localMonthKey(month)
+                    val s = async { gateway.getFinanceSummary(key) }
+                    val t = async { gateway.listTransactions(key) }
+                    summary = s.await()
+                    transactions = t.await()
+                }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            error = "家計データを取得できません。"
         } finally {
             loading = false
         }
@@ -133,16 +114,12 @@ fun FinanceScreen(gateway: AgentGateway) {
         }
         addError = ""
         scope.launch {
-            try {
+            attempt(onFailure = { addError = "取引を登録できませんでした。もう一度お試しください。" }) {
                 gateway.createTransaction(form)
                 reload++
                 description = ""
                 amountText = ""
                 receiptFilled = false
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                addError = "取引を登録できませんでした。もう一度お試しください。"
             }
         }
     }
@@ -228,78 +205,6 @@ fun FinanceScreen(gateway: AgentGateway) {
         }
     }
     AlertModal(validationError, onDismiss = { validationError = "" })
-}
-
-/** レシート画像を選ぶ（撮る）と読み取り、下書きを返す（登録はしない）。`filled` の間は「入力しました」の案内を出す。 */
-@Composable
-private fun ReceiptScanner(gateway: AgentGateway, filled: Boolean, onScanned: (ReceiptDraft) -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var scanning by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-    var photoUri by rememberSaveable { mutableStateOf<String?>(null) }
-
-    fun scan(uri: Uri) {
-        val file = describeLocalFile(context.contentResolver, uri)
-        // 拡張子だけで形式が分からない端末もあるため、画像以外と判定できたときだけ断り、残りはサーバーの判定に任せる。
-        if (file.mimeType.startsWith("image/") && file.mimeType.lowercase() !in RECEIPT_MIME_TYPES) {
-            error = "PNG・JPEG・WebP・HEIC・GIF の画像を選んでください。"
-            return
-        }
-        scanning = true
-        error = ""
-        scope.launch {
-            try {
-                val image = withContext(Dispatchers.IO) { prepareReceiptImage(context.contentResolver, file) }
-                onScanned(gateway.scanReceipt(image))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = (e as? ApiException)?.serverMessage ?: "レシートを読み取れませんでした。もう一度お試しください。"
-            } finally {
-                scanning = false
-            }
-        }
-    }
-
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) scan(uri) }
-    val capture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val uri = photoUri
-        if (ok && uri != null) scan(Uri.parse(uri))
-    }
-
-    fun takePhoto() {
-        val dir = File(context.cacheDir, "receipts").apply { mkdirs() }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", File(dir, "receipt-${System.currentTimeMillis()}.jpg"))
-        photoUri = uri.toString()
-        capture.launch(uri)
-    }
-
-    Column(
-        Modifier
-            .padding(top = 24.dp)
-            .fillMaxWidth()
-            .border(1.dp, AgentColors.Line, RoundedCornerShape(4.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text("レシートから記録", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-        Text("レシートの写真を選ぶと、読み取った内容を下の入力欄に入れます。", fontSize = 12.sp, color = AgentColors.TextMedium)
-        when {
-            error.isNotEmpty() -> ErrorText(error)
-            filled -> Text("読み取った内容を下の欄に入力しました。確認・修正してから「登録」を押してください。", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { pick.launch("image/*") }, enabled = !scanning) {
-                Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text(if (scanning) "読み取り中…" else "レシート画像を選択", modifier = Modifier.padding(start = 4.dp))
-            }
-            OutlinedButton(onClick = ::takePhoto, enabled = !scanning) {
-                Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("撮影する", modifier = Modifier.padding(start = 4.dp))
-            }
-        }
-    }
 }
 
 @Composable
