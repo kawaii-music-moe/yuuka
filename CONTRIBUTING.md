@@ -62,14 +62,20 @@ git worktree add .claude/worktrees/something -b fix/something origin/develop
 
 検証は [ci.yml](.github/workflows/ci.yml) に統合しました。develop / main 向けの全 PR（ドキュメントのみも含む）と両ブランチへの push で動きます。PR では先端だけでなく、ベースブランチとの仮マージコミットを検証します。開発速度を優先し、CI はコンパイルを伴わない軽量な検証だけを行います（数分で終わる想定）。
 
-| 対象 | 毎回実施する検証 |
-|---|---|
-| Rust workspace / デスクトップ | fmt、cargo-deny |
-| 管理画面 | 型検査、lint、テスト |
-| PWA | 型検査、テスト |
-| dev スクリプト | 既存テスト |
-| DB / 添付スキーマ | verify-sd07.py、verify-r13.mjs |
-| 検証制御 | 共通ランナーとゲートの回帰テスト |
+develop への PR では、変更したファイルに関係する検証だけを実行します。develop / main への push と main への PR では全部実行します。
+
+| 対象 | 検証 | develop への PR で実行する条件 |
+|---|---|---|
+| Rust workspace / デスクトップ | fmt | `crates/`・`xtask/`・`clients/desktop/`・ルートの Cargo ファイル |
+| 依存ポリシー | cargo-deny | ルートの `Cargo.lock`・ワークスペースの `Cargo.toml`・`deny.toml` |
+| 管理画面 | 型検査、テスト | `frontend/` |
+| リポジトリ全体 | Biome の lint | JS / TS / JSON / CSS / HTML / Vue / Svelte など（場所を問わない） |
+| PWA | 型検査、テスト | `clients/pwa/` |
+| dev スクリプト | 既存テスト | 下記の「全部実行」に当たる変更 |
+| DB / 添付スキーマ | verify-sd07.py、verify-r13.mjs | `crates/yuuka-db/`・`*.sql` |
+| 検証制御 | 共通ランナー・ゲート・変更判定の回帰テスト | 毎回 |
+
+`clients/android/`・`docs/`・`*.md` には CI の検証がありません。これらにも上の表にも当てはまらないファイル（`.github/`・`scripts/`・ルートの `package.json` など）が一つでもあれば、全部実行します。判定は [scripts/ci-scope.sh](scripts/ci-scope.sh) にあり、結果は実行サマリーに出ます。CI のステップを足すときは、ここも更新してください。
 
 Rust の clippy / test / build、デスクトップと Android のビルド・テスト、管理画面と PWA の本番ビルドは CI では実行しません。PR マージ後に develop で `scripts/run-build.sh` 経由で確認し、壊れていたら速やかに修正 PR を出してください。Windows 固有コード・GUI 操作、実サービス連携、本番 release 最適化もこの CI の保証範囲外です。CI に本番の秘密情報を渡さず、デプロイや本番DBの更新も行いません。
 
