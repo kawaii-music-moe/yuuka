@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { onMounted, type Ref, ref, watch } from "vue";
 import {
 	agentGateway,
 	type TimelineDay,
@@ -100,61 +100,70 @@ function openRecord() {
 	recordOpen.value = true;
 }
 
-async function savePlan(plan: TimelinePlanInput) {
+/** 保存して、フォーム（`open`）を閉じてその日を読み直す。失敗したら開いたまま、フォームに理由を出す。 */
+async function submit(
+	open: Ref<boolean>,
+	action: () => Promise<unknown>,
+	failureMessage: (cause: unknown) => string,
+) {
 	saving.value = true;
 	saveError.value = "";
 	try {
-		if (editing.value)
-			await agentGateway.updateTimelinePlan(editing.value.id, plan);
-		else await agentGateway.addTimelinePlan(plan);
-		planOpen.value = false;
+		await action();
+		open.value = false;
 		await loadDay();
 	} catch (cause) {
-		saveError.value = describe(cause, "計画を保存できませんでした。");
+		saveError.value = failureMessage(cause);
 	} finally {
 		saving.value = false;
 	}
 }
 
-async function saveRecord(form: TimelineRecordForm) {
-	saving.value = true;
-	saveError.value = "";
-	try {
-		if (form.kind === "media") {
-			// 写真は送る前に縮小する（描画できない形式・動画はそのまま）。
-			const { base64, mimeType } = await encodeForUpload(
-				form.file,
-				form.file.type.startsWith("image/"),
-			);
-			await agentGateway.uploadTimelineMedia({
-				date: day.value,
-				base64,
-				mimeType,
-				title: form.title || undefined,
-				location: form.location || undefined,
-			});
-		} else {
-			await agentGateway.addTimelineRecord({
-				date: day.value,
-				type: form.type,
-				title: form.title || undefined,
-				content: form.content || undefined,
-				location: form.location || undefined,
-				amount: form.amount,
-				category: form.category,
-			});
-		}
-		recordOpen.value = false;
-		await loadDay();
-	} catch (cause) {
-		saveError.value =
-			cause instanceof ApiError && cause.status === 413
-				? "ファイルが大きすぎます。"
-				: describe(cause, "記録を追加できませんでした。");
-	} finally {
-		saving.value = false;
+const savePlan = (plan: TimelinePlanInput) =>
+	submit(
+		planOpen,
+		() =>
+			editing.value
+				? agentGateway.updateTimelinePlan(editing.value.id, plan)
+				: agentGateway.addTimelinePlan(plan),
+		(cause) => describe(cause, "計画を保存できませんでした。"),
+	);
+
+async function sendRecord(form: TimelineRecordForm) {
+	if (form.kind === "media") {
+		// 写真は送る前に縮小する（描画できない形式・動画はそのまま）。
+		const { base64, mimeType } = await encodeForUpload(
+			form.file,
+			form.file.type.startsWith("image/"),
+		);
+		await agentGateway.uploadTimelineMedia({
+			date: day.value,
+			base64,
+			mimeType,
+			title: form.title || undefined,
+			location: form.location || undefined,
+		});
+	} else {
+		await agentGateway.addTimelineRecord({
+			date: day.value,
+			type: form.type,
+			title: form.title || undefined,
+			content: form.content || undefined,
+			location: form.location || undefined,
+			amount: form.amount,
+			category: form.category,
+		});
 	}
 }
+const saveRecord = (form: TimelineRecordForm) =>
+	submit(
+		recordOpen,
+		() => sendRecord(form),
+		(cause) =>
+			cause instanceof ApiError && cause.status === 413
+				? "ファイルが大きすぎます。"
+				: describe(cause, "記録を追加できませんでした。"),
+	);
 
 function askDelete(kind: "plan" | "record", id: number) {
 	deleteError.value = "";

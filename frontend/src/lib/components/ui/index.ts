@@ -11,6 +11,7 @@ export {
 	default as ConfirmDialog,
 } from "./ConfirmDialog.svelte";
 export { default as EmptyState } from "./EmptyState.svelte";
+export { default as EntryActions } from "./EntryActions.svelte";
 export { default as Icon } from "./Icon.svelte";
 export { default as LazyView } from "./LazyView.svelte";
 export { default as MetaItem } from "./MetaItem.svelte";

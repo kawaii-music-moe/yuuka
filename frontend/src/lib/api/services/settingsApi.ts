@@ -100,9 +100,6 @@ export const settingsApi = {
 		}),
 	// GET /api/settings/google/oauth/callback はリダイレクト応答（ブラウザ遷移）のため
 	// fetch 経由では叩かない（ここでは提供しない）。
-	/** POST /api/settings/calendars — 同期対象カレンダー設定 */
-	updateCalendars: (body: { calendars: string[]; calendarId?: string }) =>
-		api.post<ApiResponse>("/api/settings/calendars", body, USER),
 
 	// ── バックアップ ──
 	/** GET /api/settings/backup — 現在のバックアップ設定（フォルダ ID はマスクしない） */

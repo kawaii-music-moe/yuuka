@@ -11,6 +11,8 @@ import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import moe.kawaiimusic.agentdesk.wear.WatchAlarm
+import moe.kawaiimusic.agentdesk.wear.WatchChatReply
 
 /** 時計のアプリが出す通知。 */
 object WatchNotifications {

@@ -29,6 +29,7 @@ import { ADMIN_SECTIONS, sectionFromRoute } from "$lib/managementSections";
 import { currentRoute } from "$lib/router";
 import { currentUser } from "$lib/stores/session";
 import { pushToast, toastError } from "$lib/stores/toast";
+import AdminTable from "./admin/AdminTable.svelte";
 import AuditLogTable from "./admin/AuditLogTable.svelte";
 import AuditModal from "./admin/AuditModal.svelte";
 import { maskDiscordId } from "./admin/adminUtils";
@@ -410,56 +411,43 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 
 	<!-- User Management -->
 	{#if section === "users"}
-		<div class="table-responsive">
-			<table class="expense-table admin-table-full">
-				<thead>
-					<tr>
-						<th class="admin-table-th">ユーザー名</th>
-						<th class="admin-table-th">Discord ID</th>
-						<th class="admin-table-th">ロール</th>
-						<th class="admin-table-th">登録日</th>
-						<th class="admin-table-th admin-th-actions">操作</th>
-					</tr>
-				</thead>
-				<tbody>
-					{#if users.length === 0}
-						<tr><td colspan="5" class="admin-empty">登録済みユーザーはいません。</td></tr>
-					{:else}
-						{#each users as user (user.discord_id)}
-							<tr>
-								<td class="admin-table-td admin-td-name">{user.username}</td>
-								<td class="admin-table-td admin-discord-id">{maskDiscordId(user.discord_id)}</td>
-								<td class="admin-table-td"><RoleBadge role={user.role} /></td>
-								<td class="admin-table-td admin-td-date">{user.created_at}</td>
-								<td class="admin-table-td admin-td-actions">
-									{#if user.discord_id !== selfId}
-										<div class="admin-action-group">
-											<button
-												type="button"
-												class="admin-btn-action {user.role === 'admin' ? '' : 'btn-promote'}"
-												onclick={() => toggleRole(user)}
-												>{user.role === "admin" ? "降格" : "管理者に"}</button
-											>
-											<button
-												type="button"
-												class="icon-plain danger"
-												aria-label="「{user.username}」を削除"
-												title="削除"
-												onclick={() => deleteUser(user)}
-											>
-												<Icon name="person_remove" />
-											</button>
-										</div>
-									{:else}
-										<span class="admin-self">自分</span>
-									{/if}
-								</td>
-							</tr>
-						{/each}
-					{/if}
-				</tbody>
-			</table>
-		</div>
+		<AdminTable
+			headers={["ユーザー名", "Discord ID", "ロール", "登録日"]}
+			empty={users.length === 0}
+			emptyText="登録済みユーザーはいません。"
+		>
+			{#each users as user (user.discord_id)}
+				<tr>
+					<td class="admin-table-td admin-td-name">{user.username}</td>
+					<td class="admin-table-td admin-discord-id">{maskDiscordId(user.discord_id)}</td>
+					<td class="admin-table-td"><RoleBadge role={user.role} /></td>
+					<td class="admin-table-td admin-td-date">{user.created_at}</td>
+					<td class="admin-table-td admin-td-actions">
+						{#if user.discord_id !== selfId}
+							<div class="admin-action-group">
+								<button
+									type="button"
+									class="admin-btn-action {user.role === 'admin' ? '' : 'btn-promote'}"
+									onclick={() => toggleRole(user)}
+									>{user.role === "admin" ? "降格" : "管理者に"}</button
+								>
+								<button
+									type="button"
+									class="icon-plain danger"
+									aria-label="「{user.username}」を削除"
+									title="削除"
+									onclick={() => deleteUser(user)}
+								>
+									<Icon name="person_remove" />
+								</button>
+							</div>
+						{:else}
+							<span class="admin-self">自分</span>
+						{/if}
+					</td>
+				</tr>
+			{/each}
+		</AdminTable>
 	{/if}
 
 	{#if section === "invites"}
@@ -468,100 +456,74 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 
 	<!-- Bot Moderation -->
 	{#if section === "moderation"}
-		<div class="table-responsive">
-			<table class="expense-table admin-table-full">
-				<thead>
-					<tr>
-						<th class="admin-table-th">Bot名</th>
-						<th class="admin-table-th">所有者</th>
-						<th class="admin-table-th">ステータス</th>
-						<th class="admin-table-th">作成日</th>
-						<th class="admin-table-th admin-th-actions">操作</th>
-					</tr>
-				</thead>
-				<tbody>
-					{#if botsList.length === 0}
-						<tr><td colspan="5" class="admin-empty">Botは登録されていません。</td></tr>
-					{:else}
-						{#each botsList as bot (bot.id)}
-							{@const st = botStatus(bot)}
-							<tr>
-								<td class="admin-table-td admin-td-name">{bot.name}</td>
-								<td class="admin-table-td">{bot.owner_username}</td>
-								<td class="admin-table-td"
-									><span class="admin-status-badge {st.tone}">{st.label}</span></td
-								>
-								<td class="admin-table-td admin-td-date">{bot.created_at}</td>
-								<td class="admin-table-td admin-td-actions">
-									{#if bot.suspended}
-										<button
-											type="button"
-											class="admin-btn-action btn-success"
-											onclick={() => unsuspendBot(bot)}>解除</button
-										>
-									{:else}
-										<button
-											type="button"
-											class="admin-btn-action btn-danger"
-											onclick={() => suspendBot(bot)}>差し押さえ</button
-										>
-									{/if}
-								</td>
-							</tr>
-						{/each}
-					{/if}
-				</tbody>
-			</table>
-		</div>
+		<AdminTable
+			headers={["Bot名", "所有者", "ステータス", "作成日"]}
+			empty={botsList.length === 0}
+			emptyText="Botは登録されていません。"
+		>
+			{#each botsList as bot (bot.id)}
+				{@const st = botStatus(bot)}
+				<tr>
+					<td class="admin-table-td admin-td-name">{bot.name}</td>
+					<td class="admin-table-td">{bot.owner_username}</td>
+					<td class="admin-table-td"
+						><span class="admin-status-badge {st.tone}">{st.label}</span></td
+					>
+					<td class="admin-table-td admin-td-date">{bot.created_at}</td>
+					<td class="admin-table-td admin-td-actions">
+						{#if bot.suspended}
+							<button
+								type="button"
+								class="admin-btn-action btn-success"
+								onclick={() => unsuspendBot(bot)}>解除</button
+							>
+						{:else}
+							<button
+								type="button"
+								class="admin-btn-action btn-danger"
+								onclick={() => suspendBot(bot)}>差し押さえ</button
+							>
+						{/if}
+					</td>
+				</tr>
+			{/each}
+		</AdminTable>
 	{/if}
 
 	<!-- Persona Marketplace Moderation -->
 	{#if section === "personas"}
-		<div class="table-responsive">
-			<table class="expense-table admin-table-full">
-				<thead>
-					<tr>
-						<th class="admin-table-th">ID</th>
-						<th class="admin-table-th">名前</th>
-						<th class="admin-table-th">作成者</th>
-						<th class="admin-table-th">文字数</th>
-						<th class="admin-table-th admin-th-actions">操作</th>
-					</tr>
-				</thead>
-				<tbody>
-					{#if personas.length === 0}
-						<tr><td colspan="5" class="admin-empty">公開中のペルソナはありません。</td></tr>
-					{:else}
-						{#each personas as p (p.id)}
-							<tr>
-								<td class="admin-table-td admin-mono">{p.id}</td>
-								<td class="admin-table-td admin-td-name">{p.name}</td>
-								<td class="admin-table-td">{p.owner_username}</td>
-								<td class="admin-table-td admin-mono">{p.prompt.length.toLocaleString()}</td>
-								<td class="admin-table-td admin-td-actions">
-									<div class="admin-action-group">
-										<button
-											type="button"
-											class="admin-btn-action"
-											onclick={() => unpublishPersona(p)}>非公開化</button
-										>
-										<button
-											type="button"
-											class="icon-plain danger"
-											aria-label="「{p.name}」を削除"
-											title="削除"
-											onclick={() => deletePersona(p)}
-										>
-											<Icon name="delete" />
-										</button>
-									</div>
-								</td>
-							</tr>
-						{/each}
-					{/if}
-				</tbody>
-			</table>
-		</div>
+		<AdminTable
+			headers={["ID", "名前", "作成者", "文字数"]}
+			empty={personas.length === 0}
+			emptyText="公開中のペルソナはありません。"
+		>
+			{#each personas as p (p.id)}
+				<tr>
+					<td class="admin-table-td admin-mono">{p.id}</td>
+					<td class="admin-table-td admin-td-name">{p.name}</td>
+					<td class="admin-table-td">{p.owner_username}</td>
+					<td class="admin-table-td admin-mono">{p.prompt.length.toLocaleString()}</td>
+					<td class="admin-table-td admin-td-actions">
+						<div class="admin-action-group">
+							<button
+								type="button"
+								class="admin-btn-action"
+								onclick={() => unpublishPersona(p)}>非公開化</button
+							>
+							<button
+								type="button"
+								class="icon-plain danger"
+								aria-label="「{p.name}」を削除"
+								title="削除"
+								onclick={() => deletePersona(p)}
+							>
+								<Icon name="delete" />
+							</button>
+						</div>
+					</td>
+				</tr>
+			{/each}
+		</AdminTable>
 	{/if}
 
 	<!-- Audit Logs -->
@@ -584,30 +546,9 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 <AuditModal bind:open={auditOpen} />
 
 <style>
-	.admin-table-full {
-		width: 100%;
-	}
-	.admin-th-actions {
-		text-align: right;
-		width: 160px;
-	}
-	.admin-empty {
-		text-align: center;
-		padding: 20px;
-		color: var(--color-zinc-muted);
-		font-size: 0.8rem;
-	}
 	.admin-td-name {
 		font-weight: 700;
 		color: var(--color-white);
-	}
-	.admin-td-date {
-		font-size: 0.8rem;
-		color: var(--color-zinc-muted);
-	}
-	.admin-td-muted,
-	.admin-td-actions {
-		text-align: right;
 	}
 	.admin-self {
 		font-size: 0.75rem;
@@ -637,13 +578,5 @@ function botStatus(bot: AdminBotView): { label: string; tone: string } {
 		display: flex;
 		justify-content: flex-end;
 		margin-top: 16px;
-	}
-	.admin-section-last {
-		border-bottom: none;
-	}
-	.admin-tag-system {
-		background-color: rgba(59, 130, 246, 0.15);
-		border-color: rgba(59, 130, 246, 0.4);
-		color: #60a5fa;
 	}
 </style>

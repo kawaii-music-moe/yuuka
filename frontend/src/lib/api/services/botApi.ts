@@ -72,12 +72,6 @@ export const botApi = {
 		api.post<ApiResponse>("/api/bots/shares/revoke", body, USER),
 
 	// ── メンバーリクエスト（memberRequestRoutes: /api/bots/member-requests 配下） ──
-	/** POST /api/bots/member-requests — 参加リクエスト送信 */
-	requestMembership: (body: { botId: string; message?: string }) =>
-		api.post<ApiResponse>("/api/bots/member-requests", body, USER),
-	/** GET /api/bots/member-requests/mine — 自分の申請一覧 */
-	myMemberRequests: () =>
-		api.get<ApiResponse>("/api/bots/member-requests/mine", USER),
 	/** GET /api/bots/member-requests?botId= — 受信した申請一覧（オーナー向け） */
 	memberRequests: (botId: string, status = "pending") =>
 		api.get<ApiResponse>("/api/bots/member-requests", {

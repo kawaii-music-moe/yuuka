@@ -21,6 +21,7 @@ import {
 	type ServerResponse,
 } from "node:http";
 import type { SpeakerCondition } from "../../src/voice/tts/pipeline";
+import { REFERENCE_SAMPLE_RATE } from "../../src/voice/tts/referenceAudio";
 import { isLoopback, parseVerifyKeys, RequestVerifier } from "./auth";
 import { ServerTtsEngine } from "./engine";
 import {
@@ -114,7 +115,7 @@ async function speak(body: Buffer, res: ServerResponse) {
 	});
 	res.writeHead(200, {
 		"content-type": "application/octet-stream",
-		"x-sample-rate": "48000",
+		"x-sample-rate": String(REFERENCE_SAMPLE_RATE),
 		"cache-control": "no-store",
 	});
 	try {
@@ -186,7 +187,7 @@ const server = createServer((req, res) => {
 			if (typeof input.pcmBase64 !== "string")
 				throw new ServerTtsError(400, "pcmBase64 が必要です");
 			const audio = pcm16ToFloat(Buffer.from(input.pcmBase64, "base64"));
-			if (audio.length < 48000 * 3)
+			if (audio.length < REFERENCE_SAMPLE_RATE * 3)
 				throw new ServerTtsError(
 					400,
 					"声のサンプルが短すぎます（3 秒以上にしてください）",

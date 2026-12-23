@@ -7,6 +7,7 @@ import type { AdminInviteView } from "$lib/api/types";
 import { Button, confirmDialog, Icon } from "$lib/components/ui";
 import { withBasePath } from "$lib/router";
 import { pushToast, toastError } from "$lib/stores/toast";
+import AdminTable from "./AdminTable.svelte";
 
 let invites = $state<AdminInviteView[]>([]);
 let note = $state("");
@@ -104,57 +105,45 @@ function status(invite: AdminInviteView): string {
 		<Button variant="primary" type="submit" disabled={creating}>招待コードを発行</Button>
 	</div>
 </form>
-<div class="table-responsive">
-	<table class="expense-table admin-table-full">
-		<thead>
-			<tr>
-				<th class="admin-table-th">コード</th>
-				<th class="admin-table-th">メモ</th>
-				<th class="admin-table-th">状態</th>
-				<th class="admin-table-th">発行日</th>
-				<th class="admin-table-th admin-th-actions">操作</th>
-			</tr>
-		</thead>
-		<tbody>
-			{#if invites.length === 0}
-				<tr><td colspan="5" class="admin-empty">招待コードはありません。</td></tr>
-			{:else}
-				{#each invites as invite (invite.code)}
-					<tr>
-						<td class="admin-table-td"><code>{invite.code}</code></td>
-						<td class="admin-table-td">{invite.note ?? ""}</td>
-						<td class="admin-table-td">{status(invite)}</td>
-						<td class="admin-table-td admin-td-date">{invite.createdAt}</td>
-						<td class="admin-table-td admin-td-actions">
-							<div class="admin-action-group">
-								{#if !invite.usedAt}
-									<button
-										type="button"
-										class="icon-plain"
-										aria-label="招待リンクをコピー"
-										title="招待リンクをコピー"
-										onclick={() => copyLink(invite.code)}
-									>
-										<Icon name="content_copy" />
-									</button>
-								{/if}
-								<button
-									type="button"
-									class="icon-plain danger"
-									aria-label="招待コード「{invite.code}」を削除"
-									title="削除"
-									onclick={() => remove(invite)}
-								>
-									<Icon name="delete" />
-								</button>
-							</div>
-						</td>
-					</tr>
-				{/each}
-			{/if}
-		</tbody>
-	</table>
-</div>
+<AdminTable
+	headers={["コード", "メモ", "状態", "発行日"]}
+	empty={invites.length === 0}
+	emptyText="招待コードはありません。"
+	actionsWidth="120px"
+>
+	{#each invites as invite (invite.code)}
+		<tr>
+			<td class="admin-table-td"><code>{invite.code}</code></td>
+			<td class="admin-table-td">{invite.note ?? ""}</td>
+			<td class="admin-table-td">{status(invite)}</td>
+			<td class="admin-table-td admin-td-date">{invite.createdAt}</td>
+			<td class="admin-table-td admin-td-actions">
+				<div class="admin-action-group">
+					{#if !invite.usedAt}
+						<button
+							type="button"
+							class="icon-plain"
+							aria-label="招待リンクをコピー"
+							title="招待リンクをコピー"
+							onclick={() => copyLink(invite.code)}
+						>
+							<Icon name="content_copy" />
+						</button>
+					{/if}
+					<button
+						type="button"
+						class="icon-plain danger"
+						aria-label="招待コード「{invite.code}」を削除"
+						title="削除"
+						onclick={() => remove(invite)}
+					>
+						<Icon name="delete" />
+					</button>
+				</div>
+			</td>
+		</tr>
+	{/each}
+</AdminTable>
 
 <style>
 	/* メモは残り幅いっぱい、期限は短く、発行ボタンは入力欄の下端に揃える */
@@ -175,27 +164,6 @@ function status(invite: AdminInviteView): string {
 		white-space: nowrap;
 		padding-top: 12px;
 		padding-bottom: 12px;
-	}
-	/* 以下は AdminOverlay 側の scoped スタイルが子コンポーネントへ届かないための同等定義 */
-	.admin-table-full {
-		width: 100%;
-	}
-	.admin-th-actions,
-	.admin-td-actions {
-		text-align: right;
-	}
-	.admin-th-actions {
-		width: 120px;
-	}
-	.admin-empty {
-		text-align: center;
-		padding: 20px;
-		color: var(--color-zinc-muted);
-		font-size: 0.8rem;
-	}
-	.admin-td-date {
-		font-size: 0.8rem;
-		color: var(--color-zinc-muted);
 	}
 	@media (max-width: 640px) {
 		.invite-form {

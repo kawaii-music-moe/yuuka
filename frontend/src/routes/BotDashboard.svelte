@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 // ダッシュボード タブ（旧 app.js fetchDashboardStats(1634) / renderDonutChart /
 // renderPriceTrendChart / renderUsageChart(Axes) / renderUrgentDashboardList
@@ -22,6 +20,7 @@ import {
 	taskApi,
 } from "$lib/api/services";
 import type { ScheduleRecord, TodoWithSubtasks } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { todayIso } from "$lib/date";
 import { activeBot } from "$lib/stores/activeBot";
 import { toastError } from "$lib/stores/toast";
@@ -131,10 +130,7 @@ $effect(() => {
 		void loadSecretary();
 	}
 });
-const dashboardRequest = asyncState();
-onDestroy(() => {
-	dashboardRequest.cancel();
-});
+const dashboardRequest = componentAsyncState();
 </script>
 
 <section class="tab-view">

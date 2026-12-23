@@ -1,5 +1,7 @@
 package moe.kawaiimusic.agentdesk.watch
 
+import moe.kawaiimusic.agentdesk.wear.WatchChatMode
+
 /** 時計の 2 つのモード（[WatchChatMode] の値）。 */
 enum class ChatMode(val wire: String) {
     /** 指示を送るだけ。返事はスマホに通知され、スマホで読む。 */

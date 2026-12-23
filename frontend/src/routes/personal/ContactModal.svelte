@@ -4,6 +4,7 @@
 // タグはカンマ区切り文字列で編集し、保存時に string[] へ分解する。
 
 import type { ContactView } from "$lib/api/types";
+import { parseCommaList } from "$lib/commaList";
 import { Button, Modal } from "$lib/components/ui";
 import { openPicker } from "$lib/datePicker";
 
@@ -111,10 +112,6 @@ function submit(e: SubmitEvent) {
 	e.preventDefault();
 	const trimmed = name.trim();
 	if (!trimmed) return;
-	const tags = tagsRaw
-		.split(",")
-		.map((t) => t.trim())
-		.filter((t) => t.length > 0);
 	onsave({
 		id: editing?.id,
 		name: trimmed,
@@ -122,7 +119,7 @@ function submit(e: SubmitEvent) {
 		relationship: relationship.trim(),
 		contactInfo: contactInfo.trim(),
 		notes: notes.trim(),
-		tags,
+		tags: parseCommaList(tagsRaw),
 	});
 }
 </script>
