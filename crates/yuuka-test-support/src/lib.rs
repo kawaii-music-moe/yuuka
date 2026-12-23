@@ -51,62 +51,14 @@ pub struct TestDb {
 }
 
 impl TestDb {
-    /// 本番と同じマイグレーションだけでスキーマを作る（推奨）。
+    /// 本番と同じマイグレーションでスキーマを作る。
     #[must_use]
     pub fn migrated() -> Self {
-        Self::with_ddl(&[])
-    }
-
-    /// 先に `ddl` を流してからマイグレーションを適用する。
-    ///
-    /// マイグレーションは `CREATE TABLE IF NOT EXISTS` なので、ここで作った表はそのまま残る。
-    /// 外部キー無しの最小スキーマで試したいテスト向け。
-    #[must_use]
-    pub fn with_ddl(ddl: &[&str]) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("test.sqlite");
         {
             // ReadPool は READ_ONLY で開くため、先にファイルを作っておく。
-            let conn = rusqlite::Connection::open(&path).expect("create db file");
-            for sql in ddl {
-                conn.execute_batch(sql).expect("seed ddl");
-            }
-        }
-        let db = Db::open(&path).expect("open db");
-        Self {
-            db,
-            path,
-            _dir: Arc::new(dir),
-        }
-    }
-
-    /// 実マイグレーションを先に流し、そのあと単体テスト用の DDL（FK 無しの表への置き換え等）を流す。
-    ///
-    /// `todos` を作り直す DDL でも実スキーマのトリガーを張り直す（`yuuka_db::test_support::execute_unit_ddl`）。
-    #[must_use]
-    pub fn with_unit_ddl(ddl: &[&str]) -> Self {
-        Self::migrated_then(ddl, true)
-    }
-
-    /// [`Self::with_unit_ddl`] と同じだが、DDL を素の `execute_batch` で流す（トリガーを張り直さない）。
-    #[must_use]
-    pub fn with_raw_unit_ddl(ddl: &[&str]) -> Self {
-        Self::migrated_then(ddl, false)
-    }
-
-    fn migrated_then(ddl: &[&str], restore_triggers: bool) -> Self {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("test.sqlite");
-        {
-            let mut conn = rusqlite::Connection::open(&path).expect("create db file");
-            yuuka_db::run_migrations(&mut conn).expect("migrate before unit fixture");
-            for sql in ddl {
-                if restore_triggers {
-                    yuuka_db::test_support::execute_unit_ddl(&conn, sql).expect("unit ddl");
-                } else {
-                    conn.execute_batch(sql).expect("unit ddl");
-                }
-            }
+            rusqlite::Connection::open(&path).expect("create db file");
         }
         let db = Db::open(&path).expect("open db");
         Self {
@@ -149,6 +101,16 @@ impl TestDb {
             )
             .expect("seed user");
         }
+    }
+
+    /// 管理者ロールの `users` 行を作る。
+    pub fn seed_admin(&self, id: &str) {
+        self.conn()
+            .execute(
+                "INSERT INTO users (id, username, salt, role) VALUES (?1, ?1, 'x', 'admin')",
+                [id],
+            )
+            .expect("seed admin");
     }
 }
 

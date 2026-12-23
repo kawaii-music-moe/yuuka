@@ -5,10 +5,8 @@
 //! あれば、音声生成サーバーが確かめられる Ed25519 署名を付ける。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::{get, post};
@@ -18,44 +16,15 @@ use base64::Engine as _;
 use ring::signature::{KeyPair as _, UnparsedPublicKey, ED25519};
 use secrecy::SecretString;
 use tower::ServiceExt;
-use yuuka_core::{AuthError, GeminiError};
+use yuuka_core::GeminiError;
 use yuuka_discord::RateLimiter;
 use yuuka_gemini::GenerateBackend;
 use yuuka_orchestrator::{ChatEngine, GeminiFactory, InMemoryRateLimiter};
+use yuuka_test_support::{FakeAuth, TestDb};
 use yuuka_tools::ToolRegistry;
-use yuuka_types::{Role, SessionUser};
-use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+use yuuka_web::{AppState, WebConfig};
 
-static SEQ: AtomicU64 = AtomicU64::new(0);
 const ALICE: &str = "alice";
-
-fn fresh_db() -> Db {
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "yuuka_client_api_tts_it_{}_{n}.sqlite",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    rusqlite::Connection::open(&path).expect("seed file");
-    Db::open(&path).expect("open db")
-}
-
-struct FakeAuth;
-
-#[async_trait]
-impl AuthBackend for FakeAuth {
-    async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok((token == ALICE).then(|| SessionUser {
-            user_id: token.to_owned(),
-            username: token.to_owned(),
-            role: Role::User,
-        }))
-    }
-
-    async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok(None)
-    }
-}
 
 struct UnusedFactory;
 
@@ -77,9 +46,9 @@ fn app(tts_server_url: Option<String>) -> Router {
 }
 
 fn app_with_key(tts_server_url: Option<String>, tts_signing_key: Option<&str>) -> Router {
-    let db = fresh_db();
+    let db = TestDb::migrated();
     let engine = Arc::new(ChatEngine::new(
-        db.clone(),
+        db.db(),
         None,
         ToolRegistry::new(),
         Arc::new(UnusedFactory),
@@ -87,14 +56,17 @@ fn app_with_key(tts_server_url: Option<String>, tts_signing_key: Option<&str>) -
         Arc::new(yuuka_mcp::NullMcpClient),
         None,
     ));
-    let rate_limiter: Arc<dyn RateLimiter> = Arc::new(InMemoryRateLimiter::new(db.clone()));
+    let rate_limiter: Arc<dyn RateLimiter> = Arc::new(InMemoryRateLimiter::new(db.db()));
     let config = WebConfig {
         tts_server_url,
         tts_signing_key: tts_signing_key.map(SecretString::from),
         ..WebConfig::default()
     };
-    let state = AppState::new(Arc::new(FakeAuth), config, db);
-    yuuka_client_api::routes_with(engine, rate_limiter).with_state(state)
+    let state = AppState::new(FakeAuth::users(&[ALICE]).into_backend(), config, db.db());
+    // DB のファイルはルータと同じ間だけ残す。
+    yuuka_client_api::routes_with(engine, rate_limiter)
+        .with_state(state)
+        .layer(axum::Extension(db))
 }
 
 /// 音声生成サーバー（`auth.ts`）と同じ手順で署名を確かめる。

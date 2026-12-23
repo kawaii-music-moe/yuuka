@@ -1460,30 +1460,21 @@ mod tests {
 
     fn seed_db() -> TestDb {
         let db = TestDb::migrated();
-        let path = db.path().to_path_buf();
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            for (uid, role) in [("owner", "user"), ("admin", "admin"), ("other", "user")] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (id, username, salt, role) \
-                     VALUES (?1, ?1, 'x', ?2)",
-                    rusqlite::params![uid, role],
-                )
-                .expect("seed user");
-            }
-            conn.execute(
-                "INSERT INTO bots (id, user_id, name) VALUES ('b1', 'owner', 'TestBot')",
-                [],
-            )
-            .expect("seed bot");
-            // owner 所有ペルソナ(1)・他人の公開ペルソナ(2)・他人の非公開ペルソナ(3)。
-            conn.execute(
-                "INSERT INTO personas (id, owner_id, name, is_public) VALUES \
-                 (1, 'owner', 'Mine', 0), (2, 'other', 'Pub', 1), (3, 'other', 'Priv', 0)",
-                [],
-            )
-            .expect("seed personas");
-        }
+        db.seed_users(&["owner", "other"]);
+        db.seed_admin("admin");
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO bots (id, user_id, name) VALUES ('b1', 'owner', 'TestBot')",
+            [],
+        )
+        .expect("seed bot");
+        // owner 所有ペルソナ(1)・他人の公開ペルソナ(2)・他人の非公開ペルソナ(3)。
+        conn.execute(
+            "INSERT INTO personas (id, owner_id, name, is_public) VALUES \
+             (1, 'owner', 'Mine', 0), (2, 'other', 'Pub', 1), (3, 'other', 'Priv', 0)",
+            [],
+        )
+        .expect("seed personas");
         db
     }
 

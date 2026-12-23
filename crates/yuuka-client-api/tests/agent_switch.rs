@@ -6,22 +6,20 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
-use yuuka_test_support::TestDb;
+use yuuka_test_support::{FakeAuth, TestDb};
 
-use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use secrecy::SecretString;
 use serde_json::{json, Value};
 use tower::ServiceExt;
-use yuuka_core::{AuthError, GeminiError};
+use yuuka_core::GeminiError;
 use yuuka_discord::RateLimiter;
 use yuuka_gemini::GenerateBackend;
 use yuuka_orchestrator::{ChatEngine, GeminiFactory, InMemoryRateLimiter};
 use yuuka_tools::ToolRegistry;
-use yuuka_types::{Role, SessionUser};
-use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+use yuuka_web::{AppState, Db, WebConfig};
 
 /// 操作するユーザー。
 const ME: &str = "u1";
@@ -43,23 +41,6 @@ fn fresh_db() -> (TestDb, std::path::PathBuf) {
     )
     .expect("seed users/bots");
     (db, path)
-}
-
-struct FakeAuth;
-
-#[async_trait]
-impl AuthBackend for FakeAuth {
-    async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok((token == ME || token == OTHER).then(|| SessionUser {
-            user_id: token.to_owned(),
-            username: token.to_owned(),
-            role: Role::User,
-        }))
-    }
-
-    async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-        Ok(None)
-    }
 }
 
 /// このテストはチャットエンジンを使わない。ルータ構築のために渡すだけの、常に失敗するファクトリ。
@@ -86,7 +67,11 @@ fn app(db: Db) -> Router {
         None,
     ));
     let rate_limiter: Arc<dyn RateLimiter> = Arc::new(InMemoryRateLimiter::new(db.clone()));
-    let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db);
+    let state = AppState::new(
+        FakeAuth::users(&[ME, OTHER]).into_backend(),
+        WebConfig::default(),
+        db,
+    );
     // 管理画面のドメイン API も同じルータに載せ、入口をまたいだ保存・検証を確かめる（D02 #126）。
     yuuka_client_api::routes_with(engine, rate_limiter)
         .merge(yuuka_todo::routes())

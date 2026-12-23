@@ -2015,18 +2015,7 @@ mod crud_tests {
 
     fn seed_db() -> TestDb {
         let db = TestDb::migrated();
-        let path = db.path().to_path_buf();
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            for uid in ["owner", "sharee", "stranger"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (id, username, salt) \
-                     VALUES (?1, ?1, 'x')",
-                    params![uid],
-                )
-                .expect("seed user");
-            }
-        }
+        db.seed_users(&["owner", "sharee", "stranger"]);
         db
     }
 

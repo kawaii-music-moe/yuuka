@@ -319,24 +319,10 @@ mod tests {
 
     use super::*;
 
-    // lib.rs のテスト DDL を再利用（bot_id / google_* / created_at 既定を含む）。
-    const SCHEDULES_DDL: &str = "DROP TABLE IF EXISTS schedules; CREATE TABLE schedules (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        description TEXT,
-        start_at TEXT NOT NULL,
-        end_at TEXT,
-        remind_before_minutes INTEGER NOT NULL DEFAULT 10,
-        reminded INTEGER NOT NULL DEFAULT 0,
-        google_event_id TEXT,
-        google_calendar_id TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );";
-
     fn seed_db() -> TestDb {
-        TestDb::with_unit_ddl(&[SCHEDULES_DDL])
+        let db = TestDb::migrated();
+        db.seed_users(&["userA", "userB"]);
+        db
     }
 
     fn ctx() -> ToolContext {

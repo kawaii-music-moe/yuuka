@@ -672,51 +672,28 @@ async fn token_handler(
 #[cfg(test)]
 mod tests {
 
-    use yuuka_test_support::{TestApp, TestDb, TestResponse};
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb, TestResponse};
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use serde_json::Value;
-    use yuuka_core::AuthError;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, WebConfig};
+    use yuuka_web::{AppState, WebConfig};
 
     use super::*;
 
-    struct FakeAuth;
-
-    #[async_trait::async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(matches!(token, "owner" | "other").then(|| SessionUser {
-                user_id: token.to_owned(),
-                username: token.to_owned(),
-                role: Role::User,
-            }))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
     fn seed_db() -> TestDb {
         let db = TestDb::migrated();
-        let path = db.path().to_path_buf();
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            conn.execute(
-                "INSERT OR IGNORE INTO users (id, username, salt, role) \
-                 VALUES ('owner', 'owner', 'x', 'user')",
-                [],
-            )
-            .expect("seed user");
-        }
+        db.seed_users(&["owner"]);
         db
     }
 
     fn app(store: Arc<DeviceAuthStore>) -> TestApp {
         let db = seed_db();
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), db.db());
+        let state = AppState::new(
+            FakeAuth::users(&["owner", "other"]).into_backend(),
+            WebConfig::default(),
+            db.db(),
+        );
         TestApp::from_router(super::device_auth_routes(store).with_state(state)).keep_db(db)
     }
 

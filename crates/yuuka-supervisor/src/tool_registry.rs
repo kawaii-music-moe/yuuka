@@ -132,19 +132,10 @@ mod tests {
 
     use super::*;
 
-    // 参照系ツールの dispatch に必要な最小スキーマ（addTodo の縦スライス検証用に todos のみ）。
-    const DDL: &str =
-        "DROP TABLE IF EXISTS todos; CREATE TABLE todos (list TEXT NOT NULL DEFAULT '個人',
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT,
-        due_date TEXT, start_date TEXT, priority TEXT, tags TEXT NOT NULL DEFAULT '[]',
-        status TEXT NOT NULL DEFAULT 'open', progress INTEGER NOT NULL DEFAULT 0,
-        parent_id INTEGER, linked_payment_id INTEGER, due_reminded INTEGER NOT NULL DEFAULT 0,
-        repeat_rule TEXT, repeat_until TEXT, repeat_count INTEGER,
-        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);";
-
     fn seed_db() -> TestDb {
-        TestDb::with_raw_unit_ddl(&[DDL])
+        let db = TestDb::migrated();
+        db.seed_users(&["userA"]);
+        db
     }
 
     fn ctx() -> ToolContext {

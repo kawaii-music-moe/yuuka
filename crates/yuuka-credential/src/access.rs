@@ -232,31 +232,21 @@ mod tests {
     /// FK（bot_id→bots・owner_id→users）を満たすよう users + bots を seed した DB を返す。
     fn seed_db() -> TestDb {
         let db = TestDb::migrated();
-        let path = db.path().to_path_buf();
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            for uid in ["owner", "stranger"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (id, username, salt) \
-                     VALUES (?1, ?1, 'x')",
-                    rusqlite::params![uid],
-                )
-                .expect("seed user");
-            }
-            for bot in ["system_default", "b1"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO bots (id, user_id, name) VALUES (?1, 'owner', 'n')",
-                    rusqlite::params![bot],
-                )
-                .expect("seed bot");
-            }
-            // 他ユーザー所有 Bot（grant_to_owner_bots が跨がないことの検証用）。
+        db.seed_users(&["owner", "stranger"]);
+        let conn = db.conn();
+        for bot in ["system_default", "b1"] {
             conn.execute(
-                "INSERT OR IGNORE INTO bots (id, user_id, name) VALUES ('foreign', 'stranger', 'n')",
-                [],
+                "INSERT OR IGNORE INTO bots (id, user_id, name) VALUES (?1, 'owner', 'n')",
+                rusqlite::params![bot],
             )
-            .expect("seed foreign bot");
+            .expect("seed bot");
         }
+        // 他ユーザー所有 Bot（grant_to_owner_bots が跨がないことの検証用）。
+        conn.execute(
+            "INSERT OR IGNORE INTO bots (id, user_id, name) VALUES ('foreign', 'stranger', 'n')",
+            [],
+        )
+        .expect("seed foreign bot");
         db
     }
 

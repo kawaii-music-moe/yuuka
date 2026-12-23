@@ -739,13 +739,11 @@ mod tests {
     mod routes_it {
 
         use std::sync::Arc;
-        use yuuka_test_support::{TestApp, TestDb};
+        use yuuka_test_support::{admin, FakeAuth, TestApp, TestDb};
 
         use axum::http::StatusCode;
         use serde_json::Value;
-        use yuuka_core::AuthError;
-        use yuuka_types::{Role, SessionUser};
-        use yuuka_web::{AppState, AuthBackend, WebConfig};
+        use yuuka_web::{AppState, WebConfig};
 
         use crate::{routes, McpRuntime, NullMcpClient};
 
@@ -757,27 +755,6 @@ mod tests {
             {"name":"plain","description":"no ui"},
             {"name":"model_only","_meta":{"ui":{"resourceUri":"ui://a/dash","visibility":["model"]}}}
         ]"#;
-
-        struct FakeAuth;
-
-        #[async_trait::async_trait]
-        impl AuthBackend for FakeAuth {
-            async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-                let user = match token {
-                    "alice" => Some(("alice", Role::User)),
-                    "root" => Some(("root", Role::Admin)),
-                    _ => None,
-                };
-                Ok(user.map(|(id, role)| SessionUser {
-                    user_id: id.to_owned(),
-                    username: id.to_owned(),
-                    role,
-                }))
-            }
-            async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-                Ok(None)
-            }
-        }
 
         fn seed_db() -> TestDb {
             let db = TestDb::migrated();
@@ -807,7 +784,13 @@ mod tests {
 
         fn app_with(config: WebConfig) -> TestApp {
             let db = seed_db();
-            let state = AppState::new(Arc::new(FakeAuth), config, db.db());
+            let state = AppState::new(
+                FakeAuth::users(&["alice"])
+                    .session("root", admin("root"))
+                    .into_backend(),
+                config,
+                db.db(),
+            );
             let rt = Arc::new(McpRuntime::new(None, Arc::new(NullMcpClient)));
             TestApp::from_router(routes(rt).with_state(state)).keep_db(db)
         }

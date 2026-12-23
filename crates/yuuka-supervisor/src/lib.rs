@@ -158,25 +158,9 @@ mod tests {
     use yuuka_web::{AppState, WebConfig};
 
     fn test_db() -> TestDb {
-        let db = TestDb::with_ddl(&["CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY AUTOINCREMENT, \
-                 user_id TEXT NOT NULL, bot_id TEXT NOT NULL DEFAULT 'system_default', \
-                 title TEXT NOT NULL, description TEXT, due_date TEXT, start_date TEXT, \
-                 priority TEXT, tags TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'open', \
-                 progress INTEGER NOT NULL DEFAULT 0, parent_id INTEGER, linked_payment_id INTEGER, \
-                 due_reminded INTEGER NOT NULL DEFAULT 0, repeat_rule TEXT, repeat_until TEXT, \
-                 repeat_count INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);"]);
-        let path = db.path().to_path_buf();
-        // /api/me は DB からユーザーを再取得する（P3-5）。FakeAuth のユーザー "u" を seed する
-        // （V17 実スキーマの NOT NULL: username/salt を充足）。
-        {
-            let conn = rusqlite::Connection::open(&path).expect("open users");
-            conn.execute(
-                "INSERT OR REPLACE INTO users (id, username, salt, role) \
-                 VALUES ('u', 'u', '00', 'user')",
-                [],
-            )
-            .expect("seed user");
-        }
+        // /api/me は DB からユーザーを再取得する（P3-5）。FakeAuth のユーザー "u" を作っておく。
+        let db = TestDb::migrated();
+        db.seed_users(&["u"]);
         db
     }
 

@@ -45,19 +45,13 @@ mod tests {
     use crate::dto::SavePersona;
     use crate::repo::PersonaRepo;
 
-    // Node migrations の personas テーブル定義（owner_id スコープ・bot_id なし）。
-    const PERSONAS_DDL: &str = "DROP TABLE IF EXISTS personas; CREATE TABLE personas (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        owner_id TEXT NOT NULL,
-        name TEXT NOT NULL,
-        prompt TEXT NOT NULL DEFAULT '',
-        is_public INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );";
-
     fn seed_db() -> TestDb {
-        TestDb::with_unit_ddl(&[PERSONAS_DDL])
+        let db = TestDb::migrated();
+        db.seed_users(&[
+            "u", "userX", "userA", "userB", "owner", "intruder", "A", "B", "C", "alice", "bob",
+            "other", "someone",
+        ]);
+        db
     }
 
     fn scope(user: &str) -> UserScope {
@@ -80,19 +74,6 @@ mod tests {
         UserScope::with_owner(UserId::new(user), BotId::new(bot), UserId::new(owner))
     }
 
-    const ACTIVE_DDL: &str =
-        "DROP TABLE IF EXISTS bot_active_personas; CREATE TABLE bot_active_personas (
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        persona_id INTEGER NOT NULL,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        PRIMARY KEY (user_id, bot_id)
-    );";
-
-    fn seed_db_full() -> TestDb {
-        TestDb::with_unit_ddl(&[PERSONAS_DDL, ACTIVE_DDL])
-    }
-
     async fn count_active_rows(db: &Db, bot: &str) -> i64 {
         let bot = bot.to_owned();
         db.read
@@ -110,7 +91,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_bot_personas_are_owner_canonical_and_collaborative() {
-        let db = seed_db_full();
+        let db = seed_db();
         let repo = PersonaRepo::new(&db);
         // オーナー A が自分の bot(botX) にペルソナ作成（owner-canonical キー = A）。
         let owner_scope = scope_shared("A", "botX", "A");
@@ -151,7 +132,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_bot_active_persona_is_single_synced_row() {
-        let db = seed_db_full();
+        let db = seed_db();
         let repo = PersonaRepo::new(&db);
         let owner_scope = scope_shared("A", "botX", "A");
         let b_scope = scope_shared("B", "botX", "A");
@@ -175,7 +156,7 @@ mod tests {
 
     #[tokio::test]
     async fn system_default_active_persona_stays_per_user() {
-        let db = seed_db_full();
+        let db = seed_db();
         let repo = PersonaRepo::new(&db);
         // system_default はオーナー無し＝発話ユーザー単位（共有秘書は各自独立）。
         let a = scope("A");
@@ -193,7 +174,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_bot_import_lands_in_owner_namespace() {
-        let db = seed_db_full();
+        let db = seed_db();
         let repo = PersonaRepo::new(&db);
         // 第三者 C が公開ペルソナを持つ。
         let c = scope("C");
@@ -315,9 +296,9 @@ mod tests {
         .keep_db(db)
     }
 
-    /// personas を手動作成した DB を開き、パスも返す（marketplace の公開行直挿し用）。
+    /// DB を開き、パスも返す（marketplace の公開行直挿し用）。
     fn seed_db_at() -> (TestDb, std::path::PathBuf) {
-        let db = TestDb::with_unit_ddl(&[PERSONAS_DDL]);
+        let db = seed_db();
         let path = db.path().to_path_buf();
         (db, path)
     }
@@ -339,12 +320,12 @@ mod tests {
         conn.last_insert_rowid()
     }
 
-    /// owner_username JOIN 用に users 行を入れる。
+    /// owner_username JOIN 用に users 行の表示名を決める（行が無ければ作る）。
     fn insert_user(path: &std::path::Path, discord_id: &str, username: &str) {
         let conn = rusqlite::Connection::open(path).expect("open");
         conn.execute(
-            "INSERT OR IGNORE INTO users (id, username, salt) \
-             VALUES (?1, ?2, 'x')",
+            "INSERT INTO users (id, username, salt) VALUES (?1, ?2, 'x') \
+             ON CONFLICT (id) DO UPDATE SET username = excluded.username",
             rusqlite::params![discord_id, username],
         )
         .expect("insert user");
