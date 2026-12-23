@@ -1,43 +1,36 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { ref, watch } from "vue";
 import { agentGateway, type CalendarEvent } from "@/api";
 import { ApiError } from "@/api/http";
 import { localDateTimeKey } from "@/utils/format";
 import AlertModal from "../AlertModal.vue";
+import FormDialog from "../FormDialog.vue";
 import FormField from "../FormField.vue";
-import UiButton from "../UiButton.vue";
 
 // 予定の追加フォーム。`date` が入ったら開く。`YYYY-MM-DD` ならその日の 09:00〜10:00、
 // `YYYY-MM-DDTHH:MM` ならその時刻から 1 時間を初期値にする。
 const date = defineModel<string>("date", { default: "" });
 const emit = defineEmits<{ created: [event: CalendarEvent] }>();
 
-const dialog = ref<HTMLDialogElement>();
 const form = ref({ title: "", startsAt: "", endsAt: "", description: "" });
 const saving = ref(false);
 const saveError = ref("");
 const validationError = ref("");
 
-watch(date, async (value) => {
-	await nextTick();
-	if (value && !dialog.value?.open) {
-		form.value = {
-			title: "",
-			startsAt: value.includes("T") ? value : `${value}T09:00`,
-			endsAt: "",
-			description: "",
-		};
-		handleStartChange();
-		saveError.value = "";
-		dialog.value?.showModal();
-	} else if (!value && dialog.value?.open) dialog.value.close();
+watch(date, (value, previous) => {
+	if (!value || previous) return;
+	form.value = {
+		title: "",
+		startsAt: value.includes("T") ? value : `${value}T09:00`,
+		endsAt: "",
+		description: "",
+	};
+	handleStartChange();
+	saveError.value = "";
 });
 
 function close() {
 	date.value = "";
-}
-function handleBackdropClick(event: MouseEvent) {
-	if (event.target === dialog.value) close();
 }
 
 // 開始時刻を動かしたら、終了が開始より前にならないよう 1 時間後へ寄せる。
@@ -86,33 +79,18 @@ async function save() {
 </script>
 
 <template>
-  <dialog ref="dialog" class="event-modal" @close="close" @click="handleBackdropClick">
-    <form class="event-form" novalidate @submit.prevent="save">
-      <h2>予定を追加</h2>
-      <FormField label="タイトル"><input v-model="form.title" placeholder="例: 打ち合わせ" /></FormField>
-      <div class="time-grid">
-        <FormField label="開始"><input v-model="form.startsAt" type="datetime-local" @change="handleStartChange" /></FormField>
-        <FormField label="終了"><input v-model="form.endsAt" type="datetime-local" /></FormField>
-      </div>
-      <FormField label="メモ（任意）"><textarea v-model="form.description" class="memo" /></FormField>
-      <p v-if="saveError" class="error save-error">{{ saveError }}</p>
-      <div class="actions">
-        <UiButton variant="secondary" @click="close">キャンセル</UiButton>
-        <UiButton type="submit" :disabled="saving">{{ saving ? '追加中…' : '追加' }}</UiButton>
-      </div>
-    </form>
-  </dialog>
+  <FormDialog :open="Boolean(date)" title="予定を追加" submit-label="追加" saving-label="追加中…" :saving="saving" :error="saveError" @close="close" @submit="save">
+    <FormField label="タイトル"><input v-model="form.title" placeholder="例: 打ち合わせ" /></FormField>
+    <div class="time-grid">
+      <FormField label="開始"><input v-model="form.startsAt" type="datetime-local" @change="handleStartChange" /></FormField>
+      <FormField label="終了"><input v-model="form.endsAt" type="datetime-local" /></FormField>
+    </div>
+    <FormField label="メモ（任意）"><textarea v-model="form.description" class="memo" /></FormField>
+  </FormDialog>
   <AlertModal v-model="validationError" />
 </template>
 
 <style scoped>
-.event-modal { width: min(480px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); color: var(--text-high); }
-.event-modal::backdrop { background: rgba(0,0,0,.6); }
-.event-form { padding: 20px; display: grid; gap: 14px; }
-.event-form h2 { margin: 0; font-size: 16px; }
 .time-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.event-form :deep(textarea.memo) { min-height: 80px; }
-.save-error { margin: 0; font-size: 13px; }
-.actions { display: flex; justify-content: flex-end; gap: 8px; }
 @media (max-width: 480px) { .time-grid { grid-template-columns: 1fr; } }
 </style>
