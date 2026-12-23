@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use axum::extract::FromRequestParts;
 use axum::http::header::{AUTHORIZATION, COOKIE};
 use axum::http::request::Parts;
+use axum::http::HeaderMap;
 use yuuka_core::{AuthError, WebError};
 use yuuka_types::{Role, SessionUser};
 
@@ -32,8 +33,10 @@ pub trait AuthBackend: Send + Sync {
     async fn desktop_user(&self, bearer_token: &str) -> Result<Option<SessionUser>, AuthError>;
 }
 
-const COOKIE_HOST: &str = "__Host-yuuka-session";
-const COOKIE_DEV: &str = "yuuka-session";
+/// セッション Cookie の名前（HTTPS）。発行（yuuka-auth）・検証・CSRF の判定が同じ名前を見る。
+pub const COOKIE_HOST: &str = "__Host-yuuka-session";
+/// セッション Cookie の名前（開発時の HTTP。`__Host-` は HTTPS でしか使えない）。
+pub const COOKIE_DEV: &str = "yuuka-session";
 
 /// `Cookie` ヘッダから指定名の値を取り出す。
 ///
@@ -49,12 +52,13 @@ fn cookie_value<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v)
 }
 
-/// `Authorization: Bearer <token>` を取り出す。
+/// `Authorization: Bearer <token>` を取り出す。認証・CSRF の判定・端末の特定が、同じ読み方をするための 1 か所。
 ///
 /// 既存 Node の `/^Bearer\s+(.+)$/i` と一致させる: スキーム語 `Bearer` は**大小無視**、
 /// スキームとトークンの区切りは**1 個以上の空白**（スペース/タブ）。
-fn bearer_token(parts: &Parts) -> Option<&str> {
-    let raw = parts.headers.get(AUTHORIZATION)?.to_str().ok()?;
+#[must_use]
+pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(AUTHORIZATION)?.to_str().ok()?;
     // 先頭 6 バイト = "Bearer"（ASCII 境界）。非 ASCII 先頭や 6 バイト未満は None。
     let (scheme, rest) = raw.split_at_checked(6)?;
     if !scheme.eq_ignore_ascii_case("bearer") {
@@ -84,7 +88,7 @@ async fn resolve_bearer_user(
     parts: &Parts,
     state: &AppState,
 ) -> Result<Option<SessionUser>, AuthError> {
-    let Some(tok) = bearer_token(parts) else {
+    let Some(tok) = bearer_token(&parts.headers) else {
         return Ok(None);
     };
     match state.auth.desktop_user(tok).await {
@@ -124,7 +128,7 @@ async fn resolve_user(parts: &Parts, state: &AppState) -> Result<Option<SessionU
             }
         }
     }
-    if let Some(tok) = bearer_token(parts) {
+    if let Some(tok) = bearer_token(&parts.headers) {
         match state.auth.desktop_user(tok).await {
             Ok(Some(user)) => return Ok(Some(user)),
             Ok(None) => {}
@@ -206,5 +210,31 @@ impl FromRequestParts<AppState> for OptionalUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         Ok(Self(resolve_user(parts, state).await?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bearer_token;
+    use axum::http::header::AUTHORIZATION;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn bearer_token_needs_the_scheme_a_space_and_a_token() {
+        for (value, expected) in [
+            ("Bearer abc", Some("abc")),
+            ("bearer abc", Some("abc")),
+            ("BEARER \t abc ", Some("abc")),
+            ("Bearer", None),
+            ("Bearer ", None),
+            ("Bearerabc", None),
+            ("Basic abc", None),
+            ("abc", None),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(AUTHORIZATION, HeaderValue::from_static(value));
+            assert_eq!(bearer_token(&headers), expected, "{value:?}");
+        }
+        assert_eq!(bearer_token(&HeaderMap::new()), None);
     }
 }

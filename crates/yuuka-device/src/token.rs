@@ -6,19 +6,12 @@
 use std::collections::HashSet;
 
 use rusqlite::params;
-use sha2::{Digest, Sha256};
+use yuuka_crypto::sha256_hex;
 use yuuka_db::{map_sqlite, query_opt};
 use yuuka_web::Db;
 
 /// 端末のクライアント種別（`desktop_tokens.client`）。
 pub const ANDROID: &str = "android";
-
-fn sha256_hex(token: &str) -> String {
-    Sha256::digest(token.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 
 /// 生トークンから端末トークン ID を引き、まだなら Android の端末として記録する。
 /// 見つからない・読み書きに失敗したときは `None`（イベントの読み出し自体は止めない）。

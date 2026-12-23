@@ -26,6 +26,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use yuuka_types::SessionUser;
+use yuuka_web::auth::{COOKIE_DEV, COOKIE_HOST};
 use yuuka_web::error::{bad_request, conflict, not_found, status_json};
 use yuuka_web::response::{json_ok, ok_message};
 use yuuka_web::{AdminUser, ApiError, AppState, AuthenticatedUser};
@@ -37,8 +38,6 @@ use crate::oidc::{LoginError, LogoutTarget, OidcClient};
 use crate::users::{LoginIdentity, LoginPolicy};
 use crate::{users, SessionStore};
 
-const COOKIE_HOST: &str = "__Host-yuuka-session";
-const COOKIE_DEV: &str = "yuuka-session";
 const STATE_COOKIE_HOST: &str = "__Host-yuuka-oidc-state";
 const STATE_COOKIE_DEV: &str = "yuuka-oidc-state";
 

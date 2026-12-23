@@ -23,7 +23,7 @@ pub mod static_files;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
-pub use auth::{AdminUser, AuthBackend, AuthenticatedUser, BearerUser, OptionalUser};
+pub use auth::{bearer_token, AdminUser, AuthBackend, AuthenticatedUser, BearerUser, OptionalUser};
 pub use client_ip::{client_ip, rate_limit_key};
 pub use config::WebConfig;
 pub use error::{ApiError, DomainError};

@@ -16,10 +16,8 @@ use axum::middleware::Next;
 use axum::response::Response;
 use yuuka_core::WebError;
 
+use crate::auth::{bearer_token, COOKIE_DEV, COOKIE_HOST};
 use crate::error::ApiError;
-
-const COOKIE_HOST: &str = "__Host-yuuka-session";
-const COOKIE_DEV: &str = "yuuka-session";
 
 /// CSRF ガード（`axum::middleware::from_fn` で使う）。`allowed_host` は許可オリジンのホスト名
 /// （`config.base_url` 由来・未設定 `None` は localhost/127.0.0.1/[::1] を許可する開発既定）。
@@ -56,17 +54,9 @@ fn header_str<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
 ///
 /// **#3**: スキーム語のみ（`Bearer ` で末尾がトークン空）の場合は Bearer 扱いしない — さもないと
 /// 空 Bearer で CSRF を回避しつつ auth extractor は Cookie にフォールバックする潜在バイパスになる。
-/// 判定は [`crate::auth`] の `bearer_token`（非空トークン必須）と一致させる。
+/// 判定が食い違わないよう、extractor と同じ [`bearer_token`]（非空トークン必須）を使う。
 fn has_bearer(req: &Request) -> bool {
-    let Some(raw) = header_str(req, "authorization") else {
-        return false;
-    };
-    let Some((scheme, rest)) = raw.split_at_checked(6) else {
-        return false;
-    };
-    scheme.eq_ignore_ascii_case("bearer")
-        && rest.starts_with(char::is_whitespace)
-        && !rest.trim().is_empty()
+    bearer_token(req.headers()).is_some()
 }
 
 /// セッション Cookie（ambient credential）を持つか。
