@@ -2,6 +2,7 @@
  * プッシュ通知（Web Push）の登録と設定。サーバー側は `crates/yuuka-device/src/web_push`、通知の表示は
  * `public/sw.js`。ブラウザの購読（この端末）と、アカウントの設定（すべての端末）を扱う。
  */
+import { toBase64 } from "../utils/base64";
 import { request } from "./http";
 
 const SUBSCRIPTIONS_URL = "/api/me/push-subscriptions";
@@ -59,7 +60,7 @@ export async function savePushSettings(
 
 /** ブラウザの鍵（ArrayBuffer）を、サーバーの公開鍵と同じ base64url にする。 */
 export function toBase64Url(buffer: ArrayBuffer): string {
-	return btoa(String.fromCharCode(...new Uint8Array(buffer)))
+	return toBase64(new Uint8Array(buffer))
 		.replaceAll("+", "-")
 		.replaceAll("/", "_")
 		.replace(/=+$/, "");

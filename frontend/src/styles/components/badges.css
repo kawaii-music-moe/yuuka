@@ -47,28 +47,3 @@
 	border-color: var(--border-matte);
 	color: var(--color-zinc-muted);
 }
-
-/* Webhook 受信履歴ステータス */
-.status-badge.status-delivery-received {
-	background-color: rgba(251, 191, 36, 0.12);
-	border-color: rgba(251, 191, 36, 0.4);
-	color: #fbbf24;
-}
-
-.status-badge.status-delivery-notified {
-	background-color: rgba(129, 199, 132, 0.12);
-	border-color: rgba(129, 199, 132, 0.4);
-	color: var(--color-green);
-}
-
-.status-badge.status-delivery-filtered {
-	background-color: rgba(255, 255, 255, 0.05);
-	border-color: var(--border-matte);
-	color: var(--color-zinc-muted);
-}
-
-.status-badge.status-delivery-failed {
-	background-color: rgba(207, 102, 121, 0.12);
-	border-color: rgba(207, 102, 121, 0.4);
-	color: var(--color-red);
-}

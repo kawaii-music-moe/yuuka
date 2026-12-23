@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 // Discord（Bot設定 › Discord）。旧 app.js の fetchDiscordSettings / loadAssistantConfig の
 //   Discord 部分 + index.html #tab-discord を移植し、再構成で旧 Bot基本設定の
@@ -14,6 +12,7 @@ import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 
 import { botAttributeApi } from "$lib/api/services";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { PageTabs } from "$lib/components/ui";
 import { activeBot } from "$lib/stores/activeBot";
 import { setHeaderExtra } from "$lib/stores/headerExtra";
@@ -139,10 +138,7 @@ const shown = $derived(isAssistantOwner ? view : "connection");
 // バッジは出さない。
 setHeaderExtra(headerTabs);
 
-const loadAssistantRequest = asyncState();
-onDestroy(() => {
-	loadAssistantRequest.cancel();
-});
+const loadAssistantRequest = componentAsyncState();
 </script>
 
 {#snippet headerTabs()}

@@ -11,7 +11,7 @@ import type { BotView } from "$lib/api/types";
 import { Button, confirmDialog, EmptyState, Icon } from "$lib/components/ui";
 import { activeBot } from "$lib/stores/activeBot";
 import { pushToast, toastError } from "$lib/stores/toast";
-import BotPicker, { type BotPickerItem } from "./BotPicker.svelte";
+import BotPicker, { toBotPickerItem } from "./BotPicker.svelte";
 import { isDefaultBot } from "./configTypes";
 
 let bots = $state<BotView[]>([]);
@@ -22,13 +22,7 @@ let loading = $state(false);
 let loaded = $state(false);
 let deletingId = $state<number | null>(null);
 
-const botItems = $derived<BotPickerItem[]>(
-	bots.map((b) => ({
-		id: b.id,
-		name: b.name || b.id,
-		avatarUrl: b.discord_avatar_url,
-	})),
-);
+const botItems = $derived(bots.map(toBotPickerItem));
 
 const KIND_LABELS: Record<string, string> = {
 	preference: "好み",

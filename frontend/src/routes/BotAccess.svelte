@@ -1,6 +1,4 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // ─────────────────────────────────────────────────────────────────────────
 // 連携の利用許可（Bot設定 › このBot）。「このBotに何を使わせるか」を 1 ページにまとめる。
 // 登録そのものは「連携サービス」（IntegratedOverlay）で行い、ここは許可の切り替えと確認だけ。
@@ -22,6 +20,7 @@ import type {
 	IntegratedBotView,
 	IntegratedGoogleAccountView,
 } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Button,
 	Checkbox,
@@ -137,19 +136,12 @@ async function onAssignChange(enabled: boolean) {
 	}
 }
 
-const loadBotGrantsRequest = asyncState((value) => {
+const loadBotGrantsRequest = componentAsyncState((value) => {
 	grantsLoading = value;
 });
-const loadToolsRequest = asyncState();
-onDestroy(() => {
-	loadBotGrantsRequest.cancel();
-	loadToolsRequest.cancel();
-});
-const loadOverviewRequest = asyncState((value) => {
+const loadToolsRequest = componentAsyncState();
+const loadOverviewRequest = componentAsyncState((value) => {
 	overviewLoaded = !value;
-});
-onDestroy(() => {
-	loadOverviewRequest.cancel();
 });
 </script>
 

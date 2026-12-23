@@ -80,11 +80,6 @@
 	border-color: #d4d4d8;
 }
 
-[data-theme="light"] .spinner {
-	border-color: rgba(0, 0, 0, 0.1);
-	border-top-color: rgba(0, 0, 0, 0.87);
-}
-
 [data-theme="light"] .btn-primary:hover {
 	background-color: #7722ff;
 }
@@ -93,14 +88,6 @@
 }
 [data-theme="light"] .btn-secondary:hover {
 	background-color: rgba(98, 0, 238, 0.08);
-}
-[data-theme="light"] .btn-filter:hover {
-	background-color: rgba(98, 0, 238, 0.08);
-}
-[data-theme="light"] .btn-filter.active {
-	background-color: var(--color-primary);
-	border-color: var(--color-primary);
-	color: #ffffff;
 }
 [data-theme="light"] .btn-icon:hover {
 	background-color: rgba(0, 0, 0, 0.04);
@@ -112,21 +99,6 @@
 [data-theme="light"] .menu-item.active {
 	color: var(--color-primary);
 	background-color: rgba(98, 0, 238, 0.12);
-}
-
-[data-theme="light"] .stat-card-badge-trend.positive {
-	color: var(--color-primary);
-	border-color: rgba(98, 0, 238, 0.3);
-}
-
-[data-theme="light"] #trend-area-path {
-	fill: rgba(98, 0, 238, 0.08) !important;
-}
-[data-theme="light"] #donut-segment {
-	stroke: var(--color-secondary) !important;
-}
-[data-theme="light"] #trend-line-path {
-	stroke: var(--color-primary) !important;
 }
 
 [data-theme="light"] .urgent-item:hover {
@@ -156,8 +128,7 @@
 [data-theme="light"] .sidebar-back-button:hover {
 	background-color: rgba(0, 0, 0, 0.05);
 }
-[data-theme="light"] .btn-trash:hover,
-[data-theme="light"] .btn-credential-delete:hover {
+[data-theme="light"] .btn-trash:hover {
 	background-color: rgba(0, 0, 0, 0.04);
 }
 [data-theme="light"] .admin-btn-action:hover {
@@ -171,21 +142,14 @@
 }
 
 /* ステータスバッジ（components/badges.css） */
-[data-theme="light"] .status-badge.status-pending,
-[data-theme="light"] .status-badge.status-delivery-received {
+[data-theme="light"] .status-badge.status-pending {
 	background-color: rgba(180, 130, 0, 0.1);
 	color: #9a6700;
 }
 
-[data-theme="light"] .status-badge.status-sent,
-[data-theme="light"] .status-badge.status-delivery-notified {
+[data-theme="light"] .status-badge.status-sent {
 	background-color: rgba(34, 134, 58, 0.1);
 	color: #1a7f37;
-}
-
-[data-theme="light"] .status-badge.status-delivery-failed {
-	background-color: rgba(180, 35, 24, 0.08);
-	color: #b42318;
 }
 
 /* ホーム（views/home.css） */

@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	downmix,
 	integratedLoudness,
 	prepareReference,
 	REFERENCE_SAMPLE_RATE,
@@ -66,14 +65,5 @@ describe("prepareReference", () => {
 			sine(1000, 0.001, 2),
 		);
 		assert.ok(peak(prepareReference(spiky)) <= 1.0000001);
-	});
-});
-
-describe("downmix", () => {
-	it("averages channels", () => {
-		assert.deepEqual(
-			[...downmix([Float32Array.of(1, 0), Float32Array.of(0, 1)])],
-			[0.5, 0.5],
-		);
 	});
 });

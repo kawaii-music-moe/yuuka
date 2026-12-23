@@ -13,12 +13,7 @@
 //     ここではシンプルに toggle 成功後 overview を再取得する（正確性優先・少データ）。
 // ─────────────────────────────────────────────────────────────────────────
 
-import {
-	credentialApi,
-	integratedApi,
-	mcpApi,
-	settingsApi,
-} from "$lib/api/services";
+import { credentialApi, integratedApi, mcpApi } from "$lib/api/services";
 import type {
 	IntegratedBotView,
 	IntegratedCredentialView,
@@ -35,14 +30,17 @@ import {
 	Select,
 } from "$lib/components/ui";
 import { googleEnabled, googleGrantBody } from "$lib/googleAssign";
+import { startGoogleOAuth } from "$lib/googleOAuth";
 import { INTEGRATED_SECTIONS } from "$lib/managementSections";
 import { isAdmin } from "$lib/stores/session";
 import { pushToast, toastError } from "$lib/stores/toast";
 import { replaceQueryWithout } from "$lib/urlQuery";
 import DiscordLinkCard from "./integrated/DiscordLinkCard.svelte";
 import IntCalendarsModal from "./integrated/IntCalendarsModal.svelte";
+import IntCard from "./integrated/IntCard.svelte";
 import IntGrantChips from "./integrated/IntGrantChips.svelte";
 import LinkedAccountRow from "./integrated/LinkedAccountRow.svelte";
+import McpServerCard from "./integrated/McpServerCard.svelte";
 import ManagementOverlayShell from "./ManagementOverlayShell.svelte";
 
 let bots = $state<IntegratedBotView[]>([]);
@@ -291,11 +289,6 @@ async function openApp(server: IntegratedMcpServerView, tool: string) {
 	appOpen = true;
 }
 
-// 画面（ui:// リソース）を持つツール。
-function appTools(serverId: number) {
-	return (mcpDetails[serverId]?.tools ?? []).filter((t) => t.ui_resource_uri);
-}
-
 // ── OAuth 2.1 認可 ──
 // 認可 URL へ画面ごと遷移する。認可サーバーから戻ると /integrated/mcp に結果付きで戻ってくる。
 async function startOAuth(server: IntegratedMcpServerView) {
@@ -320,15 +313,6 @@ async function disconnectOAuth(server: IntegratedMcpServerView) {
 	} catch (e) {
 		toastError(e);
 	}
-}
-
-/** 認証の状態の表示文言。 */
-function authLabel(serverId: number): string {
-	const auth = mcpDetails[serverId]?.auth;
-	if (!auth) return "";
-	if (auth.mode === "bearer") return "トークン認証";
-	if (auth.mode === "oauth") return "OAuth 認可済み";
-	return auth.authorization_required ? "認可が必要" : "認証なし";
 }
 
 // ── MCP 登録フォーム（旧 int-mcp-form） ──
@@ -408,13 +392,8 @@ async function onAssignChange(botId: string, enabled: boolean) {
 
 // Google 連携の開始と、切れた連携のやり直し（旧 int-google-connect → OAuth URL へ遷移）。
 // Gmail を許可済みのアカウントなら、やり直しでもサーバーが Gmail の許可を求める。
-async function connectGoogle() {
-	try {
-		const r = await settingsApi.googleOAuthUrl();
-		if (r.url) window.location.href = r.url;
-	} catch (e) {
-		toastError(e);
-	}
+function connectGoogle() {
+	void startGoogleOAuth();
 }
 </script>
 
@@ -475,8 +454,8 @@ async function connectGoogle() {
 						<p class="description-text">未登録です。</p>
 					{:else}
 						{#each credentials as c (c.service_name)}
-							<div class="glass int-card">
-								<div class="int-card-head">
+							<IntCard>
+								{#snippet head()}
 									<div>
 										<strong>{c.service_name}</strong>
 										<span class="int-card-sub">{c.username}</span>
@@ -486,14 +465,14 @@ async function connectGoogle() {
 										small
 										onclick={() => deleteCredential(c.service_name)}>削除</Button
 									>
-								</div>
+								{/snippet}
 								<IntGrantChips
 									{bots}
 									grantedIds={credGrantedIds(c.service_name)}
 									ontoggle={(botId, granted) =>
 										toggleCred(botId, c.service_name, granted)}
 								/>
-							</div>
+							</IntCard>
 						{/each}
 					{/if}
 				</div>
@@ -554,63 +533,19 @@ async function connectGoogle() {
 						<p class="description-text">未登録です。</p>
 					{:else}
 						{#each mcpServers as s (s.id)}
-							<div class="glass int-card">
-								<div class="int-card-head">
-									<div class="int-mcp-info">
-										<strong>{s.name}</strong>
-										<span class="int-mcp-state" class:on={s.enabled}
-											>{s.enabled ? "有効" : "無効"}</span
-										>
-										{#if authLabel(s.id)}
-											<span
-												class="int-mcp-state"
-												class:warn={mcpDetails[s.id]?.auth.authorization_required &&
-													mcpDetails[s.id]?.auth.mode === "none"}>{authLabel(s.id)}</span
-											>
-										{/if}
-										<div class="int-mcp-url">{s.endpoint_url} ・ {s.tools} tools</div>
-									</div>
-									<div class="int-mcp-actions">
-										{#if mcpDetails[s.id]?.can_manage && mcpDetails[s.id]?.auth.mode === "none"}
-											<Button variant="secondary" small onclick={() => startOAuth(s)}
-												>OAuthで認可</Button
-											>
-										{/if}
-										{#if mcpDetails[s.id]?.can_manage && mcpDetails[s.id]?.auth.mode === "oauth"}
-											<Button variant="secondary" small onclick={() => disconnectOAuth(s)}
-												>認可を解除</Button
-											>
-										{/if}
-										<Button variant="secondary" small onclick={() => refreshMcpTools(s)}
-											>Tool再取得</Button
-										>
-										<Button variant="secondary" small onclick={() => toggleMcpServer(s)}
-											>{s.enabled ? "無効化" : "有効化"}</Button
-										>
-										<Button variant="secondary" small onclick={() => deleteMcpServer(s)}
-											>削除</Button
-										>
-									</div>
-								</div>
-								{#if mcpDetails[s.id]?.can_manage && s.enabled && appTools(s.id).length > 0}
-									<div class="int-mcp-apps">
-										<span class="int-mcp-apps-label">画面:</span>
-										{#each appTools(s.id) as t (t.name)}
-											<Button
-												variant="secondary"
-												small
-												title={t.description || t.name}
-												onclick={() => openApp(s, t.name)}>{t.name}</Button
-											>
-										{/each}
-									</div>
-								{/if}
-								<IntGrantChips
-									{bots}
-									grantedIds={mcpGrantedIds(s.id)}
-									ontoggle={(botId, granted) => toggleMcp(botId, s.id, granted)}
-								/>
-							</div>
+							<McpServerCard
+								server={s}
+								detail={mcpDetails[s.id]}
+								{bots}
+								grantedIds={mcpGrantedIds(s.id)}
+								ongrant={(botId, granted) => toggleMcp(botId, s.id, granted)}
+								onauthorize={() => startOAuth(s)}
+								ondisconnect={() => disconnectOAuth(s)}
+								onrefresh={() => refreshMcpTools(s)}
+								ontoggle={() => toggleMcpServer(s)}
+								ondelete={() => deleteMcpServer(s)}
+								onopenapp={(tool) => openApp(s, tool)}
+							/>
 						{/each}
 					{/if}
 				</div>
@@ -716,53 +651,9 @@ async function connectGoogle() {
 		max-height: 520px;
 		overflow-y: auto;
 	}
-	.int-card {
-		padding: 12px 14px;
-		border-radius: 8px;
-	}
-	.int-card-head {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 8px;
-	}
 	.int-card-sub {
 		font-size: 0.78rem;
 		color: var(--color-zinc-muted, #a1a1aa);
-	}
-	.int-mcp-info {
-		min-width: 0;
-	}
-	.int-mcp-state {
-		font-size: 0.72rem;
-		color: #71717a;
-	}
-	.int-mcp-state.on {
-		color: #10b981;
-	}
-	.int-mcp-state.warn {
-		color: #f59e0b;
-	}
-	.int-mcp-apps {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 6px;
-		margin: 8px 0 4px;
-	}
-	.int-mcp-apps-label {
-		font-size: 0.72rem;
-		color: var(--color-zinc-muted, #a1a1aa);
-	}
-	.int-mcp-url {
-		font-size: 0.72rem;
-		color: var(--color-zinc-muted, #a1a1aa);
-		word-break: break-all;
-	}
-	.int-mcp-actions {
-		display: flex;
-		gap: 6px;
-		flex-shrink: 0;
 	}
 	.int-mono {
 		font-family: var(--font-family-mono);

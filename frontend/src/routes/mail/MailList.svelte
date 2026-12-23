@@ -1,10 +1,9 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
-import { asyncState } from "$lib/asyncState";
 // 受信したメールと要約の一覧。開くと本文（文字だけ）と要約の詳細を出す。
 
 import { mailApi } from "$lib/api/services";
 import type { MailDetail, MailStatus, MailSummary } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { Badge, Button, EmptyState, Modal, Select } from "$lib/components/ui";
 import { pushToast, toastError } from "$lib/stores/toast";
 import { categoryLabel, STATUS_LABELS } from "./mailUtils";
@@ -24,14 +23,10 @@ let detail = $state<MailDetail | null>(null);
 let detailOpen = $state(false);
 let busy = $state(false);
 
-const request = asyncState((value) => {
+const request = componentAsyncState((value) => {
 	loading = value;
 });
-const detailRequest = asyncState();
-onDestroy(() => {
-	request.cancel();
-	detailRequest.cancel();
-});
+const detailRequest = componentAsyncState();
 
 async function load(status: MailStatus | "", before?: number) {
 	await request.run(

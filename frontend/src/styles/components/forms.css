@@ -1,4 +1,4 @@
-/* フォーム部品（入力・折りたたみセクション）。 */
+/* フォーム部品（入力）。 */
 
 /* ==============================================================================
    FORM CONTROLS & INPUTS (Discord Styling)
@@ -16,39 +16,6 @@
 	font-weight: 700;
 	text-transform: uppercase;
 	letter-spacing: 0.05em;
-}
-
-/* 折りたたみセクション（<details class="collapsible-group">）。
-   <summary> は .form-group label と同じ見た目にし、左にシェブロンを付ける。 */
-.collapsible-group > summary {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	cursor: pointer;
-	user-select: none;
-	list-style: none; /* Firefox のデフォルト三角を消す */
-	font-size: 0.72rem;
-	color: var(--text-secondary);
-	font-weight: 700;
-	text-transform: uppercase;
-	letter-spacing: 0.05em;
-	margin-bottom: 8px;
-}
-.collapsible-group > summary::-webkit-details-marker {
-	display: none; /* WebKit/Blink のデフォルト三角を消す */
-}
-.collapsible-group > summary::before {
-	content: "▸";
-	display: inline-block;
-	font-size: 0.85rem;
-	line-height: 1;
-	transition: transform 0.18s ease;
-}
-.collapsible-group[open] > summary::before {
-	transform: rotate(90deg);
-}
-.collapsible-group > summary:hover {
-	color: var(--text-primary);
 }
 
 /* Discord連携タブ（.discord-tab）配下のみ、注釈サイズ（0.72〜0.75rem）で描かれていた
