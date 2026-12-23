@@ -19,6 +19,8 @@ on:
       - deploy/prod/run-yuuka.sh
       - deploy/systemd/yuuka.service.example
       - deploy/systemd/yuuka-redis.service.example
+      - deploy/systemd/yuuka-backup.service.example
+      - deploy/systemd/no-userns.conf.example
 
 permissions:
   contents: read

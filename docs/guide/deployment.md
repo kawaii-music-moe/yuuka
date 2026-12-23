@@ -81,6 +81,7 @@ mkdir -p data
 mkdir -p ~/.config/systemd/user
 cp deploy/systemd/yuuka.service.example       ~/.config/systemd/user/yuuka.service
 cp deploy/systemd/yuuka-redis.service.example ~/.config/systemd/user/yuuka-redis.service
+# Ubuntu 23.10 以降だけ: 下の「Ubuntu で動かすとき」のコマンドを、ここで実行する
 systemctl --user daemon-reload
 systemctl --user enable --now yuuka-redis.service
 systemctl --user set-environment YUUKA_INIT_DB=1
@@ -92,6 +93,24 @@ systemctl --user unset-environment YUUKA_INIT_DB
 起動しないときは `journalctl --user -u yuuka.service -n 100` を見ます。`{BASE_URL}/manage/` を開き、管理者に指定した
 アカウントでログインしたら完了です。ほかの人は、管理画面「招待コード」で発行したリンクから登録します。
 毎日の[バックアップ](#db-のバックアップ)も設定してください。
+
+### Ubuntu で動かすとき
+
+Ubuntu 23.10 以降は、一般ユーザーが名前空間を作ることを制限しています（`sysctl kernel.apparmor_restrict_unprivileged_userns`
+が `1`）。ユニットの隔離の設定がこれに当たり、`status=218/CAPABILITIES` か `226/NAMESPACE` で起動しません。
+名前空間が要る隔離だけを外す追加の設定を置きます。
+
+```bash
+for unit in yuuka yuuka-redis yuuka-backup; do
+  mkdir -p ~/.config/systemd/user/$unit.service.d
+  cp deploy/systemd/no-userns.conf.example ~/.config/systemd/user/$unit.service.d/no-userns.conf
+done
+systemctl --user daemon-reload
+```
+
+外すと、yuuka は実行ユーザーのホーム全体を読み書きできます。ほかの用途のファイルを置いていない、yuuka 専用の OS ユーザーで
+動かしてください。隔離を残したい場合は、代わりにホスト側の制限を外す方法もあります
+（`kernel.apparmor_restrict_unprivileged_userns=0`）。ただし、ホストのすべてのプログラムに影響します。
 
 ---
 

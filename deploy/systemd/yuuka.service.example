@@ -32,6 +32,7 @@ TasksMax=512
 
 # ─── 隔離（Bot やブラウザ操作が破られてもホームの他の場所に届かないようにする） ───
 # ホームは空に見せ、チェックアウトは読み取りのみ、data/ だけ書き込める。
+# Ubuntu 23.10 以降などで status=218/CAPABILITIES か 226/NAMESPACE になるときは、no-userns.conf.example を使う。
 ProtectHome=tmpfs
 BindReadOnlyPaths=%h/yuuka
 BindPaths=%h/yuuka/data

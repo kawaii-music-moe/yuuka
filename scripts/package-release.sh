@@ -29,7 +29,8 @@ cp -R dist/public "$stage/dist/public"
 cp --parents -t "$stage" \
   README.md CHANGELOG.md LICENSE .env.example example.yaml docs/guide/*.md deploy/README.md \
   deploy/prod/run-yuuka.sh deploy/prod/redis.conf deploy/prod/config.yaml.example \
-  deploy/systemd/yuuka{,-redis,-backup}.service.example deploy/systemd/yuuka-backup.timer.example
+  deploy/systemd/yuuka{,-redis,-backup}.service.example deploy/systemd/yuuka-backup.timer.example \
+  deploy/systemd/no-userns.conf.example
 node scripts/third-party-licenses.mjs > "$stage/THIRD-PARTY-LICENSES.txt"
 
 tar -C "$work" --sort=name --owner=0 --group=0 --numeric-owner \

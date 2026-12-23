@@ -16,8 +16,8 @@ units="$HOME/.config/systemd/user"
 
 fail() {
   echo "❌ $*" >&2
-  systemctl --user status --no-pager yuuka.service yuuka-redis.service >&2 || true
-  journalctl --user --no-pager -n 100 >&2 || true
+  systemctl --user status --no-pager yuuka.service yuuka-redis.service yuuka-backup.service >&2 || true
+  journalctl --user --no-pager -n 60 >&2 || true
   exit 1
 }
 check() { # <期待する HTTP コード> <パス>
@@ -37,6 +37,8 @@ verify_running() {
   check 200 /voice
   check 200 /manage/
   check 401 /api/me
+  systemctl --user is-active --quiet yuuka-redis.service || fail 'yuuka-redis.service が動いていません'
+  systemctl --user start yuuka-backup.service || fail 'yuuka-backup.service が失敗しました'
 }
 
 echo '== リリースから立てる'
@@ -55,6 +57,12 @@ chmod 600 deploy/prod/config.yaml deploy/prod/secret.key
 mkdir -p data "$units"
 cp deploy/systemd/yuuka.service.example "$units/yuuka.service"
 cp deploy/systemd/yuuka-redis.service.example "$units/yuuka-redis.service"
+cp deploy/systemd/yuuka-backup.service.example "$units/yuuka-backup.service"
+# ランナーは Ubuntu なので、まず「Ubuntu で動かすとき」の設定で確かめる。
+for unit in yuuka yuuka-redis yuuka-backup; do
+  mkdir -p "$units/$unit.service.d"
+  cp deploy/systemd/no-userns.conf.example "$units/$unit.service.d/no-userns.conf"
+done
 systemctl --user daemon-reload
 systemctl --user enable --now yuuka-redis.service
 systemctl --user set-environment YUUKA_INIT_DB=1
@@ -85,4 +93,12 @@ cp -a previous/public dist/public
 cp "$(find data/before-update -name 'yuuka-*.db' | sort | tail -1)" data/yuuka.db
 systemctl --user start yuuka.service
 verify_running
+
+echo '== 隔離を外さないユニット（Ubuntu 以外の手順）'
+sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+rm -r "$units"/yuuka{,-redis,-backup}.service.d
+systemctl --user daemon-reload
+systemctl --user restart yuuka-redis.service yuuka.service
+verify_running
+
 echo '✅ 配布物だけで、新規の起動・更新・戻す手順が通りました'
