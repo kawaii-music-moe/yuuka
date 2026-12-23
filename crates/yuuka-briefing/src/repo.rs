@@ -4,10 +4,10 @@
 //! 全ユーザー横断の走査は定時配信（[`list_enabled_reports`]・[`CrossUserAccess`] 証憑必須）だけ。
 //! 名前の重複と登録上限は、書き込みと同じトランザクションの中で確かめる。
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Row};
 use serde_json::Value;
 use yuuka_core::{CrossUserAccess, DbError};
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
 
 use crate::model::{PeriodicReport, ReportSection, ReportSettings, TargetType, MAX_REPORTS};
@@ -40,16 +40,15 @@ pub async fn list_reports(
     let (u, b) = (user_id.to_owned(), bot_id.to_owned());
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(&format!(
+            query_all(
+                conn,
+                &format!(
                     "SELECT {COLUMNS} FROM periodic_reports \
                      WHERE user_id = ?1 AND bot_id = ?2 ORDER BY id ASC"
-                ))
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![u, b], report_from_row)
-                .map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                ),
+                params![u, b],
+                report_from_row,
+            )
         })
         .await
 }
@@ -67,7 +66,8 @@ pub async fn find_report(
     let (u, b) = (user_id.to_owned(), bot_id.to_owned());
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 &format!(
                     "SELECT {COLUMNS} FROM periodic_reports \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3"
@@ -75,8 +75,6 @@ pub async fn find_report(
                 params![id, u, b],
                 report_from_row,
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -93,14 +91,15 @@ pub async fn list_enabled_reports(
 ) -> Result<Vec<PeriodicReport>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(&format!(
+            query_all(
+                conn,
+                &format!(
                     "SELECT {COLUMNS} FROM periodic_reports WHERE enabled = 1 \
                      ORDER BY user_id ASC, bot_id ASC, id ASC"
-                ))
-                .map_err(map_sqlite)?;
-            let rows = stmt.query_map([], report_from_row).map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                ),
+                [],
+                report_from_row,
+            )
         })
         .await
 }
@@ -214,13 +213,11 @@ pub(crate) async fn delete_report(
     let (u, b) = (user_id.to_owned(), bot_id.to_owned());
     db.writer
         .execute(move |conn| {
-            let deleted = conn
-                .execute(
-                    "DELETE FROM periodic_reports WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                    params![id, u, b],
-                )
-                .map_err(map_sqlite)?;
-            Ok(deleted > 0)
+            execute_changed(
+                conn,
+                "DELETE FROM periodic_reports WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
+                params![id, u, b],
+            )
         })
         .await
 }

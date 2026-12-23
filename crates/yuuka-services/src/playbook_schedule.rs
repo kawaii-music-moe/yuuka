@@ -15,9 +15,9 @@
 //! のみで catch-up しないため、これは Node との意図的挙動差（復帰時に 1 回だけ多く走りうる）。
 
 use async_trait::async_trait;
-use jiff::civil::DateTime;
-use jiff::tz::TimeZone;
 use jiff::ZonedDateTime;
+use yuuka_core::datetime::db_to_local;
+use yuuka_core::text::truncate_chars;
 use yuuka_core::{BotId, DbError, UserId, UserScope};
 use yuuka_playbook::cron::DueSchedule;
 use yuuka_playbook::repo::PlaybookRepo;
@@ -81,8 +81,8 @@ fn is_due(schedule: &DueSchedule, now: &ZonedDateTime) -> bool {
     let reference = schedule
         .last_run_at
         .as_deref()
-        .and_then(parse_local)
-        .or_else(|| parse_local(&schedule.created_at));
+        .and_then(db_to_local)
+        .or_else(|| db_to_local(&schedule.created_at));
     let Some(reference) = reference else {
         tracing::warn!(
             schedule_id = schedule.id,
@@ -182,17 +182,6 @@ async fn notify(ctx: &ServiceContext, user_id: &UserId, bot_id: &BotId, content:
     if !ctx.notifier.send(notification).await {
         tracing::warn!(user = %user_id, "⚠️ マクロ定期実行結果の通知に失敗（run は記録済み）");
     }
-}
-
-/// DB 形式 `'YYYY-MM-DD HH:MM:SS'`（ローカル）を [`ZonedDateTime`] へ。
-fn parse_local(s: &str) -> Option<ZonedDateTime> {
-    let naive = DateTime::strptime("%Y-%m-%d %H:%M:%S", s).ok()?;
-    naive.to_zoned_datetime(TimeZone::system()).ok()
-}
-
-/// 先頭 `n` 文字に切り詰める（JS `String.prototype.slice(0, n)` 近似・BMP は一致）。
-fn truncate_chars(s: &str, n: usize) -> String {
-    s.chars().take(n).collect()
 }
 
 #[cfg(test)]

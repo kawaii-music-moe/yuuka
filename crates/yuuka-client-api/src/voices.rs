@@ -15,9 +15,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use base64::Engine as _;
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Row};
 use serde::Deserialize;
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all, query_exists, query_opt};
 use yuuka_orchestrator::bot_repo;
 use yuuka_web::{AppState, AuthenticatedUser, Db};
 
@@ -192,13 +192,12 @@ async fn list(
     let voices = db
         .read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(&format!(
-                    "SELECT {COLUMNS} FROM bot_voices WHERE bot_id = ?1 ORDER BY id"
-                ))
-                .map_err(map_sqlite)?;
-            let rows = stmt.query_map(params![bot_id], view).map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+            query_all(
+                conn,
+                &format!("SELECT {COLUMNS} FROM bot_voices WHERE bot_id = ?1 ORDER BY id"),
+                params![bot_id],
+                view,
+            )
         })
         .await?;
     Ok(Json(voices))
@@ -294,15 +293,11 @@ async fn update(
     let updated = db
         .writer
         .transaction(move |tx| {
-            let exists = tx
-                .query_row(
-                    "SELECT 1 FROM bot_voices WHERE id = ?1 AND bot_id = ?2",
-                    params![id, bot_id],
-                    |_| Ok(()),
-                )
-                .optional()
-                .map_err(map_sqlite)?
-                .is_some();
+            let exists = query_exists(
+                tx,
+                "SELECT 1 FROM bot_voices WHERE id = ?1 AND bot_id = ?2",
+                params![id, bot_id],
+            )?;
             if !exists {
                 return Ok(None);
             }
@@ -365,13 +360,12 @@ async fn state(
     let bytes: Option<Vec<u8>> = db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT speaker_state FROM bot_voices WHERE id = ?1 AND bot_id = ?2",
                 params![id, bot_id],
                 |r| r.get(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await?;
     state_response(bytes)
@@ -388,13 +382,12 @@ async fn active(
     let voice = db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 &format!("SELECT {COLUMNS} FROM bot_voices WHERE bot_id = ?1 AND active = 1"),
                 params![bot_id],
                 view,
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await?;
     Ok(Json(voice))
@@ -411,13 +404,12 @@ async fn active_state(
     let bytes: Option<Vec<u8>> = db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT speaker_state FROM bot_voices WHERE bot_id = ?1 AND active = 1",
                 params![bot_id],
                 |r| r.get(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await?;
     state_response(bytes)

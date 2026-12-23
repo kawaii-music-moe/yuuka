@@ -5,9 +5,9 @@
 //! `has_secret` フラグのみを露出し、暗号文は決して JSON へ出さない（§3.13.4）。
 
 use base64::Engine as _;
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Row};
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
 
 /// 暗号化済みシークレットの 3 列（hex）。
@@ -186,13 +186,12 @@ pub async fn get_endpoint(
     let uid = user_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT * FROM webhook_endpoints WHERE user_id = ?1 AND id = ?2",
                 params![uid, id],
                 row_to_endpoint,
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -208,13 +207,12 @@ pub async fn get_endpoint_by_token(
     let token = token.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT * FROM webhook_endpoints WHERE token = ?1",
                 params![token],
                 row_to_endpoint,
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -233,21 +231,14 @@ pub async fn list_endpoints(
     let bid = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT * FROM webhook_endpoints \
+            query_all(
+                conn,
+                "SELECT * FROM webhook_endpoints \
                      WHERE user_id = ?1 AND (bot_id = ?2 OR bot_id IS NULL) \
                      ORDER BY created_at DESC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid, bid], row_to_endpoint)
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                params![uid, bid],
+                row_to_endpoint,
+            )
         })
         .await
 }
@@ -298,31 +289,29 @@ pub async fn update_endpoint(
     let uid = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE webhook_endpoints SET \
+            execute_changed(
+                tx,
+                "UPDATE webhook_endpoints SET \
                        name = ?1, secret_encrypted = ?2, secret_iv = ?3, secret_tag = ?4, \
                        notify_target_type = ?5, notify_target_id = ?6, template = ?7, \
                        filter_keyword = ?8, create_todo = ?9, create_reminder = ?10, enabled = ?11 \
                      WHERE user_id = ?12 AND id = ?13",
-                    params![
-                        name,
-                        enc,
-                        iv,
-                        tag,
-                        notify_type,
-                        notify_id,
-                        template,
-                        filter,
-                        i64::from(create_todo),
-                        i64::from(create_reminder),
-                        i64::from(enabled),
-                        uid,
-                        id,
-                    ],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![
+                    name,
+                    enc,
+                    iv,
+                    tag,
+                    notify_type,
+                    notify_id,
+                    template,
+                    filter,
+                    i64::from(create_todo),
+                    i64::from(create_reminder),
+                    i64::from(enabled),
+                    uid,
+                    id,
+                ],
+            )
         })
         .await
 }
@@ -335,13 +324,11 @@ pub async fn delete_endpoint(db: &Db, user_id: &str, id: i64) -> Result<bool, Db
     let uid = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "DELETE FROM webhook_endpoints WHERE user_id = ?1 AND id = ?2",
-                    params![uid, id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            execute_changed(
+                tx,
+                "DELETE FROM webhook_endpoints WHERE user_id = ?1 AND id = ?2",
+                params![uid, id],
+            )
         })
         .await
 }
@@ -437,17 +424,15 @@ pub async fn list_deliveries(
     let bid = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT * FROM webhook_deliveries \
+            query_all(
+                conn,
+                "SELECT * FROM webhook_deliveries \
                      WHERE user_id = ?1 AND (?3 IS NULL OR endpoint_id = ?3) \
                        AND endpoint_id IN (SELECT id FROM webhook_endpoints \
                                             WHERE user_id = ?1 AND (bot_id = ?2 OR bot_id IS NULL)) \
                      ORDER BY id DESC LIMIT ?4",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid, bid, endpoint_id, limit], |row: &Row| {
+                params![uid, bid, endpoint_id, limit],
+                |row: &Row| {
                     Ok(WebhookDelivery {
                         id: row.get("id")?,
                         endpoint_id: row.get("endpoint_id")?,
@@ -457,13 +442,8 @@ pub async fn list_deliveries(
                         detail: row.get("detail")?,
                         created_at: row.get("created_at")?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }

@@ -11,7 +11,8 @@
 //! （`desktop_tokens`）へ sha256 で永続化する（[`desktop::add_desktop_token`]）。store は main で 1 度
 //! 生成して router へ注入し、web 再起動を跨いで保持する（webhook の crypto と同方式の Extension）。
 
-use yuuka_web::error::server_error;
+use yuuka_web::error::{bad_request, server_error};
+use yuuka_web::response::json_ok;
 use yuuka_web::ADMIN_PREFIX;
 
 use std::collections::{HashMap, VecDeque};
@@ -24,11 +25,11 @@ use axum::http::{header, Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use yuuka_core::config::{DEFAULT_DESKTOP_DEVICE_CODE_TTL_SECS, DEFAULT_DESKTOP_TOKEN_TTL_DAYS};
-use yuuka_db::map_sqlite;
+use yuuka_db::query_opt;
 use yuuka_web::{client_ip, rate_limit_key, AppState, AuthenticatedUser, Db, ScopedJson};
 
 use crate::audit::add_audit_log;
@@ -428,13 +429,12 @@ async fn lookup_user(
     let uid = discord_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT username, role FROM users WHERE id = ?1",
                 params![uid],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -521,11 +521,7 @@ async fn approve_handler(
 ) -> Response {
     let user_code = as_opt_string(body.user_code).unwrap_or_default();
     if user_code.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "success": false, "message": "ユーザーコードが必要です。" })),
-        )
-            .into_response();
+        return bad_request("ユーザーコードが必要です。");
     }
     match store.approve(&user_code, &user.0.user_id) {
         ApproveOutcome::Ok { device_name } => {
@@ -538,11 +534,7 @@ async fn approve_handler(
                 None,
             )
             .await;
-            (
-                StatusCode::OK,
-                Json(json!({ "success": true, "device_name": device_name })),
-            )
-                .into_response()
+            json_ok(json!({ "success": true, "device_name": device_name }))
         }
         ApproveOutcome::Expired => (
             StatusCode::GONE,
@@ -573,27 +565,19 @@ async fn lookup_handler(
 ) -> Response {
     let user_code = as_opt_string(body.user_code).unwrap_or_default();
     if user_code.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "success": false, "message": "ユーザーコードが必要です。" })),
-        )
-            .into_response();
+        return bad_request("ユーザーコードが必要です。");
     }
     match store.lookup(&user_code) {
         LookupOutcome::Found {
             device_name,
             age_secs,
             remaining_secs,
-        } => (
-            StatusCode::OK,
-            Json(json!({
-                "success": true,
-                "device_name": device_name,
-                "age_secs": age_secs,
-                "expires_in": remaining_secs,
-            })),
-        )
-            .into_response(),
+        } => json_ok(json!({
+            "success": true,
+            "device_name": device_name,
+            "age_secs": age_secs,
+            "expires_in": remaining_secs,
+        })),
         LookupOutcome::AlreadyApproved => already_approved(),
         LookupOutcome::NotFound => (
             StatusCode::NOT_FOUND,
@@ -624,14 +608,8 @@ async fn token_handler(
         PollDecision::Expired => {
             (StatusCode::GONE, Json(json!({ "error": "expired_token" }))).into_response()
         }
-        PollDecision::SlowDown => {
-            (StatusCode::OK, Json(json!({ "error": "slow_down" }))).into_response()
-        }
-        PollDecision::Pending => (
-            StatusCode::OK,
-            Json(json!({ "error": "authorization_pending" })),
-        )
-            .into_response(),
+        PollDecision::SlowDown => json_ok(json!({ "error": "slow_down" })),
+        PollDecision::Pending => json_ok(json!({ "error": "authorization_pending" })),
         PollDecision::Approved {
             approved_user,
             device_name,
@@ -677,20 +655,16 @@ async fn token_handler(
             } else {
                 role
             };
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "access_token": raw_token,
-                    "token_type": "Bearer",
-                    "expires_in": u64::from(store.token_ttl_days) * 24 * 60 * 60,
-                    "user": {
-                        "discordId": approved_user,
-                        "username": username,
-                        "role": role,
-                    },
-                })),
-            )
-                .into_response()
+            json_ok(json!({
+                "access_token": raw_token,
+                "token_type": "Bearer",
+                "expires_in": u64::from(store.token_ttl_days) * 24 * 60 * 60,
+                "user": {
+                    "discordId": approved_user,
+                    "username": username,
+                    "role": role,
+                },
+            }))
         }
     }
 }

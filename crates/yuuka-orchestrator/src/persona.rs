@@ -3,9 +3,9 @@
 //! `bot_active_personas(user_id, bot_id) → persona_id → personas.prompt`。行が無ければ `None`
 //! （呼び出し側は既定ペルソナ [`crate::system_prompt::DEFAULT_PERSONA`] へフォールバックする）。
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::query_opt;
 use yuuka_web::Db;
 
 /// `(user_id, bot_id)` に適用中のペルソナ prompt を返す（無ければ `None`）。
@@ -20,15 +20,14 @@ pub async fn active_persona_prompt(
     let (user_id, bot_id) = (user_id.to_owned(), bot_id.to_owned());
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT p.prompt FROM bot_active_personas a \
                  JOIN personas p ON p.id = a.persona_id \
                  WHERE a.user_id = ?1 AND a.bot_id = ?2",
                 params![user_id, bot_id],
                 |r| r.get::<_, String>(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }

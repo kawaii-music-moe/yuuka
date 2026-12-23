@@ -14,8 +14,6 @@
 //! （`yuuka_services::NotifierDeliveryRunner`＝定時配信と同じ生成・送信経路）は supervisor が
 //! [`routes_with`] で注入する。[`routes`] の既定は [`NullDeliveryRunner`]（常に `false`＝未配信）。
 
-use yuuka_web::error::bad_request;
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -26,8 +24,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use yuuka_core::DbError;
-use yuuka_web::{resolve_scope, AppState, AuthenticatedUser, Db};
+use yuuka_core::{DbError, UserScope};
+use yuuka_web::error::bad_request;
+use yuuka_web::response::{json_ok, ok_message};
+use yuuka_web::{resolve_scope, ApiError, AppState, AuthenticatedUser, Db};
 
 use crate::manage::{self, SaveError};
 use crate::model::report_view;
@@ -159,11 +159,7 @@ async fn save(
     } else {
         None
     };
-    let raw_bot = body
-        .get("botId")
-        .and_then(Value::as_str)
-        .or(q.bot_id.as_deref());
-    let scope = match resolve_scope(&user.0, &db, raw_bot).await {
+    let scope = match body_scope(&user, &db, &q, &body).await {
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
@@ -199,16 +195,12 @@ async fn delete(
     let Some(id) = report_id(&body) else {
         return bad_request("id を指定してください。");
     };
-    let raw_bot = body
-        .get("botId")
-        .and_then(Value::as_str)
-        .or(q.bot_id.as_deref());
-    let scope = match resolve_scope(&user.0, &db, raw_bot).await {
+    let scope = match body_scope(&user, &db, &q, &body).await {
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
     match repo::delete_report(&db, scope.user_id().as_str(), scope.bot_id().as_str(), id).await {
-        Ok(true) => json_ok(json!({ "success": true, "message": "定期報告を削除しました。" })),
+        Ok(true) => ok_message("定期報告を削除しました。"),
         Ok(false) => not_found(),
         Err(e) => server_error(&e),
     }
@@ -224,11 +216,7 @@ async fn test(
     let Some(id) = report_id(&body) else {
         return bad_request("id を指定してください。");
     };
-    let raw_bot = body
-        .get("botId")
-        .and_then(Value::as_str)
-        .or(q.bot_id.as_deref());
-    let scope = match resolve_scope(&user.0, &db, raw_bot).await {
+    let scope = match body_scope(&user, &db, &q, &body).await {
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
@@ -254,12 +242,22 @@ async fn test(
 
 // ─── ヘルパ ──────────────────────────────────────────────────────────────────
 
-fn report_id(body: &Value) -> Option<i64> {
-    body.get("id").and_then(Value::as_i64)
+/// 対象 Bot のスコープ。bot は body の `botId` を優先し、無ければクエリから取る。
+async fn body_scope(
+    user: &AuthenticatedUser,
+    db: &Db,
+    q: &BotQuery,
+    body: &Value,
+) -> Result<UserScope, ApiError> {
+    let raw_bot = body
+        .get("botId")
+        .and_then(Value::as_str)
+        .or(q.bot_id.as_deref());
+    resolve_scope(&user.0, db, raw_bot).await
 }
 
-fn json_ok(body: Value) -> Response {
-    (StatusCode::OK, Json(body)).into_response()
+fn report_id(body: &Value) -> Option<i64> {
+    body.get("id").and_then(Value::as_i64)
 }
 
 fn not_found() -> Response {

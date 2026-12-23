@@ -4,12 +4,13 @@
 //! 「user_id/bot_id 無しクエリ」を型で不能化する。読みは [`ReadPool`]、書きは
 //! [`WriterHandle`]（BEGIN IMMEDIATE）へ送る。参照実装は yuuka-todo。
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Row};
 use yuuka_core::datetime::input_to_db_jst;
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
-use yuuka_db::scope_keys;
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{
+    execute_changed, map_sqlite, query_all, query_opt, scope_keys, ReadPool, WriterHandle,
+};
 use yuuka_web::Db;
 
 use crate::dto::{NewSchedule, Schedule};
@@ -95,15 +96,7 @@ impl<'a> ScheduleRepo<'a> {
                      AND start_at <= datetime('now', 'localtime', '+' || ?3 || ' days') \
                      ORDER BY start_at ASC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, days], row_to_schedule)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid, days], row_to_schedule)
             })
             .await
     }
@@ -120,14 +113,7 @@ impl<'a> ScheduleRepo<'a> {
                     "SELECT {SCHEDULE_COLUMNS} FROM schedules \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, uid, bid], row_to_schedule)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, uid, bid], row_to_schedule)
             })
             .await
     }
@@ -194,16 +180,14 @@ impl<'a> ScheduleRepo<'a> {
         let (from, to) = (from_inclusive.to_owned(), to_exclusive_end.to_owned());
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, title, start_at, end_at, google_calendar_id FROM schedules \
+                query_all(
+                    conn,
+                    "SELECT id, title, start_at, end_at, google_calendar_id FROM schedules \
                          WHERE user_id = ?1 AND bot_id = ?2 \
                            AND start_at < ?4 AND (start_at >= ?3 OR end_at > ?3) \
                          ORDER BY start_at ASC",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, from, to], |row| {
+                    params![uid, bid, from, to],
+                    |row| {
                         Ok(ScheduleForClient {
                             id: row.get("id")?,
                             title: row.get("title")?,
@@ -211,13 +195,8 @@ impl<'a> ScheduleRepo<'a> {
                             end_at: row.get("end_at")?,
                             google_calendar_id: row.get("google_calendar_id")?,
                         })
-                    })
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    },
+                )
             })
             .await
     }
@@ -260,15 +239,13 @@ impl<'a> ScheduleRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.read
             .read(move |conn| {
-                let row: Option<(Option<String>, Option<String>)> = conn
-                    .query_row(
-                        "SELECT google_event_id, google_calendar_id FROM schedules \
+                let row: Option<(Option<String>, Option<String>)> = query_opt(
+                    conn,
+                    "SELECT google_event_id, google_calendar_id FROM schedules \
                          WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                        params![id, uid, bid],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()
-                    .map_err(map_sqlite)?;
+                    params![id, uid, bid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
                 Ok(row.and_then(|(event, calendar)| {
                     event.filter(|e| !e.is_empty()).map(|e| (e, calendar))
                 }))
@@ -290,16 +267,14 @@ impl<'a> ScheduleRepo<'a> {
         let (from, to) = (from.to_owned(), to.to_owned());
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, title, description, start_at, end_at, google_event_id, \
+                query_all(
+                    conn,
+                    "SELECT id, title, description, start_at, end_at, google_event_id, \
                                 google_calendar_id FROM schedules \
                          WHERE user_id = ?1 AND bot_id = ?2 AND google_event_id IS NOT NULL \
                            AND google_event_id <> '' AND start_at >= ?3 AND start_at < ?4",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, from, to], |r| {
+                    params![uid, bid, from, to],
+                    |r| {
                         Ok(GoogleLinkedSchedule {
                             id: r.get(0)?,
                             title: r.get(1)?,
@@ -309,9 +284,8 @@ impl<'a> ScheduleRepo<'a> {
                             google_event_id: r.get(5)?,
                             google_calendar_id: r.get(6)?,
                         })
-                    })
-                    .map_err(map_sqlite)?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                    },
+                )
             })
             .await
     }
@@ -364,7 +338,8 @@ impl<'a> ScheduleRepo<'a> {
         let (title, start_at) = (title.to_owned(), start_at.to_owned());
         self.read
             .read(move |conn| {
-                conn.query_row(
+                query_opt(
+                    conn,
                     "SELECT id FROM schedules WHERE user_id = ?1 AND bot_id = ?2 \
                        AND title = ?3 AND start_at = ?4 \
                        AND (google_event_id IS NULL OR google_event_id = '') \
@@ -372,8 +347,6 @@ impl<'a> ScheduleRepo<'a> {
                     params![uid, bid, title, start_at],
                     |r| r.get(0),
                 )
-                .optional()
-                .map_err(map_sqlite)
             })
             .await
     }
@@ -423,13 +396,11 @@ impl<'a> ScheduleRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM schedules WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(
+                    tx,
+                    "DELETE FROM schedules WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
+                    params![id, uid, bid],
+                )
             })
             .await
     }

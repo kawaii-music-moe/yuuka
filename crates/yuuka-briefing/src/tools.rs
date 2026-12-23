@@ -406,6 +406,7 @@ mod tests {
 
     use rusqlite::Connection;
     use yuuka_core::{BotId, GuildId, UserId};
+    use yuuka_test_support::find_tool as find;
 
     use super::*;
     use crate::model::is_likely_public_http_url;
@@ -434,13 +435,6 @@ mod tests {
 
     fn ctx() -> ToolContext {
         ToolContext::new(BotId::system_default(), UserId::new("userA"))
-    }
-
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
     }
 
     #[test]

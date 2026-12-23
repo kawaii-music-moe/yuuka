@@ -6,9 +6,9 @@
 //! `gemini_model` 列のみを触ればよく（PWA はモデル名しか変更しない・APIキー列は不変）、
 //! `yuuka-settings::repo`（private module）の `get_gemini_enc`/`set_gemini` を経由する理由がない。
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, query_opt};
 use yuuka_web::Db;
 
 /// PWA 設定画面に必要な `users` の部分ビュー。
@@ -40,7 +40,8 @@ pub async fn get_agent_settings(
     let id = discord_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT u.gemini_model, g.id, g.email \
                  FROM users u \
                  LEFT JOIN user_google_accounts g ON g.id = ( \
@@ -61,8 +62,6 @@ pub async fn get_agent_settings(
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -81,14 +80,12 @@ pub async fn set_gemini_model(db: &Db, discord_id: &str, model: &str) -> Result<
     let (id, model) = (discord_id.to_owned(), model.to_owned());
     db.writer
         .transaction(move |tx| {
-            let updated = tx
-                .execute(
-                    "UPDATE users SET gemini_model = ?1, updated_at = datetime('now', 'localtime') \
+            execute_changed(
+                tx,
+                "UPDATE users SET gemini_model = ?1, updated_at = datetime('now', 'localtime') \
                      WHERE id = ?2",
-                    params![model, id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(updated > 0)
+                params![model, id],
+            )
         })
         .await
 }
@@ -97,6 +94,7 @@ pub async fn set_gemini_model(db: &Db, discord_id: &str, model: &str) -> Result<
 mod tests {
     use super::*;
     use std::path::Path;
+    use yuuka_db::map_sqlite;
 
     async fn open_db() -> (Db, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tmp");

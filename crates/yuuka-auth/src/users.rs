@@ -6,10 +6,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use yuuka_core::{DbError, RegistrationMode};
 use yuuka_crypto::generate_user_salt;
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_types::Role;
 use yuuka_web::Db;
 
@@ -49,7 +49,8 @@ pub async fn get_user_by_discord_id(
     let id = discord_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT id, username, role FROM users WHERE id = ?1",
                 params![id],
                 |r| {
@@ -60,8 +61,6 @@ pub async fn get_user_by_discord_id(
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -74,12 +73,12 @@ pub async fn is_admin(db: &Db, discord_id: &str) -> Result<bool, DbError> {
     let id = discord_id.to_owned();
     db.read
         .read(move |conn| {
-            let role: Option<String> = conn
-                .query_row("SELECT role FROM users WHERE id = ?1", params![id], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()
-                .map_err(map_sqlite)?;
+            let role: Option<String> = query_opt(
+                conn,
+                "SELECT role FROM users WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            )?;
             Ok(role.as_deref() == Some("admin"))
         })
         .await
@@ -95,10 +94,7 @@ pub async fn delete_user(db: &Db, discord_id: &str) -> Result<bool, DbError> {
     let discord_id = discord_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute("DELETE FROM users WHERE id = ?1", params![discord_id])
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            execute_changed(tx, "DELETE FROM users WHERE id = ?1", params![discord_id])
         })
         .await
 }
@@ -111,17 +107,12 @@ pub async fn bot_ids_owned_by(db: &Db, user_id: &str) -> Result<Vec<String>, DbE
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'")
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id], |row| row.get::<_, String>(0))
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            query_all(
+                conn,
+                "SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'",
+                params![user_id],
+                |row| row.get::<_, String>(0),
+            )
         })
         .await
 }
@@ -134,13 +125,12 @@ pub async fn user_id_by_subject(db: &Db, sk_account_id: &str) -> Result<Option<S
     let id = sk_account_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT id FROM users WHERE sk_account_id = ?1",
                 params![id],
                 |r| r.get(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -280,14 +270,12 @@ pub async fn upsert_from_oidc(
             } = identity;
 
             // 1) sub で引く。
-            let linked: Option<(String, String, Option<String>)> = tx
-                .query_row(
-                    "SELECT id, role, discord_id FROM users WHERE sk_account_id = ?1",
-                    params![subject],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let linked: Option<(String, String, Option<String>)> = query_opt(
+                tx,
+                "SELECT id, role, discord_id FROM users WHERE sk_account_id = ?1",
+                params![subject],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
             if let Some((user_id, role, linked_discord)) = linked {
                 match (linked_discord.as_deref(), discord_id.as_deref()) {
                     (Some(have), Some(claim)) if have != claim => {
@@ -326,14 +314,12 @@ pub async fn upsert_from_oidc(
 
             // 2) claim の Discord ID で、sub に未紐付けの利用者を引き受ける。
             if let Some(claim) = discord_id.as_deref() {
-                let existing: Option<(String, String, Option<String>)> = tx
-                    .query_row(
-                        "SELECT id, role, sk_account_id FROM users WHERE discord_id = ?1",
-                        params![claim],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .optional()
-                    .map_err(map_sqlite)?;
+                let existing: Option<(String, String, Option<String>)> = query_opt(
+                    tx,
+                    "SELECT id, role, sk_account_id FROM users WHERE discord_id = ?1",
+                    params![claim],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
                 if let Some((user_id, role, other_link)) = existing {
                     // 同じ Discord ID が別の OIDC アカウントへ結び付いていれば、乗っ取りとして断る。
                     if other_link.is_some_and(|other| other != subject) {
@@ -424,7 +410,8 @@ pub async fn discord_link_of(
     let id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT discord_id, discord_display_name, discord_avatar_url FROM users WHERE id = ?1",
                 params![id],
                 |r| {
@@ -435,8 +422,6 @@ pub async fn discord_link_of(
                     }))
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -455,14 +440,12 @@ pub async fn link_discord(
     let (display_name, avatar_url) = (profile.display_name.clone(), profile.avatar_url.clone());
     db.writer
         .transaction(move |tx| {
-            let current: Option<Option<String>> = tx
-                .query_row(
-                    "SELECT discord_id FROM users WHERE id = ?1",
-                    params![user_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let current: Option<Option<String>> = query_opt(
+                tx,
+                "SELECT discord_id FROM users WHERE id = ?1",
+                params![user_id],
+                |r| r.get(0),
+            )?;
             match current {
                 None => return Err(DbError::Operation("利用者が見つかりません".to_owned())),
                 Some(Some(have)) if have == discord_id => {
@@ -519,14 +502,12 @@ pub async fn unlink_discord(db: &Db, user_id: &str) -> Result<UnlinkOutcome, DbE
     let user_id = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let row: Option<(Option<String>, Option<String>)> = tx
-                .query_row(
-                    "SELECT discord_id, sk_account_id FROM users WHERE id = ?1",
-                    params![user_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let row: Option<(Option<String>, Option<String>)> = query_opt(
+                tx,
+                "SELECT discord_id, sk_account_id FROM users WHERE id = ?1",
+                params![user_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
             match row {
                 None | Some((None, _)) => return Ok(UnlinkOutcome::NotLinked),
                 Some((Some(_), None)) => return Ok(UnlinkOutcome::NoOtherLogin),

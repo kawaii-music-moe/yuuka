@@ -5,10 +5,10 @@
 //! repo を再利用する（本ファイルは扱わない）。会話履歴クリアは Redis 非依存で `system_settings` の
 //! floor を進める（yuuka-orchestrator `message_log.rs::clear_context` と同一挙動）。
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde_json::Value;
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{context_floor, execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
 
 /// 既知ケーパビリティ（Node `KNOWN_CAPABILITIES`・core は暗黙付与のため書かない）。
@@ -136,14 +136,13 @@ pub async fn get_bot(db: &Db, bot_id: &str) -> Result<Option<BotRow>, DbError> {
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT id, user_id, name, suspended, stopped, discord_token_encrypted, \
                  discord_username, discord_avatar_url, capabilities FROM bots WHERE id = ?1",
                 params![bot_id],
                 map_bot_row,
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -156,21 +155,14 @@ pub async fn list_bots_owned_by(db: &Db, user_id: &str) -> Result<Vec<BotRow>, D
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, user_id, name, suspended, stopped, discord_token_encrypted, \
+            query_all(
+                conn,
+                "SELECT id, user_id, name, suspended, stopped, discord_token_encrypted, \
                      discord_username, discord_avatar_url, capabilities FROM bots \
                      WHERE user_id = ?1 ORDER BY created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id], map_bot_row)
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                params![user_id],
+                map_bot_row,
+            )
         })
         .await
 }
@@ -200,16 +192,14 @@ pub async fn has_bot_access(db: &Db, user_id: &str, bot_id: &str) -> Result<bool
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let row: Option<i64> = conn
-                .query_row(
-                    "SELECT 1 FROM bots b \
+            let row: Option<i64> = query_opt(
+                conn,
+                "SELECT 1 FROM bots b \
                      LEFT JOIN bot_shares s ON s.bot_id = b.id AND s.shared_user_id = ?1 AND s.status = 'active' \
                      WHERE b.id = ?2 AND (b.user_id = ?1 OR s.id IS NOT NULL)",
-                    params![user_id, bot_id],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+                params![user_id, bot_id],
+                |r| r.get::<_, i64>(0),
+            )?;
             Ok(row.is_some())
         })
         .await
@@ -223,14 +213,12 @@ pub async fn is_bot_suspended(db: &Db, bot_id: &str) -> Result<bool, DbError> {
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let s: Option<i64> = conn
-                .query_row(
-                    "SELECT suspended FROM bots WHERE id = ?1",
-                    params![bot_id],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let s: Option<i64> = query_opt(
+                conn,
+                "SELECT suspended FROM bots WHERE id = ?1",
+                params![bot_id],
+                |r| r.get::<_, i64>(0),
+            )?;
             Ok(s == Some(1))
         })
         .await
@@ -244,14 +232,12 @@ pub async fn set_bot_stopped(db: &Db, bot_id: &str, stopped: bool) -> Result<boo
     let bot_id = bot_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE bots SET stopped = ?1, updated_at = datetime('now', 'localtime') \
+            execute_changed(
+                tx,
+                "UPDATE bots SET stopped = ?1, updated_at = datetime('now', 'localtime') \
                      WHERE id = ?2",
-                    params![i64::from(stopped), bot_id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![i64::from(stopped), bot_id],
+            )
         })
         .await
 }
@@ -269,19 +255,12 @@ pub async fn list_server_ids_for_bot(
     let owner_id = owner_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT mcp_server_id FROM bot_mcp_access WHERE bot_id = ?1 AND owner_id = ?2",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![bot_id, owner_id], |r| r.get::<_, i64>(0))
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            query_all(
+                conn,
+                "SELECT mcp_server_id FROM bot_mcp_access WHERE bot_id = ?1 AND owner_id = ?2",
+                params![bot_id, owner_id],
+                |r| r.get::<_, i64>(0),
+            )
         })
         .await
 }
@@ -294,14 +273,12 @@ pub async fn list_servers_for_owner(db: &Db, user_id: &str) -> Result<Vec<McpSer
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, name, endpoint_url, enabled, auth_credential_encrypted, tools_cache \
+            query_all(
+                conn,
+                "SELECT id, name, endpoint_url, enabled, auth_credential_encrypted, tools_cache \
                      FROM mcp_servers WHERE user_id = ?1 ORDER BY created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id], |r| {
+                params![user_id],
+                |r| {
                     let auth: Option<String> = r.get(4)?;
                     Ok(McpServerRow {
                         id: r.get(0)?,
@@ -311,13 +288,8 @@ pub async fn list_servers_for_owner(db: &Db, user_id: &str) -> Result<Vec<McpSer
                         has_auth: auth.is_some_and(|s| !s.is_empty()),
                         tools_cache: r.get(5)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
@@ -330,13 +302,12 @@ pub async fn list_servers_for_owner(db: &Db, user_id: &str) -> Result<Vec<McpSer
 pub async fn get_server_owner(db: &Db, server_id: i64) -> Result<Option<Option<String>>, DbError> {
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT user_id FROM mcp_servers WHERE id = ?1",
                 params![server_id],
                 |r| r.get::<_, Option<String>>(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -426,17 +397,15 @@ pub async fn list_bot_grant_views(db: &Db, bot_id: &str) -> Result<Vec<BotGrantV
             // LEFT JOIN で「当該 bot に付与されたサーバー ∪ システムレベル」を各サーバー
             // 1 行で返す。UNION だと万一システムサーバー(`user_id IS NULL`)が bot_mcp_access に
             // 存在した場合に id が重複しうるため、LEFT JOIN + WHERE で重複を構造的に排除する。
-            let mut stmt = conn
-                .prepare(
-                    "SELECT s.id, s.name, s.enabled, s.user_id, a.owner_id \
+            query_all(
+                conn,
+                "SELECT s.id, s.name, s.enabled, s.user_id, a.owner_id \
                      FROM mcp_servers s \
                      LEFT JOIN bot_mcp_access a ON a.mcp_server_id = s.id AND a.bot_id = ?1 \
                      WHERE a.mcp_server_id IS NOT NULL OR s.user_id IS NULL \
                      ORDER BY s.id ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![bot_id], |r| {
+                params![bot_id],
+                |r| {
                     let server_owner: Option<String> = r.get(3)?;
                     Ok(BotGrantView {
                         id: r.get::<_, i64>(0)?,
@@ -445,13 +414,8 @@ pub async fn list_bot_grant_views(db: &Db, bot_id: &str) -> Result<Vec<BotGrantV
                         system: server_owner.is_none(),
                         granter: r.get::<_, Option<String>>(4)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
@@ -469,19 +433,12 @@ pub async fn list_credential_names_for_bot(
     let owner_id = owner_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT service_name FROM bot_credential_access WHERE bot_id = ?1 AND owner_id = ?2",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![bot_id, owner_id], |r| r.get::<_, String>(0))
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            query_all(
+                conn,
+                "SELECT service_name FROM bot_credential_access WHERE bot_id = ?1 AND owner_id = ?2",
+                params![bot_id, owner_id],
+                |r| r.get::<_, String>(0),
+            )
         })
         .await
 }
@@ -500,14 +457,12 @@ pub async fn credential_exists(
     let service_name = service_name.to_owned();
     db.read
         .read(move |conn| {
-            let row: Option<i64> = conn
-                .query_row(
-                    "SELECT 1 FROM credentials WHERE user_id = ?1 AND service_name = ?2 LIMIT 1",
-                    params![user_id, service_name],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let row: Option<i64> = query_opt(
+                conn,
+                "SELECT 1 FROM credentials WHERE user_id = ?1 AND service_name = ?2 LIMIT 1",
+                params![user_id, service_name],
+                |r| r.get::<_, i64>(0),
+            )?;
             Ok(row.is_some())
         })
         .await
@@ -576,46 +531,27 @@ pub async fn list_credential_services(
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT service_name, username, url, updated_at FROM credentials \
+            query_all(
+                conn,
+                "SELECT service_name, username, url, updated_at FROM credentials \
                      WHERE user_id = ?1 ORDER BY service_name ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id], |r| {
+                params![user_id],
+                |r| {
                     Ok(CredentialRow {
                         service_name: r.get(0)?,
                         username: r.get(1)?,
                         url: r.get(2)?,
                         updated_at: r.get(3)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
 
-/// 秘書コンテキストのリセット境界キー（Node `contextFloorKey`）。
-#[must_use]
-pub fn context_floor_key(user_id: &str, bot_id: &str) -> String {
-    format!("context_floor:{bot_id}:{user_id}")
-}
-
-/// owner DM（汎用モード）のリセット境界キー（Node `botDmContextFloorKey`）。
-#[must_use]
-pub fn bot_dm_context_floor_key(user_id: &str, bot_id: &str) -> String {
-    format!("context_floor:{bot_id}:dm:{user_id}")
-}
-
 /// 会話コンテキストをリセットする（Node `clearContext` / `clearBotDmContext` の SQLite 部・Redis 非依存）。
 /// 永続ログは消さず floor を現在の最大 id に進めることで、以降の再構築で過去メッセージを復元しない。
-/// `floor_key` は秘書 or DM のどちらかを呼び出し側が渡す（yuuka-orchestrator `clear_context` と同一挙動）。
+/// `floor_key` は秘書 or DM のどちらかを呼び出し側が渡す（yuuka-orchestrator `clear_context` と同じ [`context_floor::advance`] を使う）。
 ///
 /// # Errors
 /// 書き込み失敗時 [`DbError`]。
@@ -628,25 +564,7 @@ pub async fn clear_context_floor(
     let user_id = user_id.to_owned();
     let bot_id = bot_id.to_owned();
     db.writer
-        .transaction(move |tx| {
-            let max_id: Option<i64> = tx
-                .query_row(
-                    "SELECT MAX(id) FROM message_logs WHERE user_id = ?1 AND bot_id = ?2",
-                    params![user_id, bot_id],
-                    |r| r.get::<_, Option<i64>>(0),
-                )
-                .map_err(map_sqlite)?;
-            if let Some(max_id) = max_id {
-                tx.execute(
-                    "INSERT INTO system_settings (key, value) VALUES (?1, ?2) \
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, \
-                     updated_at = datetime('now', 'localtime')",
-                    params![floor_key, max_id.to_string()],
-                )
-                .map_err(map_sqlite)?;
-            }
-            Ok(())
-        })
+        .transaction(move |tx| context_floor::advance(tx, &floor_key, &user_id, &bot_id, None))
         .await
 }
 
@@ -692,17 +610,17 @@ pub fn js_int(value: &Value) -> Option<i64> {
 #[cfg(test)]
 mod tests {
 
+    use yuuka_db::context_floor;
     use yuuka_test_support::TestDb;
 
     use rusqlite::{Connection, OptionalExtension};
     use serde_json::{json, Value};
 
     use super::{
-        bot_dm_context_floor_key, clear_context_floor, context_floor_key, credential_exists,
-        grant_credential_to_bot, grant_mcp_to_bot, is_guild_assistant, js_int,
-        list_bot_grant_views, list_credential_names_for_bot, list_server_ids_for_bot,
-        parse_capabilities, preset_id_for, revoke_credential_from_bot, revoke_mcp_from_bot,
-        revoke_mcp_from_bot_any, set_bot_stopped,
+        clear_context_floor, credential_exists, grant_credential_to_bot, grant_mcp_to_bot,
+        is_guild_assistant, js_int, list_bot_grant_views, list_credential_names_for_bot,
+        list_server_ids_for_bot, parse_capabilities, preset_id_for, revoke_credential_from_bot,
+        revoke_mcp_from_bot, revoke_mcp_from_bot_any, set_bot_stopped,
     };
 
     fn fresh_db() -> (TestDb, std::path::PathBuf) {
@@ -921,7 +839,7 @@ mod tests {
             )
             .unwrap();
 
-        let key = context_floor_key("owner", "b1");
+        let key = context_floor::secretary_key("owner", "b1");
         clear_context_floor(&db, "owner", "b1", key.clone())
             .await
             .unwrap();
@@ -935,8 +853,8 @@ mod tests {
         assert_eq!(stored, max_id.to_string());
 
         // DM キーは別レコード。
-        let dm_key = bot_dm_context_floor_key("owner", "b1");
-        assert_ne!(dm_key, context_floor_key("owner", "b1"));
+        let dm_key = context_floor::bot_dm_key("owner", "b1");
+        assert_ne!(dm_key, context_floor::secretary_key("owner", "b1"));
         clear_context_floor(&db, "owner", "b1", dm_key.clone())
             .await
             .unwrap();
@@ -951,7 +869,7 @@ mod tests {
 
         // ログ無し Bot は floor を書かない（no-op）。
         seed_owner_bot(&path, "owner", "b2");
-        let empty_key = context_floor_key("owner", "b2");
+        let empty_key = context_floor::secretary_key("owner", "b2");
         clear_context_floor(&db, "owner", "b2", empty_key.clone())
             .await
             .unwrap();

@@ -207,7 +207,7 @@ pub fn user_target_notifier(db: Db, inner: Arc<dyn Notifier>) -> Arc<dyn Notifie
 mod tests {
     use super::*;
     use crate::test_support::{seeded_db, RecordingNotifier};
-    use yuuka_db::map_sqlite;
+    use yuuka_db::{map_sqlite, query_all};
 
     /// `seeded_db` のマイグレーションが作る users 表へ既定送信先を書く。
     async fn insert_user(db: &Db, user: &str, kind: &str, id: Option<&str>) {
@@ -281,11 +281,12 @@ mod tests {
         let stored: Vec<String> = db
             .read
             .read(|conn| {
-                let mut stmt = conn
-                    .prepare("SELECT content FROM web_notifications WHERE user_id = 'web'")
-                    .map_err(map_sqlite)?;
-                let rows = stmt.query_map([], |r| r.get(0)).map_err(map_sqlite)?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                query_all(
+                    conn,
+                    "SELECT content FROM web_notifications WHERE user_id = 'web'",
+                    [],
+                    |r| r.get(0),
+                )
             })
             .await
             .unwrap();
@@ -364,18 +365,13 @@ mod tests {
         let rows: Vec<(String, String, String, i64, i64)> = db
             .read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT bot_id, role, content, is_notice, is_notification \
+                query_all(
+                    conn,
+                    "SELECT bot_id, role, content, is_notice, is_notification \
                          FROM message_logs WHERE user_id = ?1 AND source = 'pwa'",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map([user], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                    })
-                    .map_err(map_sqlite)?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                    [user],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
             })
             .await
             .unwrap();

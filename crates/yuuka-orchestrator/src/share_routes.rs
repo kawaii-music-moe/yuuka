@@ -6,19 +6,18 @@
 //! 作成済みで 200 を返す（Node 同様 message で失敗を伝える・承認待ち一覧から拾える）。
 //! bot CRUD / sync-discord / profile（同 `botRoutes`）は Discord ランタイム health に依存するため別増分。
 
-use yuuka_web::error::{bad_request, server_error, status_json};
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::extract::{Extension, Query, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 pub use yuuka_discord::ShareInviteDm;
+use yuuka_web::error::{bad_request, forbidden, not_found, server_error};
+use yuuka_web::response::json_ok;
 use yuuka_web::{AppState, AuthenticatedUser, Db};
 
 use crate::bot_repo::{self, BotShareRow};
@@ -78,10 +77,7 @@ async fn list_shares(
     };
     // 作成者のみ閲覧可（Node は owner 不一致/不在を 403）。
     let Some(bot) = bot.filter(|b| b.owner_id == uid) else {
-        return status_json(
-            StatusCode::FORBIDDEN,
-            "Botの作成者のみが共有設定を閲覧できます。",
-        );
+        return forbidden("Botの作成者のみが共有設定を閲覧できます。");
     };
     let shares = match bot_repo::list_shares_for_bot(&db, &bot_id).await {
         Ok(s) => s,
@@ -95,15 +91,11 @@ async fn list_shares(
         };
         out.push(share_json(&s, shared_username.as_deref()));
     }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "shares": out,
-            "recommended_persona_id": bot.recommended_persona_id,
-        })),
-    )
-        .into_response()
+    json_ok(json!({
+        "success": true,
+        "shares": out,
+        "recommended_persona_id": bot.recommended_persona_id,
+    }))
 }
 
 // ─── POST /api/bots/shares/invite（招待作成・作成者のみ） ────────────────────
@@ -125,10 +117,7 @@ async fn invite(
         Err(_) => return server_error(),
     };
     let Some(bot) = bot.filter(|b| b.owner_id == uid) else {
-        return status_json(
-            StatusCode::FORBIDDEN,
-            "Botの作成者のみが共有招待を作成できます。",
-        );
+        return forbidden("Botの作成者のみが共有招待を作成できます。");
     };
     // パーソナル秘書は個人用のため共有しない（汎用モードのみ共有できる）。
     if !bot.is_guild_assistant() {
@@ -143,10 +132,7 @@ async fn invite(
         Err(_) => return server_error(),
     };
     let Some(target_username) = target_username else {
-        return status_json(
-            StatusCode::NOT_FOUND,
-            "対象ユーザーが登録されていません。先にユーザー登録が必要です。",
-        );
+        return not_found("対象ユーザーが登録されていません。先にユーザー登録が必要です。");
     };
 
     let share = match bot_repo::create_share_invite(&db, &bot_id, &uid, &target).await {
@@ -188,15 +174,11 @@ async fn invite(
         "招待を作成しましたが、DM送信に失敗しました（Bot未起動またはDM拒否設定の可能性があります）。"
             .to_owned()
     };
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "share": share_json(&share, None),
-            "message": message,
-        })),
-    )
-        .into_response()
+    json_ok(json!({
+        "success": true,
+        "share": share_json(&share, None),
+        "message": message,
+    }))
 }
 
 // ─── POST /api/bots/shares/revoke（取消・作成者 or Admin） ───────────────────
@@ -223,10 +205,7 @@ async fn revoke(
         Err(_) => return server_error(),
     };
     if bot.is_none() || (!is_owner && !is_admin) {
-        return status_json(
-            StatusCode::FORBIDDEN,
-            "Botの作成者のみが共有を取り消せます。",
-        );
+        return forbidden("Botの作成者のみが共有を取り消せます。");
     }
 
     let ok = match bot_repo::revoke_share(&db, &bot_id, &target).await {
@@ -244,14 +223,10 @@ async fn revoke(
         )
         .await;
     }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": ok,
-            "message": if ok { "共有アクセスを取り消しました。" } else { "共有設定が見つかりません。" },
-        })),
-    )
-        .into_response()
+    json_ok(json!({
+        "success": ok,
+        "message": if ok { "共有アクセスを取り消しました。" } else { "共有設定が見つかりません。" },
+    }))
 }
 
 // ─── ヘルパ ──────────────────────────────────────────────────────────────────

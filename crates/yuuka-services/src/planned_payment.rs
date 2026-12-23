@@ -8,7 +8,7 @@
 use rusqlite::types::Value;
 use rusqlite::{params, Row};
 use yuuka_core::{CrossUserAccess, DbError};
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all};
 use yuuka_web::Db;
 
 /// 期日超過の繰り返し支払い予定（cron 専用）。`amount` は INTEGER/REAL いずれでも透過に運ぶ。
@@ -42,13 +42,7 @@ pub async fn list_overdue_recurring(
                  WHERE status = 'pending' AND repeat_rule IS NOT NULL \
                  AND date(due_date) < date('now', 'localtime') \
                  ORDER BY due_date ASC, id ASC";
-            let mut stmt = conn.prepare(sql).map_err(map_sqlite)?;
-            let rows = stmt.query_map([], row_to_plan).map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            query_all(conn, sql, [], row_to_plan)
         })
         .await
 }
@@ -85,24 +79,22 @@ pub async fn advance_recurring(
             .map_err(map_sqlite)?;
 
             // 次回分の pending 行を生成。
-            let n = tx
-                .execute(
-                    "INSERT INTO planned_payments \
+            execute_changed(
+                tx,
+                "INSERT INTO planned_payments \
                      (user_id, bot_id, title, amount, category, memo, due_date, repeat_rule) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![
-                        user_id,
-                        bot_id,
-                        title,
-                        amount,
-                        category,
-                        memo,
-                        next_due,
-                        repeat_rule
-                    ],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![
+                    user_id,
+                    bot_id,
+                    title,
+                    amount,
+                    category,
+                    memo,
+                    next_due,
+                    repeat_rule
+                ],
+            )
         })
         .await
 }

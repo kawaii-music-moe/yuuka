@@ -10,9 +10,9 @@
 //! アクセスできない Bot は [`ScopeError::BotNotFound`]（404）にし、システム Bot へは落とさない。
 
 use axum::response::{IntoResponse, Response};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use yuuka_core::{BotId, DbError, UserId, UserScope, WebError};
-use yuuka_db::map_sqlite;
+use yuuka_db::query_opt;
 use yuuka_types::SessionUser;
 
 use crate::error::ApiError;
@@ -79,7 +79,8 @@ async fn bot_owner_if_accessible(
     let bid = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT b.user_id FROM bots b \
                  LEFT JOIN bot_shares s \
                    ON s.bot_id = b.id AND s.shared_user_id = ?1 AND s.status = 'active' \
@@ -87,8 +88,6 @@ async fn bot_owner_if_accessible(
                 params![uid, bid],
                 |row| row.get::<_, String>(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }

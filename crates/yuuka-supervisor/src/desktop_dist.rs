@@ -15,6 +15,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
+use yuuka_web::error::not_found;
+use yuuka_web::response::json_ok;
 use yuuka_web::{AppState, AuthenticatedUser};
 
 const EXE_NAME: &str = "yuuka-desktop.exe";
@@ -91,18 +93,14 @@ async fn info(
     Extension(dir): Extension<Arc<PathBuf>>,
 ) -> Response {
     let meta = read_meta(&dir).await;
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "available": meta.available,
-            "filename": EXE_NAME,
-            "size": meta.size,
-            "version": meta.version,
-            "built_at": meta.built_at,
-        })),
-    )
-        .into_response()
+    json_ok(json!({
+        "success": true,
+        "available": meta.available,
+        "filename": EXE_NAME,
+        "size": meta.size,
+        "version": meta.version,
+        "built_at": meta.built_at,
+    }))
 }
 
 async fn download(
@@ -139,11 +137,7 @@ async fn download(
             .body(axum::body::Body::from(bytes))
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
         // 読み出し失敗（配信途中の消失等）は 404 相当へ縮退。
-        Err(_) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "success": false, "message": "配信に失敗しました。" })),
-        )
-            .into_response(),
+        Err(_) => not_found("配信に失敗しました。"),
     }
 }
 

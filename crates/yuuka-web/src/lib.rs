@@ -14,6 +14,7 @@ pub mod config;
 pub mod csrf;
 pub mod error;
 pub mod extract;
+pub mod response;
 pub mod routes;
 pub mod scope;
 pub mod settings;

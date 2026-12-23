@@ -4,8 +4,8 @@
 //! `system_settings` の値を優先**し、無ければ config（env）へフォールバックする
 //! （`getSystemSetting(key) || config.X`）。この precedence を Rust 両ルートで共有するためのヘルパ。
 
-use rusqlite::{params, OptionalExtension};
-use yuuka_db::map_sqlite;
+use rusqlite::params;
+use yuuka_db::query_opt;
 
 use crate::state::{AppState, Db};
 
@@ -18,13 +18,12 @@ pub async fn get_system_setting(db: &Db, key: &str) -> Option<String> {
     match db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT value FROM system_settings WHERE key = ?1",
                 params![key],
                 |r| r.get::<_, String>(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
     {

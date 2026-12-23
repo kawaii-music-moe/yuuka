@@ -4,11 +4,11 @@
 //! 所有のまま「使わせる Bot を許可リスト（`bot_mcp_access`）で選ぶ」共有モデル。
 //! 退役した `mcp_servers.bot_id` 列は V27 で削除済み。
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde_json::Value;
 pub use yuuka_auth::users::is_admin;
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
 
 /// `mcp_servers` の 1 行（Node `McpServerRecord`）。
@@ -89,19 +89,19 @@ pub struct SafeTool {
     pub description: String,
 }
 
+/// tools_cache（JSON）の配列要素。空・非配列・パース失敗は空 vec。
+fn tools_cache_items(server: &McpServerRecord) -> Vec<Value> {
+    match serde_json::from_str(&server.tools_cache) {
+        Ok(Value::Array(items)) => items,
+        _ => Vec::new(),
+    }
+}
+
 /// tools_cache（JSON）を `{name, description}` の配列へパースする（Node `parseToolsCache` + `toSafeView`）。
 /// 非配列/パース失敗は空 vec。各要素は object のみ・`name` は文字列化・`description` は `??""`。
 #[must_use]
 pub fn parse_tools_cache(server: &McpServerRecord) -> Vec<SafeTool> {
-    let raw = if server.tools_cache.is_empty() {
-        "[]"
-    } else {
-        server.tools_cache.as_str()
-    };
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else {
-        return Vec::new();
-    };
-    items
+    tools_cache_items(server)
         .into_iter()
         .filter_map(|t| {
             let obj = t.as_object()?;
@@ -125,15 +125,7 @@ pub fn parse_tools_cache(server: &McpServerRecord) -> Vec<SafeTool> {
 /// パース失敗は空 vec・各要素は object のみ・`name` 空は落とす（動的ツール名を作れないため）。
 #[must_use]
 pub fn parse_tools_cache_full(server: &McpServerRecord) -> Vec<crate::McpTool> {
-    let raw = if server.tools_cache.is_empty() {
-        "[]"
-    } else {
-        server.tools_cache.as_str()
-    };
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else {
-        return Vec::new();
-    };
-    items
+    tools_cache_items(server)
         .into_iter()
         .filter_map(|t| {
             let obj = t.as_object()?;
@@ -179,12 +171,12 @@ pub async fn lookup_user_admin(db: &Db, discord_id: &str) -> Result<Option<bool>
     let id = discord_id.to_owned();
     db.read
         .read(move |conn| {
-            let role: Option<String> = conn
-                .query_row("SELECT role FROM users WHERE id = ?1", params![id], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()
-                .map_err(map_sqlite)?;
+            let role: Option<String> = query_opt(
+                conn,
+                "SELECT role FROM users WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            )?;
             Ok(role.map(|r| r == "admin"))
         })
         .await
@@ -197,13 +189,12 @@ pub async fn lookup_user_admin(db: &Db, discord_id: &str) -> Result<Option<bool>
 pub async fn get_server_by_id(db: &Db, id: i64) -> Result<Option<McpServerRecord>, DbError> {
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT * FROM mcp_servers WHERE id = ?1",
                 params![id],
                 McpServerRecord::from_row,
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -216,18 +207,13 @@ async fn query_servers(
 ) -> Result<Vec<McpServerRecord>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn.prepare(sql).map_err(map_sqlite)?;
-            let mapper = McpServerRecord::from_row;
-            let rows = match arg {
-                Some(ref a) => stmt.query_map(params![a], mapper),
-                None => stmt.query_map([], mapper),
-            }
-            .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            // 引数の有無でプレースホルダの数が変わる（system 一覧は引数なし）。
+            query_all(
+                conn,
+                sql,
+                rusqlite::params_from_iter(arg),
+                McpServerRecord::from_row,
+            )
         })
         .await
 }
@@ -275,23 +261,16 @@ pub async fn list_servers_granted_to_bot(
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT s.* FROM mcp_servers s \
+            query_all(
+                conn,
+                "SELECT s.* FROM mcp_servers s \
                      JOIN bot_mcp_access a ON a.mcp_server_id = s.id AND a.bot_id = ?1 \
                      UNION \
                      SELECT s.* FROM mcp_servers s WHERE s.user_id IS NULL \
                      ORDER BY created_at ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![bot_id], McpServerRecord::from_row)
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                params![bot_id],
+                McpServerRecord::from_row,
+            )
         })
         .await
 }
@@ -303,17 +282,12 @@ pub async fn list_servers_granted_to_bot(
 pub async fn list_bot_ids_for_server(db: &Db, server_id: i64) -> Result<Vec<String>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT DISTINCT bot_id FROM bot_mcp_access WHERE mcp_server_id = ?1")
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![server_id], |r| r.get::<_, String>(0))
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            query_all(
+                conn,
+                "SELECT DISTINCT bot_id FROM bot_mcp_access WHERE mcp_server_id = ?1",
+                params![server_id],
+                |r| r.get::<_, String>(0),
+            )
         })
         .await
 }
@@ -410,14 +384,12 @@ pub async fn delete_server(
     let requesting_user_id = requesting_user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let owner: Option<Option<String>> = tx
-                .query_row(
-                    "SELECT user_id FROM mcp_servers WHERE id = ?1",
-                    params![id],
-                    |r| r.get::<_, Option<String>>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let owner: Option<Option<String>> = query_opt(
+                tx,
+                "SELECT user_id FROM mcp_servers WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, Option<String>>(0),
+            )?;
             // 行が無ければ false（Node: getServerById → undefined → false）。
             let Some(owner) = owner else {
                 return Ok(false);
@@ -431,10 +403,7 @@ pub async fn delete_server(
                 Some(o) if o != requesting_user_id => return Ok(false),
                 Some(_) => {}
             }
-            let changed = tx
-                .execute("DELETE FROM mcp_servers WHERE id = ?1", params![id])
-                .map_err(map_sqlite)?;
-            Ok(changed > 0)
+            execute_changed(tx, "DELETE FROM mcp_servers WHERE id = ?1", params![id])
         })
         .await
 }
@@ -462,7 +431,8 @@ pub async fn load_oauth_credentials(
 ) -> Result<Option<EncryptedOAuthCredentials>, DbError> {
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT credentials_encrypted, credentials_iv, credentials_tag \
                  FROM mcp_oauth_credentials WHERE server_id = ?1",
                 params![server_id],
@@ -474,8 +444,6 @@ pub async fn load_oauth_credentials(
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -533,13 +501,12 @@ pub async fn delete_oauth_credentials(db: &Db, server_id: i64) -> Result<(), DbE
 pub async fn list_oauth_server_ids(db: &Db) -> Result<Vec<i64>, DbError> {
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT server_id FROM mcp_oauth_credentials")
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map([], |r| r.get::<_, i64>(0))
-                .map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+            query_all(
+                conn,
+                "SELECT server_id FROM mcp_oauth_credentials",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
         })
         .await
 }

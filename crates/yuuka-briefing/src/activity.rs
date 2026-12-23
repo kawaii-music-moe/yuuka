@@ -7,8 +7,9 @@
 
 use jiff::{SignedDuration, ZonedDateTime};
 use rusqlite::params;
+use yuuka_core::text::group_thousands;
 use yuuka_core::{cron_util, datetime, DbError, EmbedFieldPart};
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all};
 use yuuka_web::Db;
 
 use crate::model::{PeriodicReport, ReportSection, ReportSettings};
@@ -124,85 +125,67 @@ pub(crate) async fn collect(
     db.read
         .read(move |conn| {
             // 完了タスク: 期間内に更新された done（上限30）。
-            let mut stmt = conn
-                .prepare(
-                    "SELECT title, tags FROM todos \
+            let completed_todos = query_all(
+                conn,
+                "SELECT title, tags FROM todos \
                      WHERE user_id = ?1 AND bot_id = ?2 AND status = 'done' \
                        AND updated_at >= ?3 AND updated_at <= ?4 \
                      ORDER BY updated_at DESC LIMIT 30",
-                )
-                .map_err(map_sqlite)?;
-            let completed_todos = stmt
-                .query_map(params![u, b, w.from, w.now], |r| {
+                params![u, b, w.from, w.now],
+                |r| {
                     let tags: String = r.get(1)?;
                     Ok((
                         r.get(0)?,
                         serde_json::from_str::<Vec<String>>(&tags).unwrap_or_default(),
                     ))
-                })
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
+                },
+            )?;
 
             // 持ち越しタスク: open かつ期限が期間内（上限30）。
-            let mut stmt = conn
-                .prepare(
-                    "SELECT title, due_date, priority FROM todos \
+            let carry_over_todos = query_all(
+                conn,
+                "SELECT title, due_date, priority FROM todos \
                      WHERE user_id = ?1 AND bot_id = ?2 AND status = 'open' \
                        AND due_date IS NOT NULL \
                        AND date(due_date) >= date(?3) AND date(due_date) <= date(?4) \
                      ORDER BY due_date ASC LIMIT 30",
-                )
-                .map_err(map_sqlite)?;
-            let carry_over_todos = stmt
-                .query_map(params![u, b, w.from_day, w.now_day], |r| {
+                params![u, b, w.from_day, w.now_day],
+                |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, Option<String>>(1)?,
                         r.get::<_, Option<String>>(2)?,
                     ))
-                })
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
+                },
+            )?;
 
             // これからの予定: 今〜次回の配信予定時刻に始まるもの（上限30）。
-            let mut stmt = conn
-                .prepare(
-                    "SELECT title, start_at FROM schedules \
+            let schedules = query_all(
+                conn,
+                "SELECT title, start_at FROM schedules \
                      WHERE user_id = ?1 AND bot_id = ?2 AND start_at >= ?3 AND start_at <= ?4 \
                      ORDER BY start_at ASC LIMIT 30",
-                )
-                .map_err(map_sqlite)?;
-            let schedules = stmt
-                .query_map(params![u, b, w.now, w.until], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
+                params![u, b, w.now, w.until],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )?;
 
             // 支払い予定: 前回の配信日〜次回の配信日に期日を迎えるもの（済み・未払いの両方・上限20）。
-            let mut stmt = conn
-                .prepare(
-                    "SELECT title, amount, status, due_date FROM planned_payments \
+            let payments = query_all(
+                conn,
+                "SELECT title, amount, status, due_date FROM planned_payments \
                      WHERE user_id = ?1 AND bot_id = ?2 \
                        AND date(due_date) >= date(?3) AND date(due_date) <= date(?4) \
                      ORDER BY due_date ASC LIMIT 20",
-                )
-                .map_err(map_sqlite)?;
-            let payments = stmt
-                .query_map(params![u, b, w.from_day, w.until_day], |r| {
+                params![u, b, w.from_day, w.until_day],
+                |r| {
                     Ok(PaymentRow {
                         title: r.get::<_, String>(0)?,
                         amount: r.get::<_, i64>(1)?,
                         status: r.get::<_, String>(2)?,
                         due_date: r.get(3)?,
                     })
-                })
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
+                },
+            )?;
 
             // 家計: 期間の収支合計。
             let total = |kind: &str| -> Result<i64, DbError> {
@@ -380,22 +363,15 @@ async fn expense_categories(
     let (from_day, now_day) = (w.from_day.clone(), w.now_day.clone());
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT category, SUM(amount) FROM expenses \
+            query_all(
+                conn,
+                "SELECT category, SUM(amount) FROM expenses \
                      WHERE user_id = ?1 AND bot_id = ?2 AND type = 'expense' \
                        AND date >= ?3 AND date <= ?4 \
                      GROUP BY category ORDER BY SUM(amount) DESC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![u, b, from_day, now_day], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-                })
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
-            Ok(rows)
+                params![u, b, from_day, now_day],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
         })
         .await
 }
@@ -484,22 +460,7 @@ pub(crate) fn count_fields(data: &ActivityData, settings: &ReportSettings) -> Ve
 
 /// 金額を `¥1,234` 形式へ整形する（Node `formatCurrency` = `¥{amount.toLocaleString("ja-JP")}`）。
 fn format_currency(amount: i64) -> String {
-    let negative = amount < 0;
-    let digits = amount.unsigned_abs().to_string();
-    let len = digits.len();
-    let mut grouped = String::with_capacity(len + len / 3);
-    for (i, ch) in digits.chars().enumerate() {
-        let remaining = len - i;
-        if i != 0 && remaining.is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(ch);
-    }
-    if negative {
-        format!("¥-{grouped}")
-    } else {
-        format!("¥{grouped}")
-    }
+    format!("¥{}", group_thousands(amount))
 }
 
 #[cfg(test)]

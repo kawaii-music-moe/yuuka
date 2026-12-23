@@ -6,10 +6,10 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Transaction};
 use serde::Serialize;
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
 
 /// 受け付けるコードの長さ（発行するのは 16 文字）。
@@ -90,11 +90,12 @@ pub async fn create(
 pub async fn list(db: &Db) -> Result<Vec<InviteCode>, DbError> {
     db.read
         .read(|conn| {
-            let mut stmt = conn
-                .prepare(&format!("{SELECT} ORDER BY created_at DESC, code"))
-                .map_err(map_sqlite)?;
-            let rows = stmt.query_map([], row).map_err(map_sqlite)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+            query_all(
+                conn,
+                &format!("{SELECT} ORDER BY created_at DESC, code"),
+                [],
+                row,
+            )
         })
         .await
 }
@@ -107,10 +108,11 @@ pub async fn delete(db: &Db, code: &str) -> Result<bool, DbError> {
     let code = code.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute("DELETE FROM invite_codes WHERE code = ?1", params![code])
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            execute_changed(
+                tx,
+                "DELETE FROM invite_codes WHERE code = ?1",
+                params![code],
+            )
         })
         .await
 }
@@ -154,9 +156,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<InviteCode> {
 }
 
 fn get_in(tx: &Transaction<'_>, code: &str) -> Result<Option<InviteCode>, DbError> {
-    tx.query_row(&format!("{SELECT} WHERE code = ?1"), params![code], row)
-        .optional()
-        .map_err(map_sqlite)
+    query_opt(tx, &format!("{SELECT} WHERE code = ?1"), params![code], row)
 }
 
 #[cfg(test)]

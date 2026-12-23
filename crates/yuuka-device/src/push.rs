@@ -21,10 +21,11 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex as AsyncMutex;
-use yuuka_db::map_sqlite;
+use yuuka_db::query_all;
 use yuuka_web::Db;
 
 use crate::hub::{DeviceHub, EVENT_TTL};
+use yuuka_core::text::truncate_chars;
 
 /// FCM の送信に要る OAuth のスコープ。
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
@@ -155,22 +156,19 @@ impl Fcm {
         self.db
             .read
             .read(|conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT user_id, id, capabilities FROM desktop_tokens \
+                query_all(
+                    conn,
+                    "SELECT user_id, id, capabilities FROM desktop_tokens \
                          WHERE revoked = 0 AND push_token IS NOT NULL",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map([], |r| {
+                    [],
+                    |r| {
                         Ok((
                             r.get::<_, String>(0)?,
                             r.get::<_, i64>(1)?,
                             r.get::<_, Option<String>>(2)?,
                         ))
-                    })
-                    .map_err(map_sqlite)?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                    },
+                )
             })
             .await
             .map(|rows| {
@@ -237,19 +235,14 @@ impl Fcm {
         self.db
             .read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, push_token FROM desktop_tokens \
+                query_all(
+                    conn,
+                    "SELECT id, push_token FROM desktop_tokens \
                          WHERE user_id = ?1 AND revoked = 0 AND push_token IS NOT NULL \
                            AND (?2 IS NULL OR id = ?2)",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, device], |r| {
-                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                    })
-                    .map_err(map_sqlite)?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+                    params![uid, device],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+                )
             })
             .await
             .map_err(|e| e.to_string())
@@ -291,7 +284,7 @@ impl Fcm {
         }
         Err(SendError::Other(format!(
             "{status}: {}",
-            truncate(&text, 300)
+            truncate_chars(&text, 300)
         )))
     }
 
@@ -325,7 +318,7 @@ impl Fcm {
         let status = res.status();
         if !status.is_success() {
             let text = res.text().await.unwrap_or_default();
-            return Err(format!("{status}: {}", truncate(&text, 300)));
+            return Err(format!("{status}: {}", truncate_chars(&text, 300)));
         }
         let token: TokenResponse = res.json().await.map_err(|e| e.to_string())?;
         let until = Instant::now() + Duration::from_secs(token.expires_in.unwrap_or(3600));
@@ -384,10 +377,6 @@ fn parse_private_key(pem: &str) -> Result<RsaKeyPair, String> {
     RsaKeyPair::from_pkcs8(&der).map_err(|_| {
         "FCM のサービスアカウント鍵の private_key が RSA の PKCS#8 ではありません".to_owned()
     })
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    s.chars().take(max).collect()
 }
 
 #[cfg(test)]

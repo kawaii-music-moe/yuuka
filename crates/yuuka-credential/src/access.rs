@@ -11,7 +11,7 @@
 
 use rusqlite::params;
 use yuuka_core::DbError;
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{map_sqlite, query_all, query_opt, ReadPool, WriterHandle};
 use yuuka_web::Db;
 
 use crate::repo::normalize_service_name;
@@ -100,20 +100,13 @@ impl<'a> CredentialAccessRepo<'a> {
         let (oid, svc) = (owner_id.to_owned(), normalize_service_name(service_name));
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT bot_id FROM bot_credential_access \
+                query_all(
+                    conn,
+                    "SELECT bot_id FROM bot_credential_access \
                          WHERE owner_id = ?1 AND service_name = ?2",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![oid, svc], |r| r.get::<_, String>(0))
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    params![oid, svc],
+                    |r| r.get::<_, String>(0),
+                )
             })
             .await
     }
@@ -130,20 +123,13 @@ impl<'a> CredentialAccessRepo<'a> {
         let (bid, oid) = (bot_id.to_owned(), owner_id.to_owned());
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT service_name FROM bot_credential_access \
+                query_all(
+                    conn,
+                    "SELECT service_name FROM bot_credential_access \
                          WHERE bot_id = ?1 AND owner_id = ?2",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![bid, oid], |r| r.get::<_, String>(0))
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    params![bid, oid],
+                    |r| r.get::<_, String>(0),
+                )
             })
             .await
     }
@@ -165,22 +151,14 @@ impl<'a> CredentialAccessRepo<'a> {
         );
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT 1 FROM bot_credential_access \
+                let hit = query_opt(
+                    conn,
+                    "SELECT 1 FROM bot_credential_access \
                          WHERE bot_id = ?1 AND owner_id = ?2 AND service_name = ?3 LIMIT 1",
-                    )
-                    .map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![bid, oid, svc], |_| Ok::<(), rusqlite::Error>(()))
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => {
-                        row.map_err(map_sqlite)?;
-                        Ok(true)
-                    }
-                    None => Ok(false),
-                }
+                    params![bid, oid, svc],
+                    |_| Ok(()),
+                )?;
+                Ok(hit.is_some())
             })
             .await
     }
@@ -204,18 +182,12 @@ impl<'a> CredentialAccessRepo<'a> {
             .transaction(move |tx| {
                 // owner 本人が所有する Bot（system_default 以外）を集める。
                 let bot_ids: Vec<String> = {
-                    let mut stmt = tx
-                        .prepare(
-                            "SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'",
-                        )
-                        .map_err(map_sqlite)?;
-                    let rows = stmt
-                        .query_map(params![oid], |r| r.get::<_, String>(0))
-                        .map_err(map_sqlite)?;
-                    let mut out = Vec::new();
-                    for row in rows {
-                        out.push(row.map_err(map_sqlite)?);
-                    }
+                    let out = query_all(
+                        tx,
+                        "SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'",
+                        params![oid],
+                        |r| r.get::<_, String>(0),
+                    )?;
                     out
                 };
                 for bot_id in &bot_ids {

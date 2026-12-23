@@ -850,27 +850,22 @@ async fn list_bot_infos(db: &Db, user_id: &str) -> Vec<BotInfo> {
     let rows = db
         .read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT DISTINCT b.id, b.name, b.discord_avatar_url FROM bots b \
+            yuuka_db::query_all(
+                conn,
+                "SELECT DISTINCT b.id, b.name, b.discord_avatar_url FROM bots b \
                      LEFT JOIN bot_shares s ON s.bot_id = b.id AND s.shared_user_id = ?1 AND s.status = 'active' \
                      WHERE (b.user_id = ?1 OR s.id IS NOT NULL) AND b.id != 'system_default' \
                      ORDER BY (b.user_id = ?1) DESC, b.created_at ASC",
-                )
-                .map_err(yuuka_db::map_sqlite)?;
-            let out = stmt
-                .query_map([user_id], |r| {
+                [user_id],
+                |r| {
                     Ok(BotInfo {
                         id: r.get::<_, String>(0)?,
                         name: r.get::<_, String>(1)?,
                         discord_avatar_url: r.get::<_, Option<String>>(2)?,
                         primary: false, // 下で先頭に設定。
                     })
-                })
-                .map_err(yuuka_db::map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(yuuka_db::map_sqlite)?;
-            Ok(out)
+                },
+            )
         })
         .await
         .unwrap_or_default();

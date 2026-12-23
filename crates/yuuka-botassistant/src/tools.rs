@@ -459,7 +459,7 @@ fn thousands(n: usize) -> String {
 #[cfg(test)]
 mod tests {
 
-    use yuuka_test_support::TestDb;
+    use yuuka_test_support::{find_tool as find, TestDb};
 
     use rusqlite::Connection;
     use yuuka_core::tool::TurnMode;
@@ -503,13 +503,6 @@ mod tests {
         c.capabilities = CapabilitySet::from_granted(vec!["memory".to_owned()]);
         c.guild_id = Some(GuildId::new("g1"));
         c
-    }
-
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
     }
 
     #[test]

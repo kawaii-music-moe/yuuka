@@ -167,7 +167,7 @@ mod tests {
     use serde_json::json;
     use std::path::Path;
     use yuuka_core::{BotId, GuildId, UserId};
-    use yuuka_db::map_sqlite;
+    use yuuka_db::query_all;
     use yuuka_gemini::ToolOutcomeStatus;
 
     /// 読み戻し 1 行（user, bot, guild, tool, digest, status, latency）。
@@ -258,14 +258,12 @@ mod tests {
         let rows: Vec<StoredRow> = db
             .read
             .read(|conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT user_id, bot_id, guild_id, tool_name, args_digest, status, latency_ms \
+                query_all(
+                    conn,
+                    "SELECT user_id, bot_id, guild_id, tool_name, args_digest, status, latency_ms \
                          FROM tool_outcomes",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map([], |r| {
+                    [],
+                    |r| {
                         Ok((
                             r.get(0)?,
                             r.get(1)?,
@@ -275,11 +273,8 @@ mod tests {
                             r.get(5)?,
                             r.get(6)?,
                         ))
-                    })
-                    .map_err(map_sqlite)?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(map_sqlite)?;
-                Ok(rows)
+                    },
+                )
             })
             .await
             .expect("read back");

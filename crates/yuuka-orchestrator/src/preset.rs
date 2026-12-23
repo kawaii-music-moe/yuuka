@@ -7,7 +7,7 @@
 
 use rusqlite::params;
 use yuuka_core::{CapabilitySet, DbError};
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite};
 use yuuka_web::Db;
 
 /// プリセットの内部 ID（Node `BotPresetId`・固定・表示名のみ変更可）。
@@ -88,14 +88,12 @@ pub async fn apply_bot_preset(db: &Db, bot_id: &str, preset: BotPresetId) -> Res
     let (bot_id, json) = (bot_id.to_owned(), preset.capabilities_json());
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE bots SET capabilities = ?1, updated_at = datetime('now','localtime') \
+            execute_changed(
+                tx,
+                "UPDATE bots SET capabilities = ?1, updated_at = datetime('now','localtime') \
                      WHERE id = ?2",
-                    params![json, bot_id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![json, bot_id],
+            )
         })
         .await
 }

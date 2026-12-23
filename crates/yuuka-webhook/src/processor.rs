@@ -15,6 +15,7 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::Sha256;
+use yuuka_core::text::truncate_chars;
 use yuuka_core::{BotId, UserId, UserScope};
 use yuuka_crypto::SystemCrypto;
 use yuuka_todo::dto::NewTodo;
@@ -452,14 +453,6 @@ fn fallback_summary(payload_text: &str) -> String {
         "（空のペイロード）".to_owned()
     } else {
         lines.join("\n")
-    }
-}
-
-/// 先頭 `max` 文字（Unicode スカラー値単位）までを返す。
-fn truncate_chars(s: &str, max: usize) -> &str {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => s.get(..i).unwrap_or(s),
-        None => s,
     }
 }
 

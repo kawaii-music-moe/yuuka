@@ -11,8 +11,8 @@
 //! ノートの保存と PWA の共有ノート（`/api/client/shared-note`）の読み書きは
 //! `yuuka-personal::service::ContextNoteService` が持つ（D02 #126）。ここは読み取り専用で、失敗時は空に縮退する。
 
-use rusqlite::{params, OptionalExtension};
-use yuuka_db::map_sqlite;
+use rusqlite::params;
+use yuuka_db::query_opt;
 use yuuka_web::Db;
 
 /// `(user_id, bot_id)` のコンテキストノートを systemInstruction 末尾セクションとして返す。
@@ -24,13 +24,12 @@ pub async fn build_context_note_section(db: &Db, user_id: &str, bot_id: &str) ->
     let note = db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT content FROM context_notes WHERE user_id = ?1 AND bot_id = ?2",
                 params![uid, bid],
                 |r| r.get::<_, String>(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await;
     let content = match note {
@@ -56,6 +55,7 @@ pub async fn build_context_note_section(db: &Db, user_id: &str, bot_id: &str) ->
 mod tests {
     use super::*;
     use std::path::Path;
+    use yuuka_db::map_sqlite;
 
     async fn open_db() -> (Db, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tmp");

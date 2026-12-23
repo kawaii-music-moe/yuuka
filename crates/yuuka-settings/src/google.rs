@@ -3,8 +3,6 @@
 //! auth:none + 手動セッション検証 + 302 リダイレクト）・`POST /api/settings/calendars`（同期対象更新）・
 //! `POST /api/settings/backup/trigger`（手動バックアップ）。外部 HTTP はシーム越し（未配線時は縮退）。
 
-use yuuka_web::error::bad_request;
-
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
@@ -14,6 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use yuuka_web::error::{bad_request, status_json};
+use yuuka_web::response::json_ok;
 use yuuka_web::{ApiError, AppState, AuthenticatedUser, OptionalUser, ADMIN_PREFIX};
 
 use crate::SettingsRuntime;
@@ -254,11 +254,10 @@ pub(crate) async fn backup_trigger(
                 .into_response();
         }
         Err(_) => {
-            return (
+            return status_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "success": false, "message": "通信エラーが発生しました。" })),
-            )
-                .into_response();
+                "通信エラーが発生しました。",
+            );
         }
     }
     match rt.backup.run_backup(&user.0.user_id).await {
@@ -271,12 +270,11 @@ pub(crate) async fn backup_trigger(
                 None,
             )
             .await;
-            Json(json!({
+            json_ok(json!({
                 "success": true,
                 "url": url,
                 "message": "手動バックアップが完了しました。",
             }))
-            .into_response()
         }
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,

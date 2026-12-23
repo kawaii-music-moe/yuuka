@@ -26,6 +26,8 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use yuuka_types::SessionUser;
+use yuuka_web::error::{bad_request, conflict, not_found, status_json};
+use yuuka_web::response::{json_ok, ok_message};
 use yuuka_web::{AdminUser, ApiError, AppState, AuthenticatedUser};
 
 use yuuka_core::RegistrationMode;
@@ -156,12 +158,11 @@ pub fn routes(runtime: Arc<AuthRuntime>) -> Router<AppState> {
 
 /// ログイン画面向け: ログイン先の表示名と、ログインできる状態か。
 async fn provider(Extension(rt): Extension<Arc<AuthRuntime>>) -> Response {
-    Json(json!({
+    json_ok(json!({
         "success": true,
         "enabled": rt.oidc.is_some(),
         "label": rt.oidc.as_ref().map(|oidc| oidc.label()),
     }))
-    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -176,7 +177,7 @@ async fn start(
     Query(query): Query<StartQuery>,
 ) -> Response {
     let Some(oidc) = &rt.oidc else {
-        return error(
+        return status_json(
             StatusCode::SERVICE_UNAVAILABLE,
             "ログインが設定されていません。",
         );
@@ -185,7 +186,7 @@ async fn start(
         Ok(started) => started,
         Err(e) => {
             tracing::error!(error = %e.0, "OIDC のログインを開始できない");
-            return error(StatusCode::BAD_GATEWAY, "ログイン先に接続できません。");
+            return status_json(StatusCode::BAD_GATEWAY, "ログイン先に接続できません。");
         }
     };
     if let Some(code) = query.invite.as_deref().and_then(crate::invite::normalize) {
@@ -230,7 +231,7 @@ async fn exchange_and_login(
     headers: &HeaderMap,
 ) -> Response {
     let Some(oidc) = &rt.oidc else {
-        return error(
+        return status_json(
             StatusCode::SERVICE_UNAVAILABLE,
             "ログインが設定されていません。",
         );
@@ -242,28 +243,25 @@ async fn exchange_and_login(
         {
             expected
         }
-        _ => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "ログインの確認に失敗しました。もう一度ログインしてください。",
-            )
-        }
+        _ => return bad_request("ログインの確認に失敗しました。もう一度ログインしてください。"),
     };
     let Some(code) = query.code.filter(|v| !v.is_empty()) else {
         if let Some(e) = query.error {
             tracing::warn!(error = %e, "OIDC プロバイダーがログインを拒否した");
         }
-        return error(StatusCode::BAD_REQUEST, "認証コードがありません。");
+        return bad_request("認証コードがありません。");
     };
     let outcome = match oidc
         .finish_login(&login_state, &code, query.iss.as_deref())
         .await
     {
         Ok(outcome) => outcome,
-        Err(LoginError::Rejected(message)) => return error(StatusCode::UNAUTHORIZED, message),
+        Err(LoginError::Rejected(message)) => {
+            return status_json(StatusCode::UNAUTHORIZED, message)
+        }
         Err(LoginError::Unavailable(e)) => {
             tracing::error!(error = %e.0, "OIDC のログインを完了できない");
-            return error(StatusCode::BAD_GATEWAY, "ログイン先に接続できません。");
+            return status_json(StatusCode::BAD_GATEWAY, "ログイン先に接続できません。");
         }
     };
     let identity = outcome.identity;
@@ -286,7 +284,7 @@ async fn exchange_and_login(
                     | users::LoginRejection::InviteRequired
                     | users::LoginRejection::InviteInvalid => StatusCode::FORBIDDEN,
                 };
-                return error(status, rejection.message());
+                return status_json(status, rejection.message());
             }
             Err(e) => return ApiError::from(e).into_response(),
         };
@@ -298,7 +296,7 @@ async fn exchange_and_login(
     let token = match rt.sessions.create(&user, rt.session_ttl_secs).await {
         Ok(token) => token,
         Err(_) => {
-            return error(
+            return status_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "セッションを作成できません。",
             )
@@ -370,7 +368,7 @@ async fn logout(
             tokio::spawn(async move { oidc.revoke(&link).await });
         }
     }
-    let mut response = Json(json!({ "success": true })).into_response();
+    let mut response = json_ok(json!({ "success": true }));
     response
         .headers_mut()
         .insert(SET_COOKIE, build_session_cookie(state.config.https, "", 0));
@@ -379,12 +377,11 @@ async fn logout(
 
 async fn users_route(user: AuthenticatedUser, State(state): State<AppState>) -> Response {
     match users::get_user_by_discord_id(&state.db, &user.0.user_id).await {
-        Ok(Some(found)) => Json(json!({
+        Ok(Some(found)) => json_ok(json!({
             "success": true,
             "user": { "discordId": found.discord_id, "username": found.username, "role": found.role }
-        }))
-        .into_response(),
-        Ok(None) => error(StatusCode::NOT_FOUND, "ユーザーが見つかりません。"),
+        })),
+        Ok(None) => not_found("ユーザーが見つかりません。"),
         Err(e) => ApiError::from(e).into_response(),
     }
 }
@@ -413,16 +410,15 @@ async fn discord_status(
     Extension(rt): Extension<Arc<AuthRuntime>>,
 ) -> Response {
     match users::discord_link_of(&state.db, &user.0.user_id).await {
-        Ok(Some(link)) => Json(json!({
+        Ok(Some(link)) => json_ok(json!({
             "success": true,
             "linked": link.is_some(),
             "discordId": link.as_ref().map(|l| &l.discord_id),
             "displayName": link.as_ref().and_then(|l| l.display_name.as_ref()),
             "avatarUrl": link.as_ref().and_then(|l| l.avatar_url.as_ref()),
             "available": rt.discord_link.is_some(),
-        }))
-        .into_response(),
-        Ok(None) => error(StatusCode::NOT_FOUND, "ユーザーが見つかりません。"),
+        })),
+        Ok(None) => not_found("ユーザーが見つかりません。"),
         Err(e) => ApiError::from(e).into_response(),
     }
 }
@@ -433,7 +429,7 @@ async fn discord_link_start(
     Extension(rt): Extension<Arc<AuthRuntime>>,
 ) -> Response {
     let Some(link) = &rt.discord_link else {
-        return error(
+        return status_json(
             StatusCode::SERVICE_UNAVAILABLE,
             "Discord 連携が設定されていません。",
         );
@@ -442,7 +438,7 @@ async fn discord_link_start(
         Ok(url) => redirect(&url),
         Err(e) => {
             tracing::error!(error = ?e, "Discord 連携を開始できない");
-            error(
+            status_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Discord 連携を開始できません。",
             )
@@ -506,16 +502,12 @@ async fn discord_unlink(user: AuthenticatedUser, State(state): State<AppState>) 
         Ok(users::UnlinkOutcome::Unlinked) => {
             crate::audit::add_audit_log(&state.db, &user.0.user_id, "discord.unlink", None, None)
                 .await;
-            Json(json!({ "success": true, "message": "Discord の連携を解除しました。" }))
-                .into_response()
+            ok_message("Discord の連携を解除しました。")
         }
-        Ok(users::UnlinkOutcome::NotLinked) => {
-            error(StatusCode::BAD_REQUEST, "Discord は連携していません。")
+        Ok(users::UnlinkOutcome::NotLinked) => bad_request("Discord は連携していません。"),
+        Ok(users::UnlinkOutcome::NoOtherLogin) => {
+            conflict("ほかにログインする手段が無いため、Discord の連携を解除できません。")
         }
-        Ok(users::UnlinkOutcome::NoOtherLogin) => error(
-            StatusCode::CONFLICT,
-            "ほかにログインする手段が無いため、Discord の連携を解除できません。",
-        ),
         Err(e) => ApiError::from(e).into_response(),
     }
 }
@@ -525,7 +517,7 @@ async fn discord_unlink(user: AuthenticatedUser, State(state): State<AppState>) 
 /// `GET /api/admin/invites`：招待コードの一覧。
 async fn list_invites(_admin: AdminUser, State(state): State<AppState>) -> Response {
     match crate::invite::list(&state.db).await {
-        Ok(invites) => Json(json!({ "success": true, "invites": invites })).into_response(),
+        Ok(invites) => json_ok(json!({ "success": true, "invites": invites })),
         Err(e) => ApiError::from(e).into_response(),
     }
 }
@@ -554,7 +546,7 @@ async fn create_invite(
                 None,
             )
             .await;
-            Json(json!({ "success": true, "invite": invite })).into_response()
+            json_ok(json!({ "success": true, "invite": invite }))
         }
         Err(e) => ApiError::from(e).into_response(),
     }
@@ -581,19 +573,11 @@ async fn delete_invite(
                 None,
             )
             .await;
-            Json(json!({ "success": true })).into_response()
+            json_ok(json!({ "success": true }))
         }
-        Ok(false) => error(StatusCode::NOT_FOUND, "招待コードが見つかりません。"),
+        Ok(false) => not_found("招待コードが見つかりません。"),
         Err(e) => ApiError::from(e).into_response(),
     }
-}
-
-fn error(status: StatusCode, message: &str) -> Response {
-    (
-        status,
-        Json(json!({ "success": false, "message": message })),
-    )
-        .into_response()
 }
 
 fn ttl_max_age(ttl_secs: u64) -> i64 {

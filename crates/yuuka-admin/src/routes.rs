@@ -6,16 +6,16 @@
 //! `?` で [`ApiError`] に写像（500・内部詳細は丸められる）。ロール変更・ユーザー削除では
 //! `destroy_all_for_user` でセッションを一括失効し、セッション内ロールの陳腐化を防ぐ。
 
-use yuuka_web::error::{bad_request, not_found};
-
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::{Extension, Json};
 use serde_json::json;
+use yuuka_core::text::parse_int_prefix;
 use yuuka_core::WebError;
+use yuuka_web::error::{bad_request, not_found};
+use yuuka_web::response::{json_ok, ok_message};
 use yuuka_web::{AdminUser, ApiError, Db};
 
 use crate::dto::{
@@ -265,45 +265,14 @@ pub(crate) async fn bots_unsuspend(
 
 // ─── レスポンスヘルパ・小ユーティリティ ───────────────────────────────────────
 
-/// 200 で任意の JSON 本文を返す。
-fn json_ok(body: serde_json::Value) -> Response {
-    (StatusCode::OK, Json(body)).into_response()
-}
-
-/// 200 `{success:true, message}`。
-fn ok_message(message: &str) -> Response {
-    json_ok(json!({ "success": true, "message": message }))
-}
-
 /// `Some(非空文字列)` のみ通す（Node の `value || fallback` で空文字がフォールバックする挙動）。
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|s| !s.is_empty())
 }
 
-/// JS `parseInt` 相当の寛容パース（先頭の符号 + 数字列のみ解釈・失敗時は `default`）。
-///
-/// clippy の `indexing_slicing` を避けるため文字イテレータで走査する。
+/// 先頭の整数だけを読む（JS `parseInt` 相当・読めなければ `default`）。
 fn parse_int_or(value: Option<&str>, default: i64) -> i64 {
-    let Some(raw) = value else {
-        return default;
-    };
-    let mut chars = raw.trim_start().chars().peekable();
-    let mut sign: i64 = 1;
-    match chars.peek() {
-        Some('+') => {
-            chars.next();
-        }
-        Some('-') => {
-            sign = -1;
-            chars.next();
-        }
-        _ => {}
-    }
-    let digits: String = chars.take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return default;
-    }
-    digits.parse::<i64>().map(|n| sign * n).unwrap_or(default)
+    value.and_then(parse_int_prefix).unwrap_or(default)
 }
 
 /// system-settings の URL 検証（Node: 空欄・`/` 始まりは許可、それ以外は絶対 URL を要求）。

@@ -1,8 +1,8 @@
 //! Durable background tagging queue. SQL triggers cover all entry points; a revision check in
 //! the single writer transaction prevents stale generations from overwriting manual edits.
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use yuuka_core::{BotId, CrossUserAccess, DbError, UserId, UserScope};
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all, query_opt};
 
 use crate::repo::TodoRepo;
 
@@ -71,19 +71,20 @@ impl TodoRepo<'_> {
         }
         self.writer.transaction(|tx| {
             let jobs = {
-                let mut stmt = tx.prepare(
+                query_all(
+                    tx,
                     "SELECT t.id, t.user_id, t.bot_id, s.revision, t.title, t.description, t.due_date
                      FROM todo_tagging s JOIN todos t ON t.id = s.todo_id
                      WHERE s.pending = 1 AND s.disabled = 0
                        AND (s.lease_until IS NULL OR s.lease_until <= datetime('now'))
-                     ORDER BY t.id LIMIT 4"
-                ).map_err(map_sqlite)?;
-                let rows = stmt.query_map([], |r| Ok(TagJob {
+                     ORDER BY t.id LIMIT 4",
+                    [],
+                    |r| Ok(TagJob {
                     id: r.get(0)?,
                     scope: UserScope::new(UserId::new(r.get::<_, String>(1)?), BotId::new(r.get::<_, String>(2)?)),
                     revision: r.get(3)?, title: r.get(4)?, description: r.get(5)?, due_date: r.get(6)?,
-                })).map_err(map_sqlite)?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)?
+                }),
+                )?
             };
             let mut jobs = jobs;
             for job in &mut jobs {
@@ -101,13 +102,14 @@ impl TodoRepo<'_> {
     /// Database errors are returned to the background worker only.
     pub async fn finish_tag_job(&self, job: TagJob, tags: Vec<String>) -> Result<bool, DbError> {
         self.writer.transaction(move |tx| {
-            let explicit: Option<String> = tx.query_row(
+            let explicit: Option<String> = query_opt(
+                tx,
                 "SELECT s.explicit_tags FROM todo_tagging s JOIN todos t ON t.id = s.todo_id
                  WHERE t.id = ?1 AND t.user_id = ?2 AND t.bot_id = ?3
                    AND s.revision = ?4 AND s.disabled = 0 AND s.pending = 1",
                 params![job.id, job.scope.user_id().as_str(), job.scope.bot_id().as_str(), job.revision],
                 |r| r.get(0),
-            ).optional().map_err(map_sqlite)?;
+            )?;
             let Some(explicit) = explicit else { return Ok(false); };
             if !tags.is_empty() {
                 // Malformed legacy data must not be silently discarded by background processing.
@@ -174,11 +176,13 @@ impl TodoRepo<'_> {
         let changed = self
             .writer
             .transaction(move |tx| {
-                let raw: Option<(String, String)> = tx.query_row(
-                "SELECT t.tags, s.auto_tags FROM todos t JOIN todo_tagging s ON s.todo_id = t.id
+                let raw: Option<(String, String)> = query_opt(
+                    tx,
+                    "SELECT t.tags, s.auto_tags FROM todos t JOIN todo_tagging s ON s.todo_id = t.id
                  WHERE t.id = ?1 AND t.user_id = ?2 AND t.bot_id = ?3",
-                params![id, uid, bid], |r| Ok((r.get(0)?, r.get(1)?)),
-            ).optional().map_err(map_sqlite)?;
+                    params![id, uid, bid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
                 let Some((current, automatic)) = raw else {
                     return Ok(false);
                 };

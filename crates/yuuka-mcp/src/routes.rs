@@ -14,6 +14,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde_json::{json, Value};
+use yuuka_web::error::{bad_request, conflict, forbidden, status_json};
+use yuuka_web::response::{json_ok, ok_message, outcome_message};
 use yuuka_web::{ApiError, AppState, AuthenticatedUser};
 
 use crate::provider::tools_to_cache_json;
@@ -51,15 +53,6 @@ fn to_safe_view(server: &McpServerRecord) -> Value {
         "enabled": server.enabled == 1,
         "created_at": server.created_at,
     })
-}
-
-/// 業務エラー用の `{success:false, message}` JSON 応答。
-fn err_json(status: StatusCode, message: &str) -> Response {
-    (
-        status,
-        Json(json!({ "success": false, "message": message })),
-    )
-        .into_response()
 }
 
 /// `Number(body.id)` + `Number.isInteger` 相当。整数（number）または整数値の numeric string のみ受理。
@@ -140,15 +133,11 @@ pub(crate) async fn list(
         }
         servers.push(view);
     }
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "servers": servers,
-            "apps": { "sandbox": sandbox_info(&state) },
-        })),
-    )
-        .into_response())
+    Ok(json_ok(json!({
+        "success": true,
+        "servers": servers,
+        "apps": { "sandbox": sandbox_info(&state) },
+    })))
 }
 
 // ─── POST /api/mcp-servers/add（追加・scope:"system" は Admin のみ） ────────────
@@ -169,17 +158,13 @@ pub(crate) async fn add(
     let is_system = body.get("scope").and_then(Value::as_str) == Some("system");
 
     if name.is_empty() || endpoint_url.is_empty() {
-        return Ok(err_json(
-            StatusCode::BAD_REQUEST,
-            "name と endpointUrl は必須です。",
-        ));
+        return Ok(bad_request("name と endpointUrl は必須です。"));
     }
     // Node の SSRF assertSafeOutboundUrl は外部シーム（本 crate では未検証・実クライアント側で行う）。
     // ここでは Node のもう 1 つの入口検証（system かつ非 admin）を先に効かせる。
     let admin = repo::is_admin(&state.db, &user.0.user_id).await?;
     if is_system && !admin {
-        return Ok(err_json(
-            StatusCode::FORBIDDEN,
+        return Ok(forbidden(
             "システムレベルのMCPサーバー登録はAdminのみ可能です。",
         ));
     }
@@ -241,15 +226,11 @@ pub(crate) async fn add(
     let fresh = repo::get_server_by_id(&state.db, server.id)
         .await?
         .unwrap_or(server);
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "server": to_safe_view(&fresh),
-            "message": format!("MCPサーバー「{name}」を登録しました。{tools_message}"),
-        })),
-    )
-        .into_response())
+    Ok(json_ok(json!({
+        "success": true,
+        "server": to_safe_view(&fresh),
+        "message": format!("MCPサーバー「{name}」を登録しました。{tools_message}"),
+    })))
 }
 
 // ─── POST /api/mcp-servers/refresh（ツール一覧の再取得） ───────────────────────
@@ -261,7 +242,7 @@ pub(crate) async fn refresh(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let Some(id) = parse_body_id(body.get("id")) else {
-        return Ok(err_json(
+        return Ok(status_json(
             StatusCode::NOT_FOUND,
             "MCPサーバーが見つかりません。",
         ));
@@ -269,7 +250,7 @@ pub(crate) async fn refresh(
     let admin = repo::is_admin(&state.db, &user.0.user_id).await?;
     let server = repo::get_server_by_id(&state.db, id).await?;
     let Some(server) = server.filter(|s| repo::can_manage(s, &user.0.user_id, admin)) else {
-        return Ok(err_json(
+        return Ok(status_json(
             StatusCode::NOT_FOUND,
             "MCPサーバーが見つかりません。",
         ));
@@ -282,17 +263,13 @@ pub(crate) async fn refresh(
             let fresh = repo::get_server_by_id(&state.db, id)
                 .await?
                 .unwrap_or(server);
-            Ok((
-                StatusCode::OK,
-                Json(json!({
-                    "success": true,
-                    "server": to_safe_view(&fresh),
-                    "message": format!("Toolキャッシュを更新しました ({}件)。", tools.len()),
-                })),
-            )
-                .into_response())
+            Ok(json_ok(json!({
+                "success": true,
+                "server": to_safe_view(&fresh),
+                "message": format!("Toolキャッシュを更新しました ({}件)。", tools.len()),
+            })))
         }
-        Err(e) => Ok(err_json(
+        Err(e) => Ok(status_json(
             StatusCode::BAD_GATEWAY,
             &format!("tools/list の取得に失敗しました: {e}"),
         )),
@@ -308,7 +285,7 @@ pub(crate) async fn toggle(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let Some(id) = parse_body_id(body.get("id")) else {
-        return Ok(err_json(
+        return Ok(status_json(
             StatusCode::NOT_FOUND,
             "MCPサーバーが見つかりません。",
         ));
@@ -318,7 +295,7 @@ pub(crate) async fn toggle(
     let admin = repo::is_admin(&state.db, &user.0.user_id).await?;
     let server = repo::get_server_by_id(&state.db, id).await?;
     let Some(_server) = server.filter(|s| repo::can_manage(s, &user.0.user_id, admin)) else {
-        return Ok(err_json(
+        return Ok(status_json(
             StatusCode::NOT_FOUND,
             "MCPサーバーが見つかりません。",
         ));
@@ -332,11 +309,7 @@ pub(crate) async fn toggle(
     } else {
         "MCPサーバーを無効化しました。"
     };
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "success": true, "message": message })),
-    )
-        .into_response())
+    Ok(ok_message(message))
 }
 
 // ─── POST /api/mcp-servers/delete（削除） ──────────────────────────────────────
@@ -348,7 +321,7 @@ pub(crate) async fn delete(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let Some(id) = parse_body_id(body.get("id")) else {
-        return Ok(err_json(StatusCode::BAD_REQUEST, "id は必須です。"));
+        return Ok(bad_request("id は必須です。"));
     };
     // 削除前に行を引いておく（system 登録なら監査に name が要る・Node と同順）。
     let admin = repo::is_admin(&state.db, &user.0.user_id).await?;
@@ -374,11 +347,7 @@ pub(crate) async fn delete(
     } else {
         "MCPサーバーが見つからないか、削除権限がありません。"
     };
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "success": ok, "message": message })),
-    )
-        .into_response())
+    Ok(outcome_message(ok, message))
 }
 
 // ─── 共通: パスの :id から管理可能なサーバーを引く ─────────────────────────────
@@ -398,7 +367,7 @@ async fn resolve_manageable(
 }
 
 fn not_found() -> Response {
-    err_json(StatusCode::NOT_FOUND, "MCPサーバーが見つかりません。")
+    status_json(StatusCode::NOT_FOUND, "MCPサーバーが見つかりません。")
 }
 
 // ─── OAuth 2.1 認可（MCP 仕様 Authorization） ─────────────────────────────────
@@ -427,10 +396,7 @@ pub(crate) async fn oauth_start(
         return Ok(not_found());
     };
     let Some(origin) = configured_origin(&state) else {
-        return Ok(err_json(
-            StatusCode::BAD_REQUEST,
-            "OAuth 認可には BASE_URL の設定が必要です。",
-        ));
+        return Ok(bad_request("OAuth 認可には BASE_URL の設定が必要です。"));
     };
     let body = body.map(|Json(v)| v).unwrap_or(Value::Null);
     let client_id = Some(trimmed_string(body.get("clientId"))).filter(|s| !s.is_empty());
@@ -446,12 +412,8 @@ pub(crate) async fn oauth_start(
         client_secret,
     };
     match rt.client.start_authorization(&server, start).await {
-        Ok(url) => Ok((
-            StatusCode::OK,
-            Json(json!({ "success": true, "authorizationUrl": url })),
-        )
-            .into_response()),
-        Err(e) => Ok(err_json(StatusCode::BAD_GATEWAY, &e)),
+        Ok(url) => Ok(json_ok(json!({ "success": true, "authorizationUrl": url }))),
+        Err(e) => Ok(status_json(StatusCode::BAD_GATEWAY, &e)),
     }
 }
 
@@ -548,11 +510,7 @@ pub(crate) async fn oauth_disconnect(
     };
     repo::delete_oauth_credentials(&state.db, server.id).await?;
     rt.client.forget(server.id).await;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "success": true, "message": "OAuth の認可を解除しました。" })),
-    )
-        .into_response())
+    Ok(ok_message("OAuth の認可を解除しました。"))
 }
 
 // ─── MCP Apps ─────────────────────────────────────────────────────────────────
@@ -675,59 +633,48 @@ pub(crate) async fn apps_resource(
         return Ok(not_found());
     };
     if server.enabled != 1 {
-        return Ok(err_json(
-            StatusCode::CONFLICT,
-            "MCPサーバーが無効化されています。",
-        ));
+        return Ok(conflict("MCPサーバーが無効化されています。"));
     }
     // 画面からの resources/read：ReadResourceResult をそのまま返す。
     if let Some(uri) = body.get("uri").and_then(Value::as_str) {
         return Ok(match rt.client.read_resource(&server, uri).await {
-            Ok(result) => (
-                StatusCode::OK,
-                Json(json!({ "success": true, "result": result })),
-            )
-                .into_response(),
-            Err(e) => err_json(StatusCode::BAD_GATEWAY, &e),
+            Ok(result) => json_ok(json!({ "success": true, "result": result })),
+            Err(e) => status_json(StatusCode::BAD_GATEWAY, &e),
         });
     }
     let tool_name = trimmed_string(body.get("tool"));
     let Some(tool) = cached_tool(&server, &tool_name) else {
-        return Ok(err_json(StatusCode::NOT_FOUND, "ツールが見つかりません。"));
+        return Ok(status_json(
+            StatusCode::NOT_FOUND,
+            "ツールが見つかりません。",
+        ));
     };
     let Some(uri) = tool.ui_resource_uri() else {
-        return Ok(err_json(
-            StatusCode::BAD_REQUEST,
-            "このツールには画面（MCP Apps）がありません。",
-        ));
+        return Ok(bad_request("このツールには画面（MCP Apps）がありません。"));
     };
     let result = match rt.client.read_resource(&server, uri).await {
         Ok(r) => r,
         Err(e) => {
-            return Ok(err_json(
+            return Ok(status_json(
                 StatusCode::BAD_GATEWAY,
                 &format!("UI リソースの取得に失敗しました: {e}"),
             ))
         }
     };
     match ui_html_from(&result, uri) {
-        Ok((html, ui)) => Ok((
-            StatusCode::OK,
-            Json(json!({
-                "success": true,
-                "html": html,
-                "ui": ui,
-                "tool": {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "inputSchema": tool.input_schema,
-                    "_meta": { "ui": tool.ui },
-                },
-                "sandbox": sandbox_info(&state),
-            })),
-        )
-            .into_response()),
-        Err(e) => Ok(err_json(StatusCode::BAD_GATEWAY, &e)),
+        Ok((html, ui)) => Ok(json_ok(json!({
+            "success": true,
+            "html": html,
+            "ui": ui,
+            "tool": {
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": tool.input_schema,
+                "_meta": { "ui": tool.ui },
+            },
+            "sandbox": sandbox_info(&state),
+        }))),
+        Err(e) => Ok(status_json(StatusCode::BAD_GATEWAY, &e)),
     }
 }
 
@@ -747,14 +694,14 @@ pub(crate) async fn apps_call(
         return Ok(not_found());
     };
     if server.enabled != 1 {
-        return Ok(err_json(
-            StatusCode::CONFLICT,
-            "MCPサーバーが無効化されています。",
-        ));
+        return Ok(conflict("MCPサーバーが無効化されています。"));
     }
     let name = trimmed_string(body.get("name"));
     let Some(tool) = cached_tool(&server, &name) else {
-        return Ok(err_json(StatusCode::NOT_FOUND, "ツールが見つかりません。"));
+        return Ok(status_json(
+            StatusCode::NOT_FOUND,
+            "ツールが見つかりません。",
+        ));
     };
     let from_app = body.get("from").and_then(Value::as_str) == Some("app");
     let allowed = if from_app {
@@ -763,19 +710,12 @@ pub(crate) async fn apps_call(
         tool.ui_resource_uri().is_some()
     };
     if !allowed {
-        return Ok(err_json(
-            StatusCode::FORBIDDEN,
-            "このツールは画面から呼び出せません。",
-        ));
+        return Ok(forbidden("このツールは画面から呼び出せません。"));
     }
     let arguments = body.get("arguments").cloned().unwrap_or(Value::Null);
     match rt.client.call_tool_result(&server, &name, arguments).await {
-        Ok(result) => Ok((
-            StatusCode::OK,
-            Json(json!({ "success": true, "result": result })),
-        )
-            .into_response()),
-        Err(e) => Ok(err_json(StatusCode::BAD_GATEWAY, &e)),
+        Ok(result) => Ok(json_ok(json!({ "success": true, "result": result }))),
+        Err(e) => Ok(status_json(StatusCode::BAD_GATEWAY, &e)),
     }
 }
 

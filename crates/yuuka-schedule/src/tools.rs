@@ -312,7 +312,7 @@ impl Tool for DeleteScheduleTool {
 #[cfg(test)]
 mod tests {
 
-    use yuuka_test_support::TestDb;
+    use yuuka_test_support::{find_tool as find, TestDb};
 
     use rusqlite::Connection;
     use yuuka_core::{BotId, UserId, UserScope};
@@ -341,13 +341,6 @@ mod tests {
 
     fn ctx() -> ToolContext {
         ToolContext::new(BotId::system_default(), UserId::new("userA"))
-    }
-
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
     }
 
     /// list_upcoming の窓（now..now+days）に確実に載る開始時刻を実値化する。

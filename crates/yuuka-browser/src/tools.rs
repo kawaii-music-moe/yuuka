@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use yuuka_core::text::truncate_chars;
 use yuuka_core::tool::FunctionDeclaration;
 use yuuka_core::tool_args::{arg_str, fail_payload as fail};
 use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
@@ -66,15 +67,6 @@ pub fn tools(manager: Arc<BrowserManager>) -> Result<Vec<Arc<dyn Tool>>, ToolErr
     ])
 }
 
-/// 文字数で truncate する（Node `slice(0, n)` 相当・超過時はそのまま切る）。
-fn truncate_chars(s: &str, n: usize) -> String {
-    if s.chars().count() > n {
-        s.chars().take(n).collect()
-    } else {
-        s.to_owned()
-    }
-}
-
 // ─── searchWeb ────────────────────────────────────────────────────────────────
 
 struct SearchWebTool {
@@ -117,6 +109,13 @@ impl Tool for SearchWebTool {
     }
 }
 
+/// 引数 `url` を取り出し、外部へ接続してよい URL か確かめる。だめなら、そのまま返す失敗応答を `Err` に入れる。
+async fn safe_url_arg(args: &Value) -> Result<String, ToolOutcome> {
+    let url = arg_str(args, "url").ok_or_else(|| fail("URL を指定してください。"))?;
+    assert_safe_outbound_url(&url).await.map_err(fail)?;
+    Ok(url)
+}
+
 // ─── fetchDynamicPage ─────────────────────────────────────────────────────────
 
 struct FetchDynamicPageTool {
@@ -144,12 +143,10 @@ impl Tool for FetchDynamicPageTool {
     }
 
     async fn call(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutcome, ToolError> {
-        let Some(url) = arg_str(&args, "url") else {
-            return Ok(fail("URL を指定してください。"));
+        let url = match safe_url_arg(&args).await {
+            Ok(url) => url,
+            Err(rejected) => return Ok(rejected),
         };
-        if let Err(msg) = assert_safe_outbound_url(&url).await {
-            return Ok(fail(msg));
-        }
 
         // 静的 fetch → markdown。短小/失敗なら chromium --dump-dom へフォールバック（Node の多段）。
         let markdown_text = match static_markdown(&url).await {
@@ -161,7 +158,7 @@ impl Tool for FetchDynamicPageTool {
         };
 
         let title = first_heading(&markdown_text);
-        let content = truncate_chars(&markdown_text, MARKDOWN_LIMIT);
+        let content = truncate_chars(&markdown_text, MARKDOWN_LIMIT).to_owned();
         Ok(ToolOutcome::from_payload(json!({
             "success": true,
             "url": url,
@@ -222,12 +219,10 @@ impl Tool for TakePageScreenshotTool {
     }
 
     async fn call(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutcome, ToolError> {
-        let Some(url) = arg_str(&args, "url") else {
-            return Ok(fail("URL を指定してください。"));
+        let url = match safe_url_arg(&args).await {
+            Ok(url) => url,
+            Err(rejected) => return Ok(rejected),
         };
-        if let Err(msg) = assert_safe_outbound_url(&url).await {
-            return Ok(fail(msg));
-        }
 
         // 保存先 data/screenshots/screenshot_{ts}.png（Node と同じ・cwd 相対で返す）。
         let stamp = crate::unix_millis();
@@ -293,12 +288,10 @@ impl Tool for InteractiveOpenTool {
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutcome, ToolError> {
-        let Some(url) = arg_str(&args, "url") else {
-            return Ok(fail("URL を指定してください。"));
+        let url = match safe_url_arg(&args).await {
+            Ok(url) => url,
+            Err(rejected) => return Ok(rejected),
         };
-        if let Err(msg) = assert_safe_outbound_url(&url).await {
-            return Ok(fail(msg));
-        }
         match self.manager.open(ctx.user_id.as_str(), &url).await {
             Ok(v) => Ok(ToolOutcome::from_payload(v)),
             Err(e) => Ok(fail(e)),

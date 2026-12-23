@@ -4,9 +4,9 @@
 //! 持たない常駐通知（ToDo 期限・予定・誕生日・マクロ定期実行など・yuuka-services）が同じ規則で
 //! 既定送信先を解決するための共通読み出し。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::query_opt;
 use yuuka_web::Db;
 
 /// ユーザー設定の既定送信先。
@@ -30,14 +30,12 @@ pub enum UserNotifyTarget {
 /// # Errors
 /// クエリ失敗時 [`DbError`]。
 pub(crate) fn query(conn: &Connection, user_id: &str) -> Result<UserNotifyTarget, DbError> {
-    let row: Option<(String, Option<String>)> = conn
-        .query_row(
-            "SELECT notify_target_type, notify_target_id FROM users WHERE id = ?1",
-            params![user_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(map_sqlite)?;
+    let row: Option<(String, Option<String>)> = query_opt(
+        conn,
+        "SELECT notify_target_type, notify_target_id FROM users WHERE id = ?1",
+        params![user_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     Ok(match row {
         Some((kind, Some(id))) if kind == "channel" && !id.is_empty() => {
             UserNotifyTarget::Channel(id)

@@ -263,9 +263,16 @@ fn fmt_value(v: f64) -> String {
 
 // ─── 各チャート ───────────────────────────────────────────────────────────────
 
-/// 縦棒（bar・`second_values` があれば 2 系列を横並び）。
-fn draw_bar(img: &mut RgbaImage, f: Option<&impl Font>, spec: &ChartSpec) {
-    let (left, right, top, bottom) = (70.0_f32, W as f32 - 30.0, 70.0_f32, H as f32 - 60.0);
+/// 縦軸に値を取るチャートの描画域（左・右・上・下）。
+const PLOT_AREA: (f32, f32, f32, f32) = (70.0, W as f32 - 30.0, 70.0, H as f32 - 60.0);
+
+/// 縦軸に値を取るチャートの軸と目盛（4 分割）を描き、描く系列と目盛の最大値を返す。
+fn draw_value_axis<'a>(
+    img: &mut RgbaImage,
+    f: Option<&impl Font>,
+    spec: &'a ChartSpec,
+) -> (Vec<&'a Series>, f64) {
+    let (left, right, top, bottom) = PLOT_AREA;
     let series: Vec<&Series> = std::iter::once(&spec.primary)
         .chain(spec.secondary.iter())
         .collect();
@@ -276,7 +283,6 @@ fn draw_bar(img: &mut RgbaImage, f: Option<&impl Font>, spec: &ChartSpec) {
         .max(1.0);
 
     axis(img, left, right, top, bottom);
-    // 目盛（4 分割）。
     for k in 0..=4 {
         let y = bottom - (bottom - top) * (k as f32 / 4.0);
         draw_line(img, left as i32, y as i32, right as i32, y as i32, GRID);
@@ -290,6 +296,13 @@ fn draw_bar(img: &mut RgbaImage, f: Option<&impl Font>, spec: &ChartSpec) {
             MUTED,
         );
     }
+    (series, max)
+}
+
+/// 縦棒（bar・`second_values` があれば 2 系列を横並び）。
+fn draw_bar(img: &mut RgbaImage, f: Option<&impl Font>, spec: &ChartSpec) {
+    let (left, right, top, bottom) = PLOT_AREA;
+    let (series, max) = draw_value_axis(img, f, spec);
 
     let n = spec.labels.len().max(1);
     let slot = (right - left) / n as f32;
@@ -380,30 +393,8 @@ fn draw_hbar(img: &mut RgbaImage, f: Option<&impl Font>, spec: &ChartSpec) {
 
 /// 折れ線（line・時系列・`second_values` で 2 系列）。
 fn draw_line_chart(img: &mut RgbaImage, f: Option<&impl Font>, spec: &ChartSpec) {
-    let (left, right, top, bottom) = (70.0_f32, W as f32 - 30.0, 70.0_f32, H as f32 - 60.0);
-    let series: Vec<&Series> = std::iter::once(&spec.primary)
-        .chain(spec.secondary.iter())
-        .collect();
-    let max = series
-        .iter()
-        .flat_map(|s| s.values.iter())
-        .fold(0.0_f64, |m, v| m.max(*v))
-        .max(1.0);
-
-    axis(img, left, right, top, bottom);
-    for k in 0..=4 {
-        let y = bottom - (bottom - top) * (k as f32 / 4.0);
-        draw_line(img, left as i32, y as i32, right as i32, y as i32, GRID);
-        draw_text_centered(
-            img,
-            f,
-            left - 22.0,
-            y - 8.0,
-            16.0,
-            &fmt_value(max * f64::from(k) / 4.0),
-            MUTED,
-        );
-    }
+    let (left, right, top, bottom) = PLOT_AREA;
+    let (series, max) = draw_value_axis(img, f, spec);
 
     let n = spec.labels.len().max(2);
     let step = (right - left) / (n - 1).max(1) as f32;

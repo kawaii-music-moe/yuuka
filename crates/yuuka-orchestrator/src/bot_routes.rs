@@ -9,13 +9,11 @@
 //! `discord_application_id` はトークン復号（[`SystemCrypto::decrypt_text`]）→先頭 base64url セグメントで
 //! 導出する（crypto 未注入・復号失敗時は同期済み値のみ／なければ null）。
 
-use yuuka_web::error::{bad_request, server_error, status_json};
-
 use std::sync::Arc;
 
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
@@ -23,6 +21,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use yuuka_core::CapabilitySet;
 use yuuka_crypto::SystemCrypto;
+use yuuka_web::error::{bad_request, forbidden, not_found, server_error, status_json};
+use yuuka_web::response::{json_ok, outcome_message};
 use yuuka_web::{has_bot_access, AppState, AuthenticatedUser, Db};
 
 use crate::bot_repo::{self, BotDetail};
@@ -110,11 +110,7 @@ async fn list_bots(
         .iter()
         .map(|b| bot_view(b, rt.as_ref(), crypto.as_deref(), &sec_name, &mcp_name))
         .collect();
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "bots": views })),
-    )
-        .into_response()
+    json_ok(json!({ "success": true, "bots": views }))
 }
 
 // ─── POST /api/bots（作成） ──────────────────────────────────────────────────
@@ -159,15 +155,11 @@ async fn create_bot(
         Err(_) => return server_error(),
     };
     let message = "Botを作成しました。";
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "bot": bot_view(&created, rt.as_ref(), crypto.as_deref(), &sec_name, &mcp_name),
-            "message": message,
-        })),
-    )
-        .into_response()
+    json_ok(json!({
+        "success": true,
+        "bot": bot_view(&created, rt.as_ref(), crypto.as_deref(), &sec_name, &mcp_name),
+        "message": message,
+    }))
 }
 
 // ─── DELETE /api/bots ────────────────────────────────────────────────────────
@@ -206,7 +198,7 @@ async fn delete_bot(
     // Node: `!bot || bot.user_id !== uid` は 403（不在も所有外もまとめて 403）。
     let is_owner = bot.is_some_and(|b| b.user_id == uid);
     if !is_owner {
-        return status_json(StatusCode::FORBIDDEN, "Botの所有者のみが削除できます。");
+        return forbidden("Botの所有者のみが削除できます。");
     }
     // 稼働中の専用クライアントを停止（シーム・no-op 縮退）。
     rt.stop_custom(&bot_id);
@@ -214,11 +206,7 @@ async fn delete_bot(
         Ok(v) => v,
         Err(_) => return server_error(),
     };
-    (
-        StatusCode::OK,
-        Json(json!({ "success": ok, "message": "Botを削除しました。" })),
-    )
-        .into_response()
+    outcome_message(ok, "Botを削除しました。")
 }
 
 // ─── POST /api/bots/profile ──────────────────────────────────────────────────
@@ -235,17 +223,14 @@ async fn update_profile(
         return bad_request("botId が必要です。");
     }
     if bot_id == "system_default" {
-        return status_json(
-            StatusCode::FORBIDDEN,
-            "デフォルトBotのプロフィールは変更できません。",
-        );
+        return forbidden("デフォルトBotのプロフィールは変更できません。");
     }
     let bot = match bot_repo::get_bot_detail(&db, &bot_id).await {
         Ok(b) => b,
         Err(_) => return server_error(),
     };
     let Some(bot) = bot.filter(|b| b.user_id == uid) else {
-        return status_json(StatusCode::FORBIDDEN, "Botの所有者のみが変更できます。");
+        return forbidden("Botの所有者のみが変更できます。");
     };
     let linked = match body.get("nameLinkedToDiscord") {
         None => None,
@@ -301,11 +286,9 @@ async fn update_profile(
         }
         name
     };
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "name": saved_name, "name_linked_to_discord": effective_linked, "message": "Botのプロフィールを更新しました。" })),
+    json_ok(
+        json!({ "success": true, "name": saved_name, "name_linked_to_discord": effective_linked, "message": "Botのプロフィールを更新しました。" }),
     )
-        .into_response()
 }
 
 // ─── POST /api/bots/sync-discord（Discord プロフィール同期・Discord live 依存） ──
@@ -324,13 +307,13 @@ async fn sync_discord(
     // 共有可のアクセス権（オーナー限定ではない・Node `hasBotAccess`）。
     match has_bot_access(&db, &uid, &bot_id).await {
         Ok(true) => {}
-        Ok(false) => return status_json(StatusCode::FORBIDDEN, "アクセス権限がありません。"),
+        Ok(false) => return forbidden("アクセス権限がありません。"),
         Err(_) => return server_error(),
     }
     // Bot の実在確認。
     match bot_repo::get_bot(&db, &bot_id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return status_json(StatusCode::NOT_FOUND, "Bot が見つかりません。"),
+        Ok(None) => return not_found("Bot が見つかりません。"),
         Err(_) => return server_error(),
     }
     // トークン設定有無（起動していないがトークンはある → 400 誘導）。
@@ -365,17 +348,13 @@ async fn sync_discord(
     {
         return server_error();
     }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "discord_username": bot_user.username,
-            "discord_avatar_url": bot_user.avatar_url,
-            "discord_application_id": bot_user.id,
-            "message": format!("Discordプロフィールを同期しました: {}", bot_user.username),
-        })),
-    )
-        .into_response()
+    json_ok(json!({
+        "success": true,
+        "discord_username": bot_user.username,
+        "discord_avatar_url": bot_user.avatar_url,
+        "discord_application_id": bot_user.id,
+        "message": format!("Discordプロフィールを同期しました: {}", bot_user.username),
+    }))
 }
 
 // ─── ビュー構築 ──────────────────────────────────────────────────────────────

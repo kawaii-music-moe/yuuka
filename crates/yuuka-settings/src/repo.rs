@@ -3,10 +3,10 @@
 //! ユーザー本人の行のみを更新する（`WHERE id = ?`）。`salt` 列は**絶対に変更しない**（ユーザー鍵導出＝保存済み資格情報の復号に使うため）。
 
 use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter, ErrorCode, OptionalExtension};
+use rusqlite::{params, params_from_iter, ErrorCode};
 pub use yuuka_auth::users::{bot_ids_owned_by, delete_user, is_admin};
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
 
 /// Bot の Discord トークン設定状態（オーナー識別 + suspend + トークン 3 列）。
@@ -44,7 +44,8 @@ pub async fn get_bot_discord(db: &Db, bot_id: &str) -> Result<Option<BotDiscordR
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT user_id, suspended, discord_token_encrypted, discord_token_iv, discord_token_tag \
                  FROM bots WHERE id = ?1",
                 params![bot_id],
@@ -58,8 +59,6 @@ pub async fn get_bot_discord(db: &Db, bot_id: &str) -> Result<Option<BotDiscordR
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -154,27 +153,22 @@ pub async fn status_snapshot(
 
             // 優先度別の未完了 ToDo（high→[2] / medium→[1] / それ以外→[0]）。
             let mut priorities = [0i64; 3];
-            {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT priority, COUNT(*) FROM todos \
+            let rows: Vec<(Option<String>, i64)> = query_all(
+                conn,
+                "SELECT priority, COUNT(*) FROM todos \
                          WHERE user_id = ?1 AND bot_id = ?2 AND status = 'open' AND parent_id IS NULL \
                          GROUP BY priority",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![user_id, bot_id], |r| {
+                params![user_id, bot_id],
+                |r| {
                         Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))
-                    })
-                    .map_err(map_sqlite)?;
-                for row in rows {
-                    let (pri, cnt) = row.map_err(map_sqlite)?;
+                    },
+            )?;
+            for (pri, cnt) in rows {
                     match pri.as_deref() {
                         Some("high") => priorities[2] += cnt,
                         Some("medium") => priorities[1] += cnt,
                         _ => priorities[0] += cnt,
                     }
-                }
             }
 
             // スケジュール: 今日〜+4 日のイベント数（UTC 日付）。
@@ -222,14 +216,14 @@ pub async fn status_snapshot(
                 String,
                 Option<String>,
             );
-            let urow: Option<UserRow> = conn
-                .query_row(
-                    "SELECT username, gemini_model, gemini_api_key_encrypted, backup_enabled, \
+            let urow: Option<UserRow> = query_opt(
+                conn,
+                "SELECT username, gemini_model, gemini_api_key_encrypted, backup_enabled, \
                      backup_folder_id, backup_interval_hours, backup_generations, backup_last_run_at, \
                      rich_reply_enabled, remind_default_minutes, notify_target_type, notify_target_id \
                      FROM users WHERE id = ?1",
-                    params![user_id],
-                    |r| {
+                params![user_id],
+                |r| {
                         Ok((
                             r.get::<_, Option<String>>(0)?,
                             r.get::<_, Option<String>>(1)?,
@@ -245,19 +239,15 @@ pub async fn status_snapshot(
                             r.get::<_, Option<String>>(11)?,
                         ))
                     },
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            )?;
 
             // 適用中ペルソナは owner-canonical（共有 bot はオーナーの行）＝runtime・persona ドメインと一致。
-            let active_persona_id: Option<i64> = conn
-                .query_row(
-                    "SELECT persona_id FROM bot_active_personas WHERE user_id = ?1 AND bot_id = ?2",
-                    params![persona_owner_id, bot_id],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let active_persona_id: Option<i64> = query_opt(
+                conn,
+                "SELECT persona_id FROM bot_active_personas WHERE user_id = ?1 AND bot_id = ?2",
+                params![persona_owner_id, bot_id],
+                |r| r.get::<_, i64>(0),
+            )?;
 
             let (
                 username,
@@ -361,30 +351,28 @@ pub async fn user_preferences(db: &Db, discord_id: &str) -> Result<UserPreferenc
     let discord_id = discord_id.to_owned();
     db.read
         .read(move |conn| {
-            let row = conn
-                .query_row(
-                    "SELECT rich_reply_enabled, remind_default_minutes, notify_target_type, \
+            let row = query_opt(
+                conn,
+                "SELECT rich_reply_enabled, remind_default_minutes, notify_target_type, \
                      notify_target_id, timezone, backup_enabled, backup_folder_id, \
                      backup_interval_hours, backup_generations, backup_last_run_at \
                      FROM users WHERE id = ?1",
-                    params![discord_id],
-                    |r| {
-                        Ok(UserPreferences {
-                            rich_reply_enabled: r.get::<_, i64>(0)? != 0,
-                            remind_default_minutes: r.get(1)?,
-                            notify_target_type: r.get(2)?,
-                            notify_target_id: r.get(3)?,
-                            timezone: r.get(4)?,
-                            backup_enabled: r.get::<_, i64>(5)? != 0,
-                            backup_folder_id: r.get(6)?,
-                            backup_interval_hours: r.get(7)?,
-                            backup_generations: r.get(8)?,
-                            backup_last_run_at: r.get(9)?,
-                        })
-                    },
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+                params![discord_id],
+                |r| {
+                    Ok(UserPreferences {
+                        rich_reply_enabled: r.get::<_, i64>(0)? != 0,
+                        remind_default_minutes: r.get(1)?,
+                        notify_target_type: r.get(2)?,
+                        notify_target_id: r.get(3)?,
+                        timezone: r.get(4)?,
+                        backup_enabled: r.get::<_, i64>(5)? != 0,
+                        backup_folder_id: r.get(6)?,
+                        backup_interval_hours: r.get(7)?,
+                        backup_generations: r.get(8)?,
+                        backup_last_run_at: r.get(9)?,
+                    })
+                },
+            )?;
             Ok(row.unwrap_or_default())
         })
         .await
@@ -446,19 +434,13 @@ pub async fn get_gemini_enc(
     let id = discord_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT gemini_api_key_encrypted, gemini_api_key_iv, gemini_api_key_tag \
+            query_opt(
+                conn,
+                "SELECT gemini_api_key_encrypted, gemini_api_key_iv, gemini_api_key_tag \
                      FROM users WHERE id = ?1",
-                )
-                .map_err(map_sqlite)?;
-            let mut rows = stmt
-                .query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .map_err(map_sqlite)?;
-            match rows.next() {
-                Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                None => Ok(None),
-            }
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
         })
         .await
 }
