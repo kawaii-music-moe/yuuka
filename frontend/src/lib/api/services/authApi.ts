@@ -11,6 +11,14 @@ export type AuthProviderResponse = ApiResponse<{
 	label: string | null;
 }>;
 
+/** GET /api/legal。未設定の項目は空文字。 */
+export type LegalResponse = ApiResponse<{
+	operatorName: string;
+	operatorContact: string;
+	privacyPolicyUrl: string;
+	termsUrl: string;
+}>;
+
 export const authApi = {
 	/**
 	 * GET /api/me — セッションの単一の真実。未ログインで 401。
@@ -25,6 +33,10 @@ export const authApi = {
 			...USER,
 			isBootstrap: true,
 		}),
+
+	/** GET /api/legal — 規約・ポリシーのリンク先と運営者（未ログインで呼ぶ）。 */
+	legal: () =>
+		api.get<LegalResponse>("/api/legal", { ...USER, isBootstrap: true }),
 
 	/** POST /api/logout */
 	logout: () => api.post<ApiResponse>("/api/logout", {}, USER),

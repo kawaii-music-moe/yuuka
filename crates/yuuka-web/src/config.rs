@@ -9,6 +9,9 @@ pub struct WebConfig {
     pub privacy_policy_url: String,
     /// 利用規約 URL（同上）。
     pub terms_url: String,
+    /// 運営者の表示名と連絡先（`GET /api/legal` で返す。未設定は空文字）。
+    pub operator_name: String,
+    pub operator_contact: String,
     /// HTTPS デプロイか（Cookie 名 `__Host-` の選択に使う・§11.3）。
     pub https: bool,
     /// CSRF の許可オリジン ホスト名（`config.base_url` のホスト名・Node `isAllowedHost`）。
@@ -46,6 +49,8 @@ impl WebConfig {
         Self {
             privacy_policy_url: cfg.privacy_policy_url.clone(),
             terms_url: cfg.terms_url.clone(),
+            operator_name: cfg.operator_name.clone(),
+            operator_contact: cfg.operator_contact.clone(),
             https: cfg.is_https_deployment(),
             allowed_host: crate::csrf::allowed_host_from_base_url(cfg.base_url.as_deref()),
             trusted_proxies: cfg.trusted_proxies.clone(),

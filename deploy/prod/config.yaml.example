@@ -47,6 +47,9 @@ GOOGLE_CLIENT_SECRET: "your-google-oauth-client-secret"
 
 PRIVACY_POLICY_URL: "/privacy"
 TERMS_URL: "/terms"
+# 組み込みの規約とポリシーに表示する運営者名と連絡先（空欄なら「未設定」と表示）
+OPERATOR_NAME: ""
+OPERATOR_CONTACT: ""
 GOOGLE_SITE_VERIFICATION: ""
 # サーバーでの音声生成（GPU の無い端末向け・deploy/systemd/yuuka-tts.service.example）。未設定なら標準の読み上げになる。
 TTS_SERVER_URL: "http://127.0.0.1:3410"
