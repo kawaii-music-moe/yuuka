@@ -8,6 +8,7 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use yuuka_core::aux_text::AuxTextGenerator;
 
 use crate::model::ReportSettings;
@@ -122,14 +123,29 @@ struct WeatherDay {
     precipitation: Option<i64>,
 }
 
+/// 今日と明日の天気の URL。日付の区切りはサーバーのタイムゾーンに合わせる。名前の分からない設定
+/// （`TZ=JST-9` など）では、その地点の時刻（`auto`）に任せる。
+fn forecast_url(lat: f64, lng: f64, tz: &TimeZone) -> Option<reqwest::Url> {
+    reqwest::Url::parse_with_params(
+        "https://api.open-meteo.com/v1/forecast",
+        &[
+            ("latitude", lat.to_string().as_str()),
+            ("longitude", lng.to_string().as_str()),
+            (
+                "daily",
+                "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+            ),
+            ("timezone", tz.iana_name().unwrap_or("auto")),
+            ("forecast_days", "2"),
+        ],
+    )
+    .ok()
+}
+
 async fn fetch_weather(lat: f64, lng: f64) -> Option<Vec<WeatherDay>> {
-    let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lng}\
-         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max\
-         &timezone=Asia%2FTokyo&forecast_days=2"
-    );
+    let url = forecast_url(lat, lng, &TimeZone::system())?;
     let client = http_client()?;
-    let resp = client.get(&url).send().await.ok()?;
+    let resp = client.get(url).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -529,6 +545,22 @@ fn decode_min(s: &str) -> String {
 mod tests {
     use super::*;
     use async_trait::async_trait;
+
+    #[test]
+    fn forecast_uses_the_server_time_zone() {
+        let timezone = |tz: &TimeZone| {
+            let url = forecast_url(35.5, 139.7, tz).unwrap();
+            url.query_pairs()
+                .find(|(key, _)| key == "timezone")
+                .map(|(_, value)| value.into_owned())
+                .unwrap()
+        };
+        let tokyo = TimeZone::get("Asia/Tokyo").unwrap();
+        assert_eq!(timezone(&tokyo), "Asia/Tokyo");
+        assert_eq!(timezone(&TimeZone::UTC), "UTC");
+        let unnamed = TimeZone::fixed(jiff::tz::Offset::constant(9));
+        assert_eq!(timezone(&unnamed), "auto");
+    }
 
     #[test]
     fn weather_labels_match_node() {

@@ -81,10 +81,10 @@ impl<'a> ExpenseRepo<'a> {
             .await
     }
 
-    /// 指定月（JST 暦月・`date LIKE 'YYYY-MM%'`）の収支を新しい順に全件返す
+    /// 指定月（ローカル暦の月・`date LIKE 'YYYY-MM%'`）の収支を新しい順に全件返す
     /// （PWA `GET /api/client/finance/transactions?month=`・issue #47: Node は `month` を無視し
     /// 常に直近 100 件を返すバグだった）。`date` 列は既にローカル暦日文字列のため、`LIKE` 前方一致は
-    /// JST の月境界と一致する（UTC 変換は不要・issue #43 の対象外）。
+    /// 月境界と一致する（UTC 変換は不要・issue #43 の対象外）。
     ///
     /// # Errors
     /// クエリ失敗時 [`DbError`]。

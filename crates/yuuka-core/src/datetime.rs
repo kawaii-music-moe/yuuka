@@ -7,18 +7,17 @@
 //!
 //! | 関数 | 用途 | 受理形式 | オフセット付き入力 |
 //! |---|---|---|---|
-//! | [`input_to_db_local`] | リマインド `trigger_at`（LLM・Web） | 日付のみ / `T`・空白区切り（秒・小数秒は任意） / RFC 3339 | サーバーのローカル TZ へ換算（Node `toDbDateTime` パリティ） |
-//! | [`input_to_db_jst`] | 予定 `start_at` / `end_at`（LLM） | 同上 | JST 固定へ換算 |
+//! | [`input_to_db_local`] | リマインド `trigger_at`（LLM・Web）、予定 `start_at` / `end_at`（LLM） | 日付のみ / `T`・空白区切り（秒・小数秒は任意） / RFC 3339 | サーバーのローカル TZ へ換算（Node `toDbDateTime` パリティ） |
 //! | [`browser_local_to_db`] | PWA の `datetime-local` | `YYYY-MM-DDTHH:MM[:SS]` のみ | 受理しない |
 //! | [`db_to_utc_iso`] | PWA 向けの出力 | DB 形式のみ | （出力は UTC `...Z`） |
-//! | [`db_to_local`] | 前回実行時刻など DB の値との比較（cron） | DB 形式のみ | （出力は [`ZonedDateTime`]） |
+//! | [`db_to_local`] | 前回実行時刻など DB の値との比較（cron）、Google カレンダーへの出力 | DB 形式のみ | （出力は [`ZonedDateTime`]） |
 //! | [`local_to_db`] | 実行時に求めた時刻（cron 次回発火など） | [`ZonedDateTime`] | — |
 //!
-//! 本番は `TZ=Asia/Tokyo` 固定なので「ローカル TZ」と「JST 固定」は同じ結果になる。JST 固定側は
-//! テスト・開発機の TZ に左右されないことを優先した既存の選択で、挙動を変えないためそのまま残す。
+//! タイムゾーンはサーバー全体で 1 つ（プロセスの `TZ`、無ければホストの設定）。SQLite の `'localtime'` も
+//! 同じ設定に従う（issue #248）。利用者設定の `users.timezone` は使わない。
 
 use jiff::civil::{Date, DateTime};
-use jiff::tz::{Offset, TimeZone};
+use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 
 /// DB 保存形式（ローカル暦・`datetime('now','localtime')` と同形）。
@@ -31,12 +30,6 @@ const NAIVE_INPUT_FORMATS: [&str; 4] = [
     "%Y-%m-%d %H:%M:%S%.f",
     "%Y-%m-%d %H:%M",
 ];
-
-/// 本番デプロイのローカル暦（JST = UTC+9）。
-#[must_use]
-pub fn jst() -> TimeZone {
-    TimeZone::fixed(Offset::constant(9))
-}
 
 /// 実行時の時刻を DB 保存形式へ整形する。
 #[must_use]
@@ -79,7 +72,7 @@ fn parse_input(input: &str, tz: &TimeZone) -> Option<DateTime> {
 
 /// 入力の日時を DB 保存形式へ正規化する（オフセット付きは**サーバーのローカル TZ**へ換算）。
 ///
-/// リマインドの `trigger_at` 用（Node `toDbDateTime` が `new Date(...)` をローカル時刻で再整形するのと
+/// リマインドの `trigger_at` と予定の `start_at` / `end_at` 用（Node `toDbDateTime` が `new Date(...)` をローカル時刻で再整形するのと
 /// 同じ）。`T` 区切りのまま保存すると `trigger_at <= datetime('now','localtime')` の字句比較が
 /// 崩れて発火が遅れるため（B4）、区切りを空白へ揃える。既に DB 形式なら冪等。
 #[must_use]
@@ -89,14 +82,6 @@ pub fn input_to_db_local(input: &str) -> Option<String> {
             .strftime(DB_FORMAT)
             .to_string(),
     )
-}
-
-/// 入力の日時を DB 保存形式へ正規化する（オフセット付きは **JST 固定**へ換算）。
-///
-/// 予定の `start_at` / `end_at` 用。受理形式は [`input_to_db_local`] と同じ。
-#[must_use]
-pub fn input_to_db_jst(input: &str) -> Option<String> {
-    Some(parse_input(input, &jst())?.strftime(DB_FORMAT).to_string())
 }
 
 /// ブラウザの `datetime-local`（`YYYY-MM-DDTHH:MM`、秒付きも可）を DB 保存形式へ変換する。
@@ -112,23 +97,30 @@ pub fn browser_local_to_db(input: &str) -> Option<String> {
     Some(naive.strftime(DB_FORMAT).to_string())
 }
 
-/// DB 保存形式（JST のローカル暦）を UTC の ISO 8601（`Z` 終端・ミリ秒 3 桁）へ変換する。
+/// DB 保存形式（サーバーのローカル暦）を UTC の ISO 8601（`Z` 終端・ミリ秒 3 桁）へ変換する。
 ///
 /// Node `new Date(value.replace(" ","T")).toISOString()` パリティ。パース不能（壊れた行）は `None`
 /// （呼び出し側は原文のまま返すか行をスキップする・issue #47）。
 #[must_use]
 pub fn db_to_utc_iso(value: &str) -> Option<String> {
-    let naive = DateTime::strptime(DB_FORMAT, value).ok()?;
-    let ts = jst().to_timestamp(naive).ok()?;
-    Some(crate::time::iso_millis(ts))
+    db_to_utc_iso_in(value, TimeZone::system())
+}
+
+fn db_to_utc_iso_in(value: &str, tz: TimeZone) -> Option<String> {
+    Some(crate::time::iso_millis(db_to_zoned(value, tz)?.timestamp()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::tz::Offset;
+
+    fn hours(h: i8) -> TimeZone {
+        TimeZone::fixed(Offset::constant(h))
+    }
 
     #[test]
-    fn input_formats_are_shared_between_local_and_jst() {
+    fn naive_input_keeps_its_wall_clock() {
         for (input, expected) in [
             ("2026-05-28T10:00:00", "2026-05-28 10:00:00"),
             ("2026-05-28T10:00", "2026-05-28 10:00:00"),
@@ -144,7 +136,6 @@ mod tests {
                 Some(expected),
                 "{input}"
             );
-            assert_eq!(input_to_db_jst(input).as_deref(), Some(expected), "{input}");
         }
     }
 
@@ -159,18 +150,20 @@ mod tests {
             "2026-05-28T25:00",
         ] {
             assert!(input_to_db_local(input).is_none(), "{input}");
-            assert!(input_to_db_jst(input).is_none(), "{input}");
         }
     }
 
     #[test]
-    fn jst_input_converts_offsets_to_jst() {
-        for (input, expected) in [
-            ("2026-05-28T10:00:00+09:00", "2026-05-28 10:00:00"),
-            ("2026-05-28T01:00:00Z", "2026-05-28 10:00:00"),
-            ("2026-05-28T20:00:00Z", "2026-05-29 05:00:00"),
+    fn offset_input_converts_to_the_given_zone() {
+        for (tz, input, expected) in [
+            (9, "2026-05-28T10:00:00+09:00", "2026-05-28 10:00:00"),
+            (9, "2026-05-28T01:00:00Z", "2026-05-28 10:00:00"),
+            (9, "2026-05-28T20:00:00Z", "2026-05-29 05:00:00"),
+            (0, "2026-05-28T10:00:00+09:00", "2026-05-28 01:00:00"),
+            (-5, "2026-05-28T01:00:00Z", "2026-05-27 20:00:00"),
         ] {
-            assert_eq!(input_to_db_jst(input).as_deref(), Some(expected), "{input}");
+            let out = parse_input(input, &hours(tz)).map(|dt| dt.strftime(DB_FORMAT).to_string());
+            assert_eq!(out.as_deref(), Some(expected), "{input} (UTC{tz:+})");
         }
     }
 
@@ -224,19 +217,32 @@ mod tests {
     }
 
     #[test]
-    fn db_to_utc_iso_shifts_by_jst_offset() {
-        // issue #43 再現ケース: 9/24 10:00 JST → 9/24 01:00Z。
-        assert_eq!(
-            db_to_utc_iso("2026-09-24 10:00:00").as_deref(),
-            Some("2026-09-24T01:00:00.000Z")
-        );
-        assert_eq!(
-            db_to_utc_iso("2026-09-24 05:00:00").as_deref(),
-            Some("2026-09-23T20:00:00.000Z")
-        );
-        assert_eq!(db_to_utc_iso("not-a-datetime"), None);
-        assert_eq!(db_to_utc_iso("2026-09-24T10:00:00"), None);
-        assert_eq!(db_to_utc_iso(""), None);
+    fn db_to_utc_iso_shifts_by_the_zone_offset() {
+        for (tz, value, expected) in [
+            // issue #43 再現ケース: 9/24 10:00 JST → 9/24 01:00Z。
+            (9, "2026-09-24 10:00:00", "2026-09-24T01:00:00.000Z"),
+            (9, "2026-09-24 05:00:00", "2026-09-23T20:00:00.000Z"),
+            (0, "2026-09-24 10:00:00", "2026-09-24T10:00:00.000Z"),
+            (-5, "2026-09-24 20:00:00", "2026-09-25T01:00:00.000Z"),
+        ] {
+            assert_eq!(
+                db_to_utc_iso_in(value, hours(tz)).as_deref(),
+                Some(expected),
+                "{value} (UTC{tz:+})"
+            );
+        }
+        for broken in ["not-a-datetime", "2026-09-24T10:00:00", ""] {
+            assert_eq!(db_to_utc_iso(broken), None);
+        }
+    }
+
+    /// 入力・保存・PWA への出力が同じタイムゾーンで往復する（どの `TZ` で走らせても成り立つ）。
+    #[test]
+    fn input_and_output_share_the_server_zone() {
+        for instant in ["2026-01-15T03:00:00.000Z", "2026-07-15T03:00:00.000Z"] {
+            let stored = input_to_db_local(instant).unwrap();
+            assert_eq!(db_to_utc_iso(&stored).as_deref(), Some(instant));
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@ After=network.target yuuka-redis.service
 [Service]
 Type=simple
 WorkingDirectory=%h/yuuka
+# 日時の解釈に使うタイムゾーン（サーバー全体で 1 つ）。日本以外で動かすときは書き換える。
 Environment=TZ=Asia/Tokyo
 # ブラウザ操作に使う Chromium（既知のパスに無いときだけ指定する）。
 #Environment=CHROME_EXECUTABLE_PATH=/usr/bin/chromium

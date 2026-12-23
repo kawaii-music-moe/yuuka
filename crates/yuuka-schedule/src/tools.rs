@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use yuuka_core::datetime::input_to_db_jst;
+use yuuka_core::datetime::input_to_db_local;
 use yuuka_core::tool::FunctionDeclaration;
 use yuuka_core::tool_args::{arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of};
 use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
@@ -117,12 +117,12 @@ impl Tool for AddScheduleTool {
             return Ok(fail_payload("title と start_at は必須です。"));
         };
         // 解釈できない日時はそのまま保存せず、エージェントに書式を直させる。
-        if input_to_db_jst(&start_at).is_none() {
+        if input_to_db_local(&start_at).is_none() {
             return Ok(fail_payload(
                 "start_at の日時を解釈できません。ISO 8601（例: 2026-05-28T10:00:00）で指定してください。",
             ));
         }
-        if arg_str(&args, "end_at").is_some_and(|end| input_to_db_jst(&end).is_none()) {
+        if arg_str(&args, "end_at").is_some_and(|end| input_to_db_local(&end).is_none()) {
             return Ok(fail_payload(
                 "end_at の日時を解釈できません。ISO 8601（例: 2026-05-28T11:00:00）で指定してください。",
             ));
@@ -422,11 +422,18 @@ mod tests {
         let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addSchedule");
 
-        // Gemini が返す ISO 8601（T 区切り・オフセット付き）は保存形式へ揃える。
+        // Gemini が返す ISO 8601（T 区切り・オフセット付き）は保存形式へ揃える。オフセット付きはサーバーの
+        // タイムゾーンへ換算されるので、ローカル 11:00 を UTC で書いて渡す。
+        let end_utc = jiff::civil::date(2026, 5, 28)
+            .at(11, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap()
+            .timestamp()
+            .to_string();
         let out = add
             .call(
                 &ctx(),
-                json!({"title": "歯医者", "start_at": "2026-05-28T10:00:00", "end_at": "2026-05-28T02:00:00Z"}),
+                json!({"title": "歯医者", "start_at": "2026-05-28T10:00:00", "end_at": end_utc}),
             )
             .await
             .unwrap();

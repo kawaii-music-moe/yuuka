@@ -13,7 +13,7 @@
 | デスクトップ | `clients/desktop/src/config.rs` | 接続先の例 `yuuka.kawaii-music.moe`、アプリ ID `moe.kawaii-music.yuuka-desktop` | #235 |
 | 運用スクリプト | `deploy/prod/run-yuuka.sh`（Nix の Chromium を探す）、`deploy/prod/deploy-develop.sh`（develop 追従） | こちらの運用そのもの | #235 |
 | 規約 | `frontend/src/overlays/Terms.svelte` / `Privacy.svelte` | 組み込み固定文。運営者名・連絡先が無い | #236 |
-| 日時 | `crates/yuuka-core/src/datetime.rs` `jst()`、`crates/yuuka-google/src/http.rs`、`crates/yuuka-briefing/src/service.rs`（天気 URL）、`deploy/systemd/*.example` の `TZ=Asia/Tokyo` | JST 固定と `Local` の混在。利用者設定 `users.timezone` は未使用 | #248 |
+| 日時 | `crates/yuuka-core/src/datetime.rs` `jst()`、`crates/yuuka-google/src/http.rs`、`crates/yuuka-briefing/src/service.rs`（天気 URL）、`deploy/systemd/*.example` の `TZ=Asia/Tokyo` | （2026-12-23 に解消）JST 固定と `Local` の混在。利用者設定 `users.timezone` は未使用 | #248 |
 | 管理者 | `crates/yuuka-auth`（初回ログイン） | `ADMIN_DISCORD_IDS` 未設定だと最初のログイン者が管理者 | #238 |
 | 配布 | なし | ソースから作る以外に導入手段が無い。バージョンも無い | #237 |
 | 資源 | 作成系 API 全般、`data/browser_profiles/` | 利用者ごとの上限が無い | #240 |
@@ -48,7 +48,7 @@ Yuuka は利用者を Discord ID で識別する（Bot が DM を送る相手＝
 
 ### 2.3 タイムゾーン（#248）
 
-- 案 A を採る: サーバー全体で 1 つの TZ（プロセスの `TZ`＝`chrono::Local`）に統一し、JST 固定の 3 箇所（`input_to_db_jst`・`google_time_to_local`・天気 URL）を `Local` と `iana_time_zone`（ホストの TZ 名）に寄せる。
+- **決定・実装済み（2026-12-23）**: 案 A（サーバー全体で 1 つの TZ）。プロセスの `TZ`（無ければホストの設定）に従い、JST 固定だった予定の入力・PWA への出力・Google カレンダーとの変換・天気 URL を `jiff` の `TimeZone::system()` に寄せた。
 - systemd ユニットの `TZ=Asia/Tokyo` は例として残すが、「ホストに合わせて変える」と注記する。
 - 利用者設定の「タイムゾーン」欄は、使われるようになるまで画面から外す（DB 列は残す）。
 - テストは `TZ` に依存しないよう、固定オフセットで組み立てる既存の形を保つ。
