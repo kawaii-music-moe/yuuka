@@ -5,6 +5,7 @@ vi.mock("$lib/api/services", () => ({
 }));
 
 import { botAttributeApi } from "$lib/api/services";
+import type { GuildOptionsResp } from "../config/configTypes";
 import {
 	clearGuildOptions,
 	GUILD_OPTIONS_TTL_MS,
@@ -12,13 +13,15 @@ import {
 } from "./guildOptionsCache";
 
 const request = vi.mocked(botAttributeApi.guildOptions);
+const available: GuildOptionsResp = { success: true, available: true };
+const unavailable: GuildOptionsResp = { success: true, available: false };
 
 describe("loadGuildOptions", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		clearGuildOptions();
 		request.mockReset();
-		request.mockResolvedValue({ success: true, available: true });
+		request.mockResolvedValue(available);
 	});
 	afterEach(() => vi.useRealTimers());
 
@@ -52,7 +55,7 @@ describe("loadGuildOptions", () => {
 	it("does not keep failures or unavailable results", async () => {
 		request.mockRejectedValueOnce(new Error("offline"));
 		await expect(loadGuildOptions("bot", "guild")).rejects.toThrow("offline");
-		request.mockResolvedValueOnce({ success: true, available: false });
+		request.mockResolvedValueOnce(unavailable);
 		await loadGuildOptions("bot", "guild");
 		await loadGuildOptions("bot", "guild");
 		expect(request).toHaveBeenCalledTimes(3);
