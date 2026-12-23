@@ -3,6 +3,7 @@ package moe.kawaiimusic.agentdesk.util
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.YearMonth
 import java.time.ZonedDateTime
@@ -22,6 +23,15 @@ class FormatTest {
         assertEquals("00:00", time("2026-09-23T15:00:00.000Z", tokyo))
         assertEquals("9/24(木)", shortDate("2026-09-23T15:00:00Z", tokyo))
         assertEquals("2026/9/24", fullDate("2026-09-24T10:00:00+09:00", tokyo))
+    }
+
+    @Test
+    fun dayLabelsUseJapaneseWeekdays() {
+        // 2026-09-21 は月曜。曜日の並びがずれていないことを 1 週間分で確かめる。
+        val week = (21..27).map { LocalDate.of(2026, 9, it) }
+        assertEquals(listOf("月", "火", "水", "木", "金", "土", "日"), week.map(::weekdayLabel))
+        assertEquals("9/27(日)", monthDayLabel(week.last()))
+        assertEquals("2026年9月21日", yearMonthDayLabel(week.first()))
     }
 
     private fun tokyoAt(day: Int, hour: Int, minute: Int = 0) = ZonedDateTime.of(2026, 9, day, hour, minute, 0, 0, tokyo)

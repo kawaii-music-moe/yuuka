@@ -34,20 +34,15 @@ import moe.kawaiimusic.agentdesk.util.attempt
 @Composable
 fun NotesScreen(gateway: AgentGateway, onSaved: (() -> Unit)? = null) {
     var note by remember { mutableStateOf<SharedNoteInput?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf("") }
+    val page = remember { PageLoad() }
     var saveError by remember { mutableStateOf("") }
     val saved = rememberSavedNotice()
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        try {
-            attempt(onFailure = { error = "共有ノートを取得できません。" }) {
-                val result = gateway.getSharedNote()
-                note = SharedNoteInput(result.title, result.body)
-            }
-        } finally {
-            loading = false
+        page.load("共有ノートを取得できません。") {
+            val result = gateway.getSharedNote()
+            note = SharedNoteInput(result.title, result.body)
         }
     }
 
@@ -67,7 +62,7 @@ fun NotesScreen(gateway: AgentGateway, onSaved: (() -> Unit)? = null) {
         PageTitle("共有ノート", "エージェントと共有する長期メモです") {
             Button(onClick = ::save, enabled = note != null) { Text("保存") }
         }
-        PageState(loading, error)
+        PageState(page.loading, page.error)
         val current = note ?: return@ScreenColumn
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             OutlinedTextField(current.title, { note = current.copy(title = it) }, label = { Text("タイトル") }, singleLine = true, modifier = Modifier.fillMaxWidth())

@@ -62,6 +62,12 @@ class AlarmTest {
     }
 
     @Test
+    fun displayLabelFallsBackToTheGenericName() {
+        assertEquals("アラーム", Alarm(id = 1, hour = 7, minute = 0, label = " ").displayLabel)
+        assertEquals("起床", Alarm(id = 1, hour = 7, minute = 0, label = "起床").displayLabel)
+    }
+
+    @Test
     fun repeatDescriptions() {
         assertEquals("1 回", Alarm(id = 1, hour = 0, minute = 0).repeatText())
         assertEquals("毎日", Alarm(id = 1, hour = 0, minute = 0, days = (1..7).toList()).repeatText())

@@ -1,6 +1,5 @@
 package moe.kawaiimusic.agentdesk.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +12,6 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -74,8 +72,7 @@ fun TimelineScreen(gateway: AgentGateway, resolveUrl: (String) -> String, token:
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var data by remember { mutableStateOf(TimelineDay()) }
     var neighbors by remember { mutableStateOf(TimelineNeighbors()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf("") }
+    val page = remember { PageLoad() }
     var reload by remember { mutableIntStateOf(0) }
     var picking by remember { mutableStateOf(false) }
     // 計画の編集（追加は id 0 の空の計画）。
@@ -89,13 +86,7 @@ fun TimelineScreen(gateway: AgentGateway, resolveUrl: (String) -> String, token:
     val context = LocalContext.current
 
     LaunchedEffect(day, reload) {
-        loading = true
-        error = ""
-        try {
-            attempt(onFailure = { error = "タイムラインを取得できません。" }) { data = gateway.getTimelineDay(day) }
-        } finally {
-            loading = false
-        }
+        page.load("タイムラインを取得できません。") { data = gateway.getTimelineDay(day) }
     }
     LaunchedEffect(day) {
         neighbors = TimelineNeighbors()
@@ -173,8 +164,8 @@ fun TimelineScreen(gateway: AgentGateway, resolveUrl: (String) -> String, token:
             }
         }
         ErrorText(actionError, Modifier.padding(bottom = 8.dp))
-        PageState(loading, error)
-        if (loading || error.isNotEmpty()) return@ScreenColumn
+        PageState(page.loading, page.error)
+        if (page.loading || page.error.isNotEmpty()) return@ScreenColumn
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (tab == 0) {
                 if (data.blocks.isEmpty()) StateText("計画はまだありません。")

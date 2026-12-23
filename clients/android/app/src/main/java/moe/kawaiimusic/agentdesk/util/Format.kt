@@ -11,7 +11,6 @@ import java.time.ZoneOffset
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle
 import java.util.Currency
 import java.util.Locale
 
@@ -67,11 +66,17 @@ private fun parseDateTimeFallback(value: String, zone: ZoneId): ZonedDateTime =
 /** `new Date('2026-09-24')` は UTC 0 時として解釈される（JS の仕様）。PWA と同じ結果にする。 */
 private fun LocalDate.atUtcStartOfDay(zone: ZoneId): ZonedDateTime = atStartOfDay(ZoneOffset.UTC).withZoneSameInstant(zone)
 
-/** `9/24(水)`（PWA の `date()`）。 */
-fun shortDate(value: String, zone: ZoneId = ZoneId.systemDefault()): String {
-    val d = parseDateTime(value, zone)
-    return "${d.monthValue}/${d.dayOfMonth}(${d.dayOfWeek.getDisplayName(TextStyle.SHORT, JA)})"
-}
+/** 曜日（`木`）。 */
+fun weekdayLabel(day: LocalDate): String = DAY_LABELS[day.dayOfWeek.value - 1]
+
+/** `9/24(木)`。 */
+fun monthDayLabel(day: LocalDate): String = "${day.monthValue}/${day.dayOfMonth}(${weekdayLabel(day)})"
+
+/** `2026年9月24日`。 */
+fun yearMonthDayLabel(day: LocalDate): String = "${day.year}年${day.monthValue}月${day.dayOfMonth}日"
+
+/** `9/24(木)`（PWA の `date()`）。 */
+fun shortDate(value: String, zone: ZoneId = ZoneId.systemDefault()): String = monthDayLabel(parseDateTime(value, zone).toLocalDate())
 
 private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", JA)
 
@@ -95,7 +100,7 @@ fun monthLabel(month: YearMonth): String = "${month.year}年${month.monthValue}�
 /** 過去の会話の日付の見出し（`2026年12月2日（水）`）。`day` は `YYYY-MM-DD`。 */
 fun archiveDayLabel(day: String): String {
     val date = LocalDate.parse(day)
-    return "${date.year}年${date.monthValue}月${date.dayOfMonth}日（${date.dayOfWeek.getDisplayName(TextStyle.SHORT, JA)}）"
+    return "${yearMonthDayLabel(date)}（${weekdayLabel(date)}）"
 }
 
 /**

@@ -148,7 +148,7 @@ class AlarmRingService : Service() {
 
     private fun notification(alarm: Alarm) = NotificationCompat.Builder(this, AppNotifications.CHANNEL_ALARM)
         .setSmallIcon(R.drawable.ic_launcher_monochrome)
-        .setContentTitle(alarm.label.ifBlank { "アラーム" })
+        .setContentTitle(alarm.displayLabel)
         .setContentText(alarm.timeText)
         .setCategory(NotificationCompat.CATEGORY_ALARM)
         .setPriority(NotificationCompat.PRIORITY_MAX)

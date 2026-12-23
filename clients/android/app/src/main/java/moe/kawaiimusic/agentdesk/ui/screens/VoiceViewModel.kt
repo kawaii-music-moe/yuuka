@@ -6,13 +6,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.ApiClient
-import moe.kawaiimusic.agentdesk.data.ApiException
 import moe.kawaiimusic.agentdesk.data.ChatMessage
-import moe.kawaiimusic.agentdesk.data.ChatReplyTimeoutException
+import moe.kawaiimusic.agentdesk.util.attempt
 import moe.kawaiimusic.agentdesk.voice.AgentVoice
 import moe.kawaiimusic.agentdesk.voice.DEFAULT_VOICE_SPEC
 import moe.kawaiimusic.agentdesk.voice.EngineStatus
@@ -33,14 +31,12 @@ enum class VoicePhase { Idle, Listening, Thinking, Speaking }
 
 private const val PREVIEW_TEXT = "こんにちは。この声で読み上げますね。"
 
-/** 送信・応答待ち・音声入力・読み上げの失敗を、画面に出す案内文にする（clients/pwa/src/utils/chatReply.ts の detail 版）。 */
-fun describeVoiceError(cause: Throwable): String = when {
-    cause is ApiException && cause.serverMessage != null && cause.status in REJECT_STATUSES -> cause.serverMessage
-    cause is ChatReplyTimeoutException -> "エージェントの応答を待ちきれませんでした。チャット画面で履歴を確認してください。"
-    cause is ApiException && cause.status == 401 -> "ログインの有効期限が切れました。ログインし直してください。"
-    !cause.message.isNullOrEmpty() && cause !is ApiException -> cause.message!!
-    else -> "メッセージを送信できませんでした。"
-}
+/** 送信・応答待ち・音声入力・読み上げの失敗を、画面に出す案内文にする。 */
+fun describeVoiceError(cause: Throwable): String = describeChatError(
+    cause,
+    timeout = "エージェントの応答を待ちきれませんでした。チャット画面で履歴を確認してください。",
+    detail = true,
+)
 
 /**
  * チャットを音声だけで使う画面（clients/pwa/src/pages/VoicePage.vue）のロジック。話す → 送信 → 返答を読み上げる、を
@@ -116,15 +112,13 @@ class VoiceViewModel(context: Context, private val gateway: AgentGateway, api: A
     /** 選択中エージェントの声を読み込む（端末のキャッシュか、無ければサーバーから）。 */
     private suspend fun loadAgentVoice() {
         voiceError = ""
-        agentVoice = try {
-            store.loadAgentVoice()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            voiceError = e.message?.let { "エージェントの声を読み込めませんでした（既定の声で読みます）: $it" }
-                ?: "エージェントの声を読み込めませんでした（既定の声で読みます）。"
-            null
-        }
+        agentVoice = attempt(
+            onFailure = { e ->
+                voiceError = e.message?.let { "エージェントの声を読み込めませんでした（既定の声で読みます）: $it" }
+                    ?: "エージェントの声を読み込めませんでした（既定の声で読みます）。"
+                null
+            },
+        ) { store.loadAgentVoice() }
     }
 
     private fun currentSpeaker(): ReplySpeaker? = when (engine) {
@@ -151,32 +145,35 @@ class VoiceViewModel(context: Context, private val gateway: AgentGateway, api: A
         current.speak(speechSentences(message.content))?.let { stats = it }
     }
 
-    /** 1 往復（聞く → 送る → 読み上げる）。ハンズフリーなら続けて次を聞く。 */
-    private fun turn() {
+    /** 往復を始める。失敗したら案内を出して、待機に戻る。 */
+    private fun launchTurn(block: suspend () -> Unit) {
         error = ""
         viewModelScope.launch {
-            try {
-                while (true) {
-                    phase = VoicePhase.Listening
-                    heard = ""
-                    val text = speech.listenOnce { heard = it }
-                    if (phase != VoicePhase.Listening) return@launch
-                    if (text.isBlank()) {
-                        phase = VoicePhase.Idle
-                        return@launch
-                    }
-                    exchange(text)
-                    // 読み上げ中に止められた（別の往復が始まった）ら、この往復はここで終える。
-                    if (phase != VoicePhase.Speaking) return@launch
+            attempt(
+                onFailure = { e ->
+                    error = describeVoiceError(e)
                     phase = VoicePhase.Idle
-                    if (!handsFree) return@launch
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = describeVoiceError(e)
+                },
+            ) { block() }
+        }
+    }
+
+    /** 1 往復（聞く → 送る → 読み上げる）。ハンズフリーなら続けて次を聞く。 */
+    private fun turn() = launchTurn {
+        while (true) {
+            phase = VoicePhase.Listening
+            heard = ""
+            val text = speech.listenOnce { heard = it }
+            if (phase != VoicePhase.Listening) return@launchTurn
+            if (text.isBlank()) {
                 phase = VoicePhase.Idle
+                return@launchTurn
             }
+            exchange(text)
+            // 読み上げ中に止められた（別の往復が始まった）ら、この往復はここで終える。
+            if (phase != VoicePhase.Speaking) return@launchTurn
+            phase = VoicePhase.Idle
+            if (!handsFree) return@launchTurn
         }
     }
 
@@ -199,17 +196,9 @@ class VoiceViewModel(context: Context, private val gateway: AgentGateway, api: A
         if (text.isEmpty() || phase == VoicePhase.Thinking || phase == VoicePhase.Listening) return
         speaker?.stop()
         typed = ""
-        error = ""
-        viewModelScope.launch {
-            try {
-                exchange(text)
-                if (phase == VoicePhase.Speaking) phase = VoicePhase.Idle
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = describeVoiceError(e)
-                phase = VoicePhase.Idle
-            }
+        launchTurn {
+            exchange(text)
+            if (phase == VoicePhase.Speaking) phase = VoicePhase.Idle
         }
     }
 
@@ -237,13 +226,11 @@ class VoiceViewModel(context: Context, private val gateway: AgentGateway, api: A
         error = ""
         viewModelScope.launch {
             try {
-                val current = currentSpeaker()
-                speaker = current
-                current?.speak(listOf(PREVIEW_TEXT))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = describeVoiceError(e)
+                attempt(onFailure = { error = describeVoiceError(it) }) {
+                    val current = currentSpeaker()
+                    speaker = current
+                    current?.speak(listOf(PREVIEW_TEXT))
+                }
             } finally {
                 previewing = false
             }
