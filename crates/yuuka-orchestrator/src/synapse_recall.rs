@@ -152,10 +152,18 @@ pub async fn build_recall(
     });
     let recency_ctx = settings.recency_context(now_epoch);
 
-    let neighbors = {
+    let mut neighbors = {
         let eng = engine.lock().await;
         eng.assemble(scope, q, time_ctx, recency_ctx, settings.k)
     };
+    // 索引はメモリ上にあり、アカウントの削除では消えない。DB から消えた記憶は使わない。
+    match synapse_repo::existing_ids(db, neighbors.iter().map(|n| n.id).collect()).await {
+        Ok(existing) => neighbors.retain(|n| existing.contains(&n.id)),
+        Err(e) => {
+            tracing::warn!(error = %e, "[Synapse] 記憶の確認に失敗（今回は想起しない）");
+            neighbors.clear();
+        }
+    }
     if let Some(m) = metrics {
         m.record_latency(
             "assemble",
@@ -403,6 +411,19 @@ mod tests {
         assert_eq!(metrics.counter("recall_hit"), 1);
         assert_eq!(metrics.counter("recall_empty"), 0);
         assert_eq!(metrics.latency_count("assemble"), 1);
+
+        // DB から消えた記憶（アカウントの削除など）は、索引に残っていても想起しない。
+        test_db.exec("DELETE FROM synapses");
+        let section = build_recall_section(
+            &db,
+            &engine,
+            &RecallSettings::default(),
+            &scope,
+            "好きな食べ物はカレーです",
+            None,
+        )
+        .await;
+        assert!(section.is_empty());
     }
 
     /// 既定では recency ブーストが有効で、半減期は時間→秒に換算して渡る。
@@ -445,6 +466,9 @@ mod tests {
             (2, "好きな飲み物はカレー味のラッシーです"),
             (3, "好きなカレーの店は駅前です"),
         ] {
+            test_db.exec(&format!(
+                "INSERT INTO synapses (id, user_id, bot_id, content) VALUES ({id}, 'u1', 'b1', '{content}')"
+            ));
             engine.index(
                 scope.clone(),
                 id,

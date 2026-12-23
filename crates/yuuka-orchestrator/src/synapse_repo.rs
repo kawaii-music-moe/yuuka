@@ -6,9 +6,11 @@
 //! 想起時の鮮度更新（`touch`）と有用の記録（`mark_useful`）、候補（`status='candidate'`）の一覧と
 //! 確定、減衰と削除の対象選定もここに置く。想起 KNN の読み取りは RAM 索引（`yuuka-synapse`）が担う。
 
+use std::collections::HashSet;
+
 use rusqlite::params;
 use yuuka_core::DbError;
-use yuuka_db::{execute_changed, map_sqlite, query_all};
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_exists};
 use yuuka_web::Db;
 
 /// 候補として入れるときの `status`。
@@ -119,6 +121,24 @@ pub async fn update_synapse_embedding(
             )
             .map_err(map_sqlite)?;
             Ok(())
+        })
+        .await
+}
+
+/// `ids` のうち、DB に残っているもの。
+///
+/// # Errors
+/// 読み取り失敗時 [`DbError`]。
+pub async fn existing_ids(db: &Db, ids: Vec<i64>) -> Result<HashSet<i64>, DbError> {
+    db.read
+        .read(move |conn| {
+            let mut found = HashSet::new();
+            for id in ids {
+                if query_exists(conn, "SELECT 1 FROM synapses WHERE id = ?1", params![id])? {
+                    found.insert(id);
+                }
+            }
+            Ok(found)
         })
         .await
 }
