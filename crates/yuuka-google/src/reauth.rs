@@ -1,8 +1,8 @@
 //! Google の連携が切れたこと（`invalid_grant`）の記録と、本人への 1 回だけの通知の予定（issue #365）。
 //!
 //! 状態は Bot ごとではなく Google アカウントごとに `google_account_reauth` へ持つ。リフレッシュトークンを使う
-//! 経路（カレンダー・Gmail・Drive バックアップ）はすべて [`guarded`] を通るので、どこで切れても同じ行に
-//! 記録され、通知は 1 回になる。通知を送るのは supervisor の定期処理。
+//! 経路（カレンダー・Gmail・Drive バックアップ）はすべて `TokenRefresher`（[`crate::http`]）から [`guarded`] を
+//! 通るので、どこで切れても同じ行に記録され、通知は 1 回になる。通知を送るのは supervisor の定期処理。
 
 use std::future::Future;
 
