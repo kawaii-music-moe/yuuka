@@ -2,6 +2,7 @@ package moe.kawaiimusic.agentdesk.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -66,12 +67,12 @@ internal fun AgentNavHost(
     resolveUrl: (String) -> String,
     alarmAddRequested: Boolean,
     onAlarmAddHandled: () -> Unit,
+    onLoadAgents: () -> Unit,
     modifier: Modifier,
 ) {
     val context = LocalContext.current
-    val gateway = container.gateway
     val navigate: (Screen) -> Unit = { nav.go(it) }
-    DeviceLinkEffects(container, agents) { nav.go(it) }
+    DeviceLinkEffects(container, agents, onLoadAgents) { nav.go(it) }
     NavHost(nav, startDestination = Screen.Chat.pattern, modifier = modifier) {
         Screen.entries.forEach { screen ->
             composable(
@@ -80,7 +81,9 @@ internal fun AgentNavHost(
             ) { entry ->
                 val openedFromChat = entry.arguments?.getString("from") == "chat"
                 // エージェントを切り替えたら画面を作り直し、新しいエージェントのデータを読み直す（PWA と同じ）。
-                key(agents.selectedId) {
+                val agentId = agents.selectedId
+                key(agentId) {
+                    val gateway = remember { container.gatewayFor(agentId) }
                     when (screen) {
                         Screen.Todo -> TodoScreen(gateway)
                         Screen.Calendar -> CalendarScreen(gateway)
@@ -98,12 +101,13 @@ internal fun AgentNavHost(
                         Screen.Settings -> SettingsScreen(gateway, onOpenNotes = { nav.openNotesFromSettings() })
                         Screen.Alarm -> AlarmScreen(alarmAddRequested, onAlarmAddHandled)
                         Screen.Chat -> ChatScreen(
-                            viewModel = viewModel(key = "chat-${agents.selectedId}") {
+                            viewModel = viewModel(key = "chat-$agentId") {
                                 ChatViewModel(
+                                    agentId = agentId,
                                     gateway = gateway,
                                     resolver = context.contentResolver,
                                     speech = SpeechInput(context.applicationContext),
-                                    readStore = ChatReadStore(context.applicationContext, agents.selectedId),
+                                    readStore = ChatReadStore(context.applicationContext, agentId),
                                     replySpeaker = ChatReplySpeaker(context, gateway, container.api),
                                 )
                             },
@@ -113,7 +117,7 @@ internal fun AgentNavHost(
                             token = container.tokenStore::get,
                         )
                         Screen.Voice -> VoiceScreen(
-                            viewModel = viewModel(key = "voice-${agents.selectedId}") { VoiceViewModel(context, gateway, container.api) },
+                            viewModel = viewModel(key = "voice-$agentId") { VoiceViewModel(context, gateway, container.api) },
                             navigate = navigate,
                         )
                     }

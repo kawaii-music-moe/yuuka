@@ -11,6 +11,12 @@ use ts_rs::TS;
 /// ペルソナは §4.1.2 で 20,000 文字まで（アプリ層で検証）。
 pub const PERSONA_MAX_LENGTH: usize = 20_000;
 
+/// 本文の長さ。画面の文字数（JavaScript の `length`）と同じく UTF-16 の単位で数える
+/// （`chars().count()` だと絵文字などを少なく数え、上限を超えた本文を通してしまう）。
+pub(crate) fn prompt_length(prompt: &str) -> usize {
+    prompt.encode_utf16().count()
+}
+
 /// クライアントへ返すペルソナ（クリーンビュー・snake_case・`owner_id` を含めない）。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export_to = "generated/")]

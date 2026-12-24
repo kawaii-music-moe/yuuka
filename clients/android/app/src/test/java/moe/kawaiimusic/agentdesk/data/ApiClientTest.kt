@@ -1,10 +1,18 @@
 package moe.kawaiimusic.agentdesk.data
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Before
@@ -31,6 +39,18 @@ class ApiClientTest {
         val request = server.takeRequest()
         assertEquals("/api/client/todos?botId=bot+1", request.path)
         assertEquals("Bearer tok", request.getHeader("Authorization"))
+    }
+
+    @Test
+    fun convertsJsonOffTheCallersThread() = runTest {
+        server.enqueue(MockResponse().setBody("\"probe\""))
+        val sent = ThreadProbe()
+        val received = client().send<ThreadProbe, ThreadProbe>("POST", "/api/x", sent)
+        val caller = Thread.currentThread()
+        listOf(sent, received).forEach {
+            assertNotNull(it.convertedOn)
+            assertNotEquals(caller, it.convertedOn)
+        }
     }
 
     @Test
@@ -95,5 +115,23 @@ class ApiClientTest {
     fun parseBaseNormalizesOrigin() {
         assertEquals("https://agent.example.com/", ApiClient.parseBase("agent.example.com/").toString())
         assertEquals("http://10.0.2.2:7854/", ApiClient.parseBase("http://10.0.2.2:7854/chat?x=1").toString())
+    }
+}
+
+/** JSON との変換が行われたスレッドを覚える（中身は使わない）。 */
+@Serializable(with = ThreadProbeSerializer::class)
+private class ThreadProbe(var convertedOn: Thread? = null)
+
+private object ThreadProbeSerializer : KSerializer<ThreadProbe> {
+    override val descriptor = PrimitiveSerialDescriptor("ThreadProbe", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: ThreadProbe) {
+        value.convertedOn = Thread.currentThread()
+        encoder.encodeString("probe")
+    }
+
+    override fun deserialize(decoder: Decoder): ThreadProbe {
+        decoder.decodeString()
+        return ThreadProbe(Thread.currentThread())
     }
 }

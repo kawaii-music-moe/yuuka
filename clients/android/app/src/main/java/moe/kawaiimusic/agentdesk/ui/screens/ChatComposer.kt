@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -92,11 +93,16 @@ internal fun ChatComposer(viewModel: ChatViewModel) {
             .border(1.dp, AgentColors.Line, RoundedCornerShape(28.dp))
             .padding(6.dp),
     ) {
-        if (viewModel.pendingFiles.isNotEmpty()) {
+        if (viewModel.pendingFiles.isNotEmpty() || viewModel.attaching) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(6.dp)) {
                 items(viewModel.pendingFiles.size) { index ->
-                    val file = viewModel.pendingFiles[index]
-                    PendingFile(file) { viewModel.removeFile(file) }
+                    val upload = viewModel.pendingFiles[index]
+                    PendingFile(upload.file) { viewModel.removeFile(upload) }
+                }
+                if (viewModel.attaching) {
+                    item {
+                        Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) }
+                    }
                 }
             }
         }
@@ -107,7 +113,11 @@ internal fun ChatComposer(viewModel: ChatViewModel) {
             HandsFreeBar(viewModel.handsFree.phase) { viewModel.handsFree.stop() }
         }
         Row(verticalAlignment = Alignment.Bottom) {
-            IconButton(onClick = { picker.launch(CHAT_ATTACHMENT_MIME_TYPES) }, enabled = !viewModel.sending, modifier = Modifier.padding(bottom = ButtonLift)) {
+            IconButton(
+                onClick = { picker.launch(CHAT_ATTACHMENT_MIME_TYPES) },
+                enabled = !viewModel.sending && !viewModel.attaching,
+                modifier = Modifier.padding(bottom = ButtonLift),
+            ) {
                 Icon(Icons.Outlined.AddCircle, contentDescription = "ファイルを添付", tint = AgentColors.TextMedium)
             }
             TextField(
@@ -156,7 +166,11 @@ internal fun ChatComposer(viewModel: ChatViewModel) {
                     onLongClick = { withMicrophone { viewModel.startHandsFree() } },
                 )
             } else if (viewModel.canSend) {
-                IconButton(onClick = viewModel::send, enabled = !viewModel.sending, modifier = Modifier.padding(bottom = ButtonLift)) {
+                IconButton(
+                    onClick = viewModel::send,
+                    enabled = !viewModel.sending && !viewModel.attaching,
+                    modifier = Modifier.padding(bottom = ButtonLift),
+                ) {
                     Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "送信", tint = MaterialTheme.colorScheme.primary)
                 }
             }

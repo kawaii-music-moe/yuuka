@@ -3,6 +3,7 @@
 // ユーザー個別設定。アクセス権のある全 Bot（デフォルト含む）で表示。
 
 import { botAttributeApi } from "$lib/api/services";
+import { asyncState } from "$lib/asyncState";
 import { Button, Checkbox, confirmDialog, Icon } from "$lib/components/ui";
 import { syncDisabledTabs } from "$lib/stores/disabledTabs";
 import { pushToast, toastError } from "$lib/stores/toast";
@@ -20,27 +21,35 @@ let visible = $state(false);
 
 const onCount = $derived(modules.filter((m) => enabledMap[m.id]).length);
 
+// この画面を離れたあとに届いた結果も、サイドバーと設定ハブ（disabledTabs）には反映する。
+// そのため componentAsyncState にはせず、応答の順番だけを守る。
+const request = asyncState();
+
 $effect(() => {
 	void botId;
 	void load();
 });
 
 async function load() {
-	try {
-		const res = (await botAttributeApi.modules(botId)) as ModulesResp;
-		if (!res.success) {
+	const id = botId;
+	await request.run(
+		async () => (await botAttributeApi.modules(id)) as ModulesResp,
+		(res) => {
+			if (!res.success) {
+				visible = false;
+				return;
+			}
+			modules = res.modules ?? [];
+			const map: Record<string, boolean> = {};
+			for (const m of modules) map[m.id] = !!m.enabled;
+			enabledMap = map;
+			syncDisabledTabs(id, modules);
+			visible = true;
+		},
+		() => {
 			visible = false;
-			return;
-		}
-		modules = res.modules ?? [];
-		const map: Record<string, boolean> = {};
-		for (const m of modules) map[m.id] = !!m.enabled;
-		enabledMap = map;
-		syncDisabledTabs(modules);
-		visible = true;
-	} catch {
-		visible = false;
-	}
+		},
+	);
 }
 
 async function save(enabled: string[] | "all", toastOnSuccess: boolean) {

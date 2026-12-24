@@ -4,6 +4,7 @@
 // mcp_assistant プリセットの owner にのみ親が描画する。
 
 import { botAttributeApi } from "$lib/api/services";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	confirmDialog,
 	SecretInput,
@@ -40,27 +41,31 @@ const canSaveKey = $derived(
 	!!data && !savingKey && geminiKey !== (data.has_gemini_key ? MASK : ""),
 );
 
+const request = componentAsyncState();
+
 $effect(() => {
 	void botId;
 	void load();
 });
 
 async function load() {
-	try {
-		const res = (await botAttributeApi.assistantConfig(
-			botId,
-		)) as AssistantConfigResp;
-		if (!res.success) {
+	await request.run(
+		async () =>
+			(await botAttributeApi.assistantConfig(botId)) as AssistantConfigResp,
+		(res) => {
+			if (!res.success) {
+				data = null;
+				return;
+			}
+			data = res;
+			provider = res.llm?.provider ?? "gemini";
+			model = res.llm?.model ?? "";
+			geminiKey = res.has_gemini_key ? MASK : "";
+		},
+		() => {
 			data = null;
-			return;
-		}
-		data = res;
-		provider = res.llm?.provider ?? "gemini";
-		model = res.llm?.model ?? "";
-		geminiKey = res.has_gemini_key ? MASK : "";
-	} catch {
-		data = null;
-	}
+		},
+	);
 }
 
 const warnings = $derived.by(() => {

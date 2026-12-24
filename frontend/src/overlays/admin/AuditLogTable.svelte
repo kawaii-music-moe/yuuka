@@ -11,7 +11,7 @@ let { logs }: Props = $props();
 </script>
 
 <div class="table-responsive">
-	<table class="expense-table audit-table">
+	<table class="data-table">
 		<thead>
 			<tr>
 				<th class="admin-table-th">日時</th>
@@ -23,7 +23,7 @@ let { logs }: Props = $props();
 		</thead>
 		<tbody>
 			{#if logs.length === 0}
-				<tr><td colspan="5" class="audit-empty">監査ログはありません。</td></tr>
+				<tr><td colspan="5" class="table-empty">監査ログはありません。</td></tr>
 			{:else}
 				{#each logs as log (log.id)}
 					<tr>
@@ -40,15 +40,6 @@ let { logs }: Props = $props();
 </div>
 
 <style>
-	.audit-table {
-		width: 100%;
-	}
-	.audit-empty {
-		text-align: center;
-		padding: 20px;
-		color: var(--color-zinc-muted);
-		font-size: 0.8rem;
-	}
 	.audit-date {
 		font-size: 0.78rem;
 		white-space: nowrap;

@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.Voice
 import java.io.File
+import kotlin.math.abs
 
 // 音声画面の設定・エージェントの声・読み上げの準備状況（clients/pwa/src/voice/preferences.ts・voiceStore.ts・
 // engineStatus.ts と同じ規則）。
@@ -16,6 +17,12 @@ const val DEFAULT_CAPTION = "落ち着いた、近い距離感の若い女性話
 /** 話す速さ（上流の duration_scale。大きいほどゆっくり）。 */
 val SPEEDS = listOf(0.85 to "速い", 0.93 to "やや速い", 1.0 to "ふつう", 1.1 to "ややゆっくり", 1.2 to "ゆっくり")
 
+/**
+ * 保存した速さ（Float）に一番近い選択肢の値。Double に戻しただけでは 0.85 が 0.8500000238… になり、[SPEEDS] のどれとも
+ * 一致しない。
+ */
+internal fun savedSpeed(saved: Float): Double = SPEEDS.map { it.first }.minBy { abs(it - saved) }
+
 /** この端末だけに保存する音声画面の設定。 */
 class VoicePreferences(context: Context) {
     private val prefs = context.getSharedPreferences("voice", Context.MODE_PRIVATE)
@@ -25,8 +32,9 @@ class VoicePreferences(context: Context) {
         get() = prefs.getBoolean("handsFree", false)
         set(value) = prefs.edit().putBoolean("handsFree", value).apply()
 
+    /** 話す速さ（[SPEEDS] のどれか）。 */
     var speed: Double
-        get() = prefs.getFloat("speed", 1f).toDouble()
+        get() = savedSpeed(prefs.getFloat("speed", 1f))
         set(value) = prefs.edit().putFloat("speed", value.toFloat()).apply()
 }
 
@@ -51,10 +59,10 @@ val DEFAULT_VOICE_SPEC: VoiceSpec = VoiceSpec.Design(DEFAULT_CAPTION, 0)
 
 /**
  * 読み上げの声の読み込み。声は Bot ごとにサーバーに保存され（管理画面の Bot の「声」で作って選ぶ）、アプリは
- * 選択中エージェントの声を `/api/client/voice` で読む。話者条件の本体はこの端末にキャッシュする（毎回取りに行かない）。
+ * そのエージェントの声を `/api/client/voice` で読む。話者条件の本体はこの端末にキャッシュする（毎回取りに行かない）。
  */
 class VoiceStore(context: Context, private val gateway: AgentGateway) {
-    private val dir = File(context.filesDir, "voices")
+    private val dir = cacheDir(context)
 
     /**
      * キャッシュのファイル名。id だけだと、サーバーの DB を作り直したときなどに別の声の id と重なるので、
@@ -62,7 +70,7 @@ class VoiceStore(context: Context, private val gateway: AgentGateway) {
      */
     private fun cacheFile(voice: Voice) = File(dir, "${voice.id}-${voice.createdAt.replace(Regex("[^0-9A-Za-z]"), "")}.f32")
 
-    /** 選択中エージェントの声。選ばれていない・今のモデルでは使えない声なら null（既定の声で読む）。 */
+    /** エージェントの声。選ばれていない・今のモデルでは使えない声なら null（既定の声で読む）。 */
     suspend fun loadAgentVoice(): AgentVoice? {
         val voice = gateway.getAgentVoice()?.takeIf(::usable) ?: return null
         val bytes = voice.tokens * SPEAKER_DIM * 4
@@ -79,6 +87,11 @@ class VoiceStore(context: Context, private val gateway: AgentGateway) {
             }
         }
         return AgentVoice(voice, SpeakerCondition(state, voice.mask))
+    }
+
+    companion object {
+        /** 話者条件のキャッシュの置き場（ログアウトのときに消す）。 */
+        fun cacheDir(context: Context) = File(context.filesDir, "voices")
     }
 }
 

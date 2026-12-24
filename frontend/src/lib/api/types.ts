@@ -134,8 +134,10 @@ export type PersonaRecord = JsonWire<WirePersonaRecord>;
 export interface PublicPersonaView {
 	id: number;
 	name: string;
-	/** 全文（一覧側で文字数と冒頭を出す）。 */
-	prompt: string;
+	/** 本文の先頭（全文は marketplaceDetail で取る）。 */
+	prompt_preview: string;
+	/** 本文全体の文字数。 */
+	prompt_length: number;
 	owner_username: string;
 	updated_at: string;
 }

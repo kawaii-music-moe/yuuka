@@ -1,6 +1,7 @@
 // ダッシュボードSVGチャートの純関数群（DOM 非依存）。
 // 旧 app.js の renderDonutChart / renderPriceTrendChart / renderUsageChart / renderUsageAxes /
 // スパークライン描画の座標計算を、{#each} バインド用のデータ構造を返す形へ切り出す。
+import { localIsoDate } from "$lib/date";
 import type {
 	DashboardExpense,
 	DashboardExpenseBreakdown,
@@ -89,8 +90,9 @@ export function priceTrendChart(
 	for (let i = 5; i >= 0; i--) {
 		const d = new Date();
 		d.setDate(d.getDate() - i);
-		dateStrings.push(d.toISOString().slice(0, 10));
-		dateLabels.push(`${d.getMonth() + 1}/${d.getDate()}`);
+		const date = localIsoDate(d);
+		dateStrings.push(date);
+		dateLabels.push(formatMonthDay(date));
 	}
 	const labels = dateLabels.map((label, idx) =>
 		idx === 0 ? "5日前" : idx === 4 ? "昨日" : idx === 5 ? "今日" : label,

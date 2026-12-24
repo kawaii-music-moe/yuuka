@@ -229,7 +229,7 @@ const loadContactsRequest = componentAsyncState();
 			<Button variant="primary" small onclick={openNewContact}>＋ 連絡先追加</Button>
 		</div>
 		<div class="table-responsive contacts-table-wrap">
-			<table class="expense-table">
+			<table class="data-table">
 				<thead>
 					<tr>
 						<th>氏名</th>
@@ -279,7 +279,7 @@ const loadContactsRequest = componentAsyncState();
 						{/each}
 					{:else}
 						<tr>
-							<td colspan="6" class="contacts-empty">連絡先は登録されていません。</td>
+							<td colspan="6" class="table-empty">連絡先は登録されていません。</td>
 						</tr>
 					{/if}
 				</tbody>
@@ -357,10 +357,5 @@ const loadContactsRequest = componentAsyncState();
 	.contacts-actions-td {
 		text-align: right;
 		white-space: nowrap;
-	}
-	.contacts-empty {
-		text-align: center;
-		font-size: 0.8rem;
-		color: var(--color-zinc-muted);
 	}
 </style>

@@ -1,12 +1,13 @@
 //! SPA（`dist/public`）静的配信 — Node `serveStaticFile`（`src/server.ts`）と挙動を一致させる。
 //!
-//! - **キャッシュ**（M-3 (a)(b)）: `assets/` 配下のハッシュ資産（`-{8文字以上}.{js|css|…}`）は
+//! - **キャッシュ**（M-3 (a)(b)）: `assets/` 配下のハッシュ資産（`-{8文字のハッシュ}.{js|css|…}`）は
 //!   `immutable` 長期キャッシュ、それ以外（index.html/manifest.json/sw.js/theme-init.js/404.html 等）
 //!   は `no-cache, no-store, must-revalidate`。未存在（404）にも immutable を付けない。
 //! - **未存在の分岐**（M-3 (c)）: **拡張子なし → index.html(200)**（SPA クライアントルーティング）、
 //!   **拡張子あり → 404.html(404)**。`/sw.js` 等の欠落・削除を index.html で覆い隠さない
 //!   （SW 更新・欠落検知を壊さない）。
-//! - `.br`/`.gz` サイドカーがあれば `ServeDir` が precompressed を優先配信。
+//! - `.br`/`.gz` が隣にあれば、ブラウザが受け取れる形式で返す（[`serve_files`]）。その場では圧縮しない。
+//!   `assets/` の分は `scripts/precompress.mjs` が作る。
 //! - パストラバーサルは `ServeDir` が正規化してルート外を弾く。
 //!
 //! **配信パス（#34）**: フロント（`frontend/`・管理画面 SPA）は `vite.config.ts` の
@@ -41,7 +42,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, VARY};
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
@@ -209,12 +210,7 @@ async fn serve_static(dist: &Path, meta: Option<&str>, req: Request) -> Response
         return resp;
     }
 
-    // ServeDir が実ファイル配信（precompress/MIME/range/traversal 防御）。エラー型は Infallible。
-    let serve = ServeDir::new(dist).precompressed_br().precompressed_gzip();
-    let served = match serve.oneshot(req).await {
-        Ok(resp) => resp.into_response(),
-        Err(never) => match never {},
-    };
+    let served = serve_files(dist, req).await;
 
     // 未存在（404）の分岐: 拡張子なし → index.html(200・SPA)、拡張子あり → 404.html(404)。
     let mut resp = if served.status() == StatusCode::NOT_FOUND {
@@ -240,6 +236,20 @@ async fn serve_static(dist: &Path, meta: Option<&str>, req: Request) -> Response
     };
     resp.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+    resp
+}
+
+/// `dir` の実ファイルを返す（MIME・Range・ルート外への参照の拒否は `ServeDir`）。`.br`/`.gz` が隣にあれば、
+/// 受け取れる相手にはそれを返す。同じ URL で中身が分かれるので、途中のキャッシュが別の相手に渡さないよう
+/// `Vary` を付ける（`ServeDir` は付けない）。
+async fn serve_files(dir: &Path, req: Request) -> Response {
+    let serve = ServeDir::new(dir).precompressed_br().precompressed_gzip();
+    let mut resp = match serve.oneshot(req).await {
+        Ok(resp) => resp.into_response(),
+        Err(never) => match never {},
+    };
+    resp.headers_mut()
+        .insert(VARY, HeaderValue::from_static("accept-encoding"));
     resp
 }
 
@@ -331,17 +341,22 @@ fn inject_site_verification(bytes: Vec<u8>, meta: Option<&str>) -> Vec<u8> {
     }
 }
 
-/// Node `isHashedAsset`（`server.ts`）の写像: `/assets/` 配下 かつ ファイル名末尾が
-/// `-{8文字以上の [A-Za-z0-9_-]}.{js|css|woff|woff2|png|jpg|jpeg|svg|webp|wasm}`（`wasm` は PWA の
-/// 音声チャットが読む onnxruntime-web 本体・25 MB 級なので毎回取り直さない）。
+/// Vite が出力名に付けるハッシュの長さ（`[hash]` の既定）。
+const ASSET_HASH_LEN: usize = 8;
+
+/// Vite の出力名 `<名前>-<ハッシュ>.<拡張子>` か（`/assets/` 配下だけ）。中身が変われば名前も変わるので、
+/// 長期キャッシュを付けてよい。`wasm` は PWA の音声チャットが読む onnxruntime-web 本体（25 MB 級）。
 ///
-/// 「最初の `-`」起点で判定するのは Node 正規表現 `-[A-Za-z0-9_-]{8,}\.ext$` の貪欲マッチ
-/// （charset に `-` を含む）と一致させるため。
+/// 名前の側に `-` や `.` が入り（`ort-wasm-simd-threaded.asyncify-BJtBjfiH.wasm`）、ハッシュにも `-` と `_` が
+/// 入るので、区切りの `-` は探さず、末尾の [`ASSET_HASH_LEN`] 文字とその直前で見分ける。
+///
+/// 大文字も数字も無いもの（`foo-language.js`）は、ただの単語とみなす。中身が変わっても名前が変わらない
+/// ファイルに付けると、古い中身が 1 年残るため。本物のハッシュがこうなるのは約 0.1% で、そのときは
+/// 毎回取り直すだけで済む。
 fn is_hashed_asset(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/assets/") else {
         return false;
     };
-    // 末尾セグメント（ファイル名）で判定（Node 正規表現は `$` アンカー）。
     let name = rest.rsplit('/').next().unwrap_or(rest);
     let Some((stem, ext)) = name.rsplit_once('.') else {
         return false;
@@ -352,26 +367,33 @@ fn is_hashed_asset(path: &str) -> bool {
     ) {
         return false;
     }
-    let Some(dash) = stem.find('-') else {
+    let Some((prefix, hash)) = stem
+        .len()
+        .checked_sub(ASSET_HASH_LEN)
+        .and_then(|at| stem.split_at_checked(at))
+    else {
         return false;
     };
-    let Some(hash) = stem.get(dash + 1..) else {
-        return false;
-    };
-    hash.len() >= 8
+    prefix.ends_with('-')
         && hash
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && hash
+            .bytes()
+            .any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
-/// PWA（`clients/pwa`）のクライアントサイドルート（Node `CLIENT_ROUTES`・`src/server.ts`）。
-const PWA_SHELL_ROUTES: [&str; 8] = [
+/// PWA のシェルを返すパス。`clients/pwa/src/routes.ts` の画面とすべて一致させる（漏れると、その画面を
+/// 直接開くか再読み込みしたときに 404 になる）。食い違いは PWA のテスト `routes.test.ts` が見つける。
+const PWA_SHELL_ROUTES: [&str; 10] = [
     "/",
     "/chat",
+    "/chat/archive",
     "/voice",
     "/todo",
     "/calendar",
     "/finance",
+    "/timeline",
     "/notes",
     "/settings",
 ];
@@ -503,12 +525,7 @@ async fn pwa_file(dist: PathBuf, rel: &'static str, content_type: &'static str) 
 /// 付け直してから [`is_hashed_asset`] へ渡す。
 async fn serve_pwa_assets(dist: &Path, req: Request) -> Response {
     let full_path = format!("/assets{}", req.uri().path());
-    let serve = ServeDir::new(dist).precompressed_br().precompressed_gzip();
-    let served = match serve.oneshot(req).await {
-        Ok(resp) => resp.into_response(),
-        Err(never) => match never {},
-    };
-    let mut resp = served;
+    let mut resp = serve_files(dist, req).await;
     let cache = if resp.status() == StatusCode::OK && is_hashed_asset(&full_path) {
         IMMUTABLE
     } else {
@@ -600,7 +617,7 @@ async fn serve_android(dist: &Path, req: Request) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::mount_static;
+    use super::{is_hashed_asset, mount_static};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::get;
@@ -617,7 +634,7 @@ mod tests {
         fs::create_dir_all(dir.path().join("assets")).expect("assets dir");
         // 実 Vite 相当の 8 文字ハッシュ。
         fs::write(dir.path().join("assets/app-BIDAdKj3.js"), "console.log(1)").expect("hashed");
-        // 6 文字（Node 正規表現 {8,} に一致しない境界ケース）。
+        // 6 文字（ハッシュの長さに足りない）。
         fs::write(dir.path().join("assets/app-abc123.js"), "console.log(2)").expect("short");
         dir
     }
@@ -643,6 +660,32 @@ mod tests {
             .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
     }
 
+    #[test]
+    fn hashed_asset_is_judged_by_the_trailing_hash() {
+        for name in [
+            "app-BIDAdKj3.js",
+            "ort-wasm-simd-threaded.asyncify-BJtBjfiH.wasm",
+            "ChatMessageItem.vue_vue_type_script_setup_true_lang-Dq3xYz1a.js",
+            // ハッシュ自体に `-` と `_` が入ることがある。
+            "index-a-B_c1-d.css",
+        ] {
+            assert!(is_hashed_asset(&format!("/assets/{name}")), "{name}");
+        }
+        for name in [
+            "foo-bar.js",
+            "foo-language.js",
+            "foo-my-panel.js",
+            "app-abc123.js",
+            "BIDAdKj3.js",
+            "app-BIDAdKj3.html",
+            "app-BIDAdKj3",
+            "app-ハッシュABCD.js",
+        ] {
+            assert!(!is_hashed_asset(&format!("/assets/{name}")), "{name}");
+        }
+        assert!(!is_hashed_asset("/icons/app-BIDAdKj3.svg"));
+    }
+
     #[tokio::test]
     async fn hashed_asset_gets_immutable_cache() {
         let dir = dist();
@@ -656,7 +699,6 @@ mod tests {
 
     #[tokio::test]
     async fn short_hash_asset_is_not_immutable() {
-        // 6 文字ハッシュは Node 正規表現 {8,} に一致しない → no-cache（境界の凍結）。
         let dir = dist();
         let resp = get_resp(dir.path(), "/manage/assets/app-abc123.js").await;
         assert_eq!(resp.status(), StatusCode::OK);
@@ -937,7 +979,7 @@ mod tests {
 
 #[cfg(test)]
 mod pwa_tests {
-    use super::{mount_pwa, mount_static};
+    use super::{mount_pwa, mount_static, PWA_SHELL_ROUTES};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::get;
@@ -1001,16 +1043,7 @@ mod pwa_tests {
     async fn shell_routes_serve_pwa_index_no_cache() {
         let pwa = pwa_dist();
         let admin = admin_dist();
-        for uri in [
-            "/",
-            "/chat",
-            "/voice",
-            "/todo",
-            "/calendar",
-            "/finance",
-            "/notes",
-            "/settings",
-        ] {
+        for uri in PWA_SHELL_ROUTES {
             let resp = get_resp(pwa.path(), admin.path(), uri).await;
             assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
             assert_eq!(
@@ -1021,6 +1054,9 @@ mod pwa_tests {
             let text = body_text(resp).await;
             assert!(text.contains("PWA-SHELL"), "uri={uri} body={text}");
         }
+        // 一覧に無いパスは、画面の下の階層でも PWA が横取りしない。
+        let unlisted = get_resp(pwa.path(), admin.path(), "/chat/unknown").await;
+        assert_eq!(unlisted.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -1052,15 +1088,51 @@ mod pwa_tests {
     }
 
     #[tokio::test]
-    async fn pwa_assets_hashed_file_is_immutable() {
+    async fn pwa_assets_hashed_files_are_immutable() {
         let pwa = pwa_dist();
         let admin = admin_dist();
-        let resp = get_resp(pwa.path(), admin.path(), "/assets/app-BIDAdKj3.js").await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(
-            cache_control(&resp).as_deref(),
-            Some("public, max-age=31536000, immutable")
-        );
+        // 音声の WASM（25 MB）。Service Worker は扱わず、ブラウザの HTTP キャッシュだけが頼り。
+        let wasm = "assets/ort-wasm-simd-threaded.asyncify-BJtBjfiH.wasm";
+        fs::write(pwa.path().join(wasm), "\0asm").expect("wasm");
+        for uri in ["/assets/app-BIDAdKj3.js", &format!("/{wasm}")] {
+            let resp = get_resp(pwa.path(), admin.path(), uri).await;
+            assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+            assert_eq!(
+                cache_control(&resp).as_deref(),
+                Some("public, max-age=31536000, immutable"),
+                "uri={uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pwa_assets_are_served_precompressed_when_accepted() {
+        let pwa = pwa_dist();
+        let admin = admin_dist();
+        fs::write(pwa.path().join("assets/app-BIDAdKj3.js.br"), "BR").expect("br");
+        fs::write(pwa.path().join("assets/app-BIDAdKj3.js.gz"), "GZ").expect("gz");
+        for (accept, encoding, body) in [
+            ("gzip, deflate, br", Some("br"), "BR"),
+            ("gzip", Some("gzip"), "GZ"),
+            ("identity", None, "console.log(1)"),
+        ] {
+            let req = Request::builder()
+                .uri("/assets/app-BIDAdKj3.js")
+                .header("accept-encoding", accept)
+                .body(Body::empty())
+                .unwrap();
+            let resp = app(pwa.path(), admin.path()).oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{accept}");
+            let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
+            assert_eq!(header("content-encoding"), encoding, "{accept}");
+            assert_eq!(header("vary"), Some("accept-encoding"), "{accept}");
+            assert_eq!(
+                cache_control(&resp).as_deref(),
+                Some("public, max-age=31536000, immutable"),
+                "{accept}"
+            );
+            assert_eq!(body_text(resp).await, body, "{accept}");
+        }
     }
 
     #[tokio::test]

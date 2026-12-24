@@ -63,6 +63,7 @@ fun SettingsScreen(gateway: AgentGateway, onOpenNotes: () -> Unit) {
     }
 
     fun authorize() {
+        saveError = ""
         scope.launch {
             attempt(onFailure = { saveError = "Google 連携を開始できませんでした。" }) {
                 openInBrowser(context, gateway.startGoogleAuthorization())

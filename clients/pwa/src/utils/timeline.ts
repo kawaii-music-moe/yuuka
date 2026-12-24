@@ -1,5 +1,6 @@
 // デイリータイムラインの表示用の純関数（管理画面から移した表記と同じ）。
 import type { TimelinePlanType, TimelineRecordType } from "../api/contracts";
+import type { IconName } from "../icons";
 import { WEEKDAYS } from "./format";
 
 /** `YYYY-MM-DD` → `12/3(水)`。 */
@@ -12,7 +13,7 @@ export function timelineDayLabel(day: string): string {
 export const PLAN_TYPES: {
 	value: TimelinePlanType;
 	label: string;
-	icon: string;
+	icon: IconName;
 }[] = [
 	{ value: "event", label: "イベント", icon: "event" },
 	{ value: "task", label: "タスク", icon: "checklist" },
@@ -23,7 +24,7 @@ export const PLAN_TYPES: {
 export const RECORD_TYPES: {
 	value: TimelineRecordType;
 	label: string;
-	icon: string;
+	icon: IconName;
 }[] = [
 	{ value: "memo", label: "メモ", icon: "edit_note" },
 	{ value: "expense", label: "支出", icon: "payments" },

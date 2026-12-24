@@ -139,6 +139,7 @@ fun TimelineScreen(gateway: AgentGateway, resolveUrl: (String) -> String, token:
     }
 
     fun delete(target: TimelineDeletion) {
+        actionError = ""
         scope.launch {
             attempt(onFailure = { actionError = "削除できませんでした。もう一度お試しください。" }) {
                 if (target.isPlan) gateway.deleteTimelinePlan(target.id) else gateway.deleteTimelineRecord(target.id)
@@ -178,10 +179,7 @@ fun TimelineScreen(gateway: AgentGateway, resolveUrl: (String) -> String, token:
             } else {
                 if (data.records.isEmpty()) StateText("記録はまだありません。")
                 data.records.forEach { record ->
-                    TimelineRecordCard(record, gateway, resolveUrl, token) {
-                        actionError = ""
-                        deleting = TimelineDeletion(isPlan = false, record.id)
-                    }
+                    TimelineRecordCard(record, gateway, resolveUrl, token) { deleting = TimelineDeletion(isPlan = false, record.id) }
                 }
             }
         }

@@ -109,7 +109,7 @@ class VoiceViewModel(context: Context, private val gateway: AgentGateway, api: A
     /** 今の声。エージェントに声が選ばれていなければ（読み込めなければ）、特徴から作る既定の声にする。 */
     private fun voiceSpec(): VoiceSpec = agentVoice?.toSpec() ?: DEFAULT_VOICE_SPEC
 
-    /** 選択中エージェントの声を読み込む（端末のキャッシュか、無ければサーバーから）。 */
+    /** エージェントの声を読み込む（端末のキャッシュか、無ければサーバーから）。 */
     private suspend fun loadAgentVoice() {
         voiceError = ""
         agentVoice = attempt(

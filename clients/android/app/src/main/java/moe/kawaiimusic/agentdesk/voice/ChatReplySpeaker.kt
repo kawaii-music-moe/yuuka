@@ -46,6 +46,6 @@ class ChatReplySpeaker(context: Context, gateway: AgentGateway, api: ApiClient) 
         return device
     }
 
-    /** 選択中エージェント（Bot）の声（音声チャット画面と同じ。読めなければ null で、既定の声にする）。 */
+    /** エージェント（Bot）の声（音声チャット画面と同じ。読めなければ null で、既定の声にする）。 */
     private suspend fun agentVoiceSpec(): VoiceSpec? = ignoringFailure { store.loadAgentVoice()?.toSpec() }
 }

@@ -1,13 +1,16 @@
 <script lang="ts">
 // ペルソナ追加モーダル。「マーケットから追加」「自分で作成」を選び、
 // マーケットを選んだ場合は公開ペルソナ一覧（全文表示・インポート）に切り替える。
+// 一覧は全利用者の分があるので、マーケットを選んだときに初めて取る。
 
+import { personaApi } from "$lib/api/services";
 import type { PublicPersonaView } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { Button, EmptyState, Icon, Modal } from "$lib/components/ui";
+import { toastError } from "$lib/stores/toast";
 
 interface Props {
 	open?: boolean;
-	marketplace: PublicPersonaView[];
 	/** 全文プレビューなど、上に別モーダルを重ねている間は ESC で閉じない。 */
 	closeOnEsc?: boolean;
 	oncreate: () => void;
@@ -17,7 +20,6 @@ interface Props {
 
 let {
 	open = $bindable(false),
-	marketplace,
 	closeOnEsc = true,
 	oncreate,
 	onpreview,
@@ -25,10 +27,29 @@ let {
 }: Props = $props();
 
 let step = $state<"choose" | "market">("choose");
+let marketplace = $state<PublicPersonaView[]>([]);
+let loading = $state(false);
+const request = componentAsyncState((value) => {
+	loading = value;
+});
 
 $effect(() => {
 	if (open) step = "choose";
 });
+
+async function openMarket() {
+	step = "market";
+	await request.run(
+		() => personaApi.marketplace(),
+		(res) => {
+			marketplace = res.personas ?? [];
+		},
+		(e) => {
+			toastError(e);
+			marketplace = [];
+		},
+	);
+}
 </script>
 
 <Modal
@@ -48,7 +69,7 @@ $effect(() => {
 			<button
 				type="button"
 				class="persona-add-choice"
-				onclick={() => (step = "market")}
+				onclick={openMarket}
 			>
 				<Icon name="storefront" size={28} />
 				<span class="persona-add-choice-title">マーケットから追加</span>
@@ -63,10 +84,10 @@ $effect(() => {
 						<div class="persona-row-head">
 							<span class="entry-name">{m.name}</span>
 							<span class="persona-row-meta">
-								by {m.owner_username} ・ {m.prompt.length.toLocaleString()} 文字
+								by {m.owner_username} ・ {m.prompt_length.toLocaleString()} 文字
 							</span>
 						</div>
-						<div class="persona-row-preview">{m.prompt.slice(0, 120)}</div>
+						<div class="persona-row-preview">{m.prompt_preview}</div>
 						<div class="persona-row-actions">
 							<button type="button" class="btn-mini" onclick={() => onpreview(m)}>
 								<Icon name="visibility" />全文表示
@@ -77,6 +98,8 @@ $effect(() => {
 						</div>
 					</div>
 				{/each}
+			{:else if loading}
+				<p class="description-text">読み込み中…</p>
 			{:else}
 				<EmptyState
 					icon="storefront"
