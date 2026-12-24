@@ -13,6 +13,12 @@ export default defineConfig({
 	// 同じ base を与えないと BASE_PATH が空文字列になり、/manage プレフィックスの
 	// 検証にならないため、ここで明示的に一致させる。
 	base: "/manage/",
+	resolve: {
+		alias: {
+			// vite.config.ts と同じ（$lib/... を frontend/src/lib へ解決する）。
+			$lib: path.resolve(__dirname, "src/lib"),
+		},
+	},
 	test: {
 		// Node 環境（DOM 不要）。router.ts の純粋関数のみを対象とする。
 		environment: "node",
