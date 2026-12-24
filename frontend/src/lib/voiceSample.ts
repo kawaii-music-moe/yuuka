@@ -1,5 +1,5 @@
 // 声のサンプルの取り込み（音声ファイルの読み込み・マイクでの録音）と、作った音声の再生。
-// clients/pwa/src/voice/voiceSample.ts と同じ手順で、どちらも 48 kHz モノラルにする（サーバーの音声生成の形）。
+// どちらも 48 kHz モノラルにする（サーバーの音声生成の形）。
 import { TTS_SAMPLE_RATE } from "$lib/api/services/voiceApi";
 
 /** 録音の上限（秒）。上流の推奨は合計 30 秒前後。 */

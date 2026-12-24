@@ -9,6 +9,7 @@ import type {
 	GoogleCalendarView,
 	IntegratedGoogleAccountView,
 } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { Button, Checkbox, Modal } from "$lib/components/ui";
 
 interface Props {
@@ -28,6 +29,10 @@ const label = $derived(
 	account ? `アカウント: ${account.email || `#${account.id}`}` : "",
 );
 
+const request = componentAsyncState((value) => {
+	loading = value;
+});
+
 // 開くたびに最新アカウントで一覧を取得し初期選択を反映（旧 openModal 直後の fetch）。
 $effect(() => {
 	if (!open || !account) return;
@@ -35,18 +40,18 @@ $effect(() => {
 });
 
 async function loadCalendars(acct: IntegratedGoogleAccountView) {
-	loading = true;
 	errorMsg = "";
 	available = [];
 	selected = new Set(acct.calendars ?? []);
-	try {
-		const res = await integratedApi.googleAccountCalendars(acct.id);
-		available = res.calendars ?? [];
-	} catch {
-		available = [];
-	} finally {
-		loading = false;
-	}
+	await request.run(
+		() => integratedApi.googleAccountCalendars(acct.id),
+		(res) => {
+			available = res.calendars ?? [];
+		},
+		() => {
+			available = [];
+		},
+	);
 }
 
 function toggle(id: string, checked: boolean) {

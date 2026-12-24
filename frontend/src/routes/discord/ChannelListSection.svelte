@@ -10,7 +10,6 @@ import { pushToast } from "$lib/stores/toast";
 import type { AssistantChannel, AssistantGuild } from "../config/configTypes";
 import { guildLabel, guildOptions } from "../config/configTypes";
 import AddButton from "./AddButton.svelte";
-import ChannelInput from "./ChannelInput.svelte";
 import DeleteButton from "./DeleteButton.svelte";
 import {
 	ensureGuildSelected,
@@ -18,6 +17,7 @@ import {
 	NO_GUILD_MESSAGE,
 	submitListChange,
 } from "./discordUtils";
+import GuildOptionInput from "./GuildOptionInput.svelte";
 
 type Kind = "enabled" | "muted";
 
@@ -120,7 +120,8 @@ async function remove(ch: AssistantChannel, shift: boolean) {
 					bind:value={selectedGuild}
 				/>
 				<span class="divider" aria-hidden="true"></span>
-				<ChannelInput
+				<GuildOptionInput
+					kind="channels"
 					{botId}
 					guildId={selectedGuild}
 					bind:value={channelInput}
