@@ -16,15 +16,20 @@ use yuuka_db::limits::ensure_can_add;
 use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt, ReadPool, WriterHandle};
 use yuuka_web::Db;
 
-use crate::dto::{Persona, SavePersona, PERSONA_MAX_LENGTH};
+use crate::dto::{prompt_length, Persona, SavePersona, PERSONA_MAX_LENGTH};
+
+/// 公開ペルソナの一覧に載せる本文の文字数（画面のカードに出る分だけ）。
+const MARKETPLACE_PREVIEW_CHARS: usize = 120;
 
 /// マーケットプレイス一覧の 1 件（Node `PublicPersonaView`）。**公開ペルソナは owner を跨いで見せる**
-/// ため owner_id ではなく **owner_username**（`users` JOIN・不在は「不明」）を出す。prompt は公開扱い。
+/// ため owner_id ではなく **owner_username**（`users` JOIN・不在は「不明」）を出す。本文は 1 件で
+/// 2 万文字まであるので、一覧には先頭と長さだけを載せる（全文は [`PersonaRepo::get_public`]）。
 #[derive(Debug, Clone, Serialize)]
 pub struct MarketplacePersona {
     pub id: i64,
     pub name: String,
-    pub prompt: String,
+    pub prompt_preview: String,
+    pub prompt_length: usize,
     pub updated_at: String,
     pub owner_username: String,
 }
@@ -177,10 +182,15 @@ impl<'a> PersonaRepo<'a> {
                          ORDER BY p.updated_at DESC",
                     [],
                     |r| {
+                        let prompt: String = r.get(2)?;
                         Ok(MarketplacePersona {
                             id: r.get(0)?,
                             name: r.get(1)?,
-                            prompt: r.get(2)?,
+                            prompt_preview: prompt
+                                .chars()
+                                .take(MARKETPLACE_PREVIEW_CHARS)
+                                .collect(),
+                            prompt_length: prompt_length(&prompt),
                             updated_at: r.get(3)?,
                             owner_username: r.get(4)?,
                         })
@@ -407,9 +417,7 @@ fn validate(name: &str, prompt: &str) -> Result<(), DbError> {
     if name.trim().is_empty() {
         return Err(DbError::Operation("persona name is required".to_owned()));
     }
-    // Node `validatePersonaInput` は `prompt.length`（UTF-16 code unit 数）で判定するため、
-    // `encode_utf16().count()` で数える（`chars().count()` は非BMP文字を過小評価し過剰許容）。
-    if prompt.encode_utf16().count() > PERSONA_MAX_LENGTH {
+    if prompt_length(prompt) > PERSONA_MAX_LENGTH {
         return Err(DbError::Operation(format!(
             "persona prompt exceeds {PERSONA_MAX_LENGTH} chars"
         )));
