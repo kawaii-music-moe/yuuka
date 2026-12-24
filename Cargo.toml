@@ -55,7 +55,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "2.0.0"            # リリースの版（scripts/release.mjs set で全体をまとめて変える）
+version = "3.0.0"            # リリースの版（scripts/release.mjs set で全体をまとめて変える）
 edition = "2021"            # オープン決定事項#4（2021 か 2024 か）: 既定 2021 を採用
 rust-version = "1.96"
 license = "MIT"            # プロジェクト方針（package.json）に一致。全メンバーが継承。
