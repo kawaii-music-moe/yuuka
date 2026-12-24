@@ -27,8 +27,5 @@ class PushService : FirebaseMessagingService() {
 
     private companion object {
         const val KIND_WAKE = "wake"
-
-        /** 起こされてから処理に使う時間（高優先度のメッセージで動ける間に収める）。 */
-        const val WAKE_BUDGET_MS = 18_000L
     }
 }

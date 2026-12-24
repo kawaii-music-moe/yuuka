@@ -69,4 +69,9 @@ object WatchBus {
     fun setPhone(status: PhoneStatus) {
         _phone.value = status
     }
+
+    /** 問い合わせ直す前に、前の返事を忘れる（確認中の表示から始める）。 */
+    fun forgetPhone() {
+        _phone.value = null
+    }
 }
