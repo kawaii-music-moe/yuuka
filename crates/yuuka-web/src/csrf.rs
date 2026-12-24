@@ -16,7 +16,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use yuuka_core::WebError;
 
-use crate::auth::{bearer_token, COOKIE_DEV, COOKIE_HOST};
+use crate::auth::{bearer_token, cookie_value, COOKIE_DEV, COOKIE_HOST};
 use crate::error::ApiError;
 
 /// CSRF ガード（`axum::middleware::from_fn` で使う）。`allowed_host` は許可オリジンのホスト名
@@ -59,16 +59,11 @@ fn has_bearer(req: &Request) -> bool {
     bearer_token(req.headers()).is_some()
 }
 
-/// セッション Cookie（ambient credential）を持つか。
+/// セッション Cookie（ambient credential）を持つか。HTTPS かどうかに関わらず、どちらの名前でも持つとみなす。
 fn has_session_cookie(req: &Request) -> bool {
-    header_str(req, "cookie").is_some_and(|raw| {
-        raw.split(';')
-            .filter_map(|kv| kv.split_once('='))
-            .any(|(k, _)| {
-                let k = k.trim();
-                k == COOKIE_HOST || k == COOKIE_DEV
-            })
-    })
+    [COOKIE_HOST, COOKIE_DEV]
+        .iter()
+        .any(|name| cookie_value(req.headers(), name).is_some())
 }
 
 /// クロスサイトな状態変更か（Node `isCrossSiteStateChange` パリティ）。

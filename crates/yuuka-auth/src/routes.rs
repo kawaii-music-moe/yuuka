@@ -26,7 +26,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use yuuka_types::SessionUser;
-use yuuka_web::auth::{COOKIE_DEV, COOKIE_HOST};
+use yuuka_web::auth::{cookie_value, session_cookie, COOKIE_DEV, COOKIE_HOST};
 use yuuka_web::error::{bad_request, conflict, not_found, status_json};
 use yuuka_web::response::{json_ok, ok_message};
 use yuuka_web::{AdminUser, ApiError, AppState, AuthenticatedUser};
@@ -235,7 +235,7 @@ async fn exchange_and_login(
             "ログインが設定されていません。",
         );
     };
-    let expected = cookie_value(headers, state_cookie_name(state.config.https));
+    let expected = cookie_value(headers, state_cookie_name(state.config.https)).map(str::to_owned);
     let login_state = match (expected, query.state.as_deref()) {
         (Some(expected), Some(actual))
             if constant_time_eq(expected.as_bytes(), actual.as_bytes()) =>
@@ -619,18 +619,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
-fn cookie_value(headers: &HeaderMap, wanted: &str) -> Option<String> {
-    let raw = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
-    raw.split(';').find_map(|part| {
-        let (name, value) = part.trim().split_once('=')?;
-        (name == wanted && !value.is_empty()).then(|| value.to_owned())
-    })
-}
-
-fn extract_cookie_token(parts: &Parts, https: bool) -> Option<String> {
-    cookie_value(&parts.headers, if https { COOKIE_HOST } else { COOKIE_DEV })
-}
-
 pub struct SessionCookieToken(pub Option<String>);
 
 impl FromRequestParts<AppState> for SessionCookieToken {
@@ -640,6 +628,7 @@ impl FromRequestParts<AppState> for SessionCookieToken {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        Ok(Self(extract_cookie_token(parts, state.config.https)))
+        let token = session_cookie(&parts.headers, state.config.https);
+        Ok(Self(token.map(str::to_owned)))
     }
 }

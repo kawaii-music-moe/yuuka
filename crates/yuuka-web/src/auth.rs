@@ -38,18 +38,35 @@ pub const COOKIE_HOST: &str = "__Host-yuuka-session";
 /// セッション Cookie の名前（開発時の HTTP。`__Host-` は HTTPS でしか使えない）。
 pub const COOKIE_DEV: &str = "yuuka-session";
 
-/// `Cookie` ヘッダから指定名の値を取り出す。
+/// `Cookie` ヘッダから指定名の値を取り出す。Cookie の読み方はここだけに置く。
 ///
-/// Node `parseCookies`(httpHelpers.ts:26-40) と一致させる: 同名が複数あれば**最後が勝つ**、
-/// 値は最初の `=` 以降すべて（`split_once` が担保）。トークンは base64url で予約文字を
-/// 含まないため percent-decode は省略する（§11.3。将来 % を含む cookie を扱うなら要追加）。
-fn cookie_value<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
-    let raw = parts.headers.get(COOKIE)?.to_str().ok()?;
+/// 同名が複数あれば**最後が勝つ**（Node `parseCookies` と同じ）。値は最初の `=` 以降すべてで、空なら無いものと
+/// して扱う。トークンは base64url で予約文字を含まないため percent-decode は省略する（§11.3。将来 % を含む
+/// cookie を扱うなら要追加）。
+#[must_use]
+pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let raw = headers.get(COOKIE)?.to_str().ok()?;
     raw.split(';')
         .filter_map(|kv| kv.split_once('='))
         .map(|(k, v)| (k.trim(), v.trim()))
         .rfind(|(k, _)| *k == name)
         .map(|(_, v)| v)
+        .filter(|v| !v.is_empty())
+}
+
+/// 要求が持つセッション Cookie の値。ログインの判定と、ログアウト・ユーザー名の変更で失効させる対象が、
+/// 同じセッションを指すための 1 か所。
+///
+/// 既存 Node(httpHelpers.ts:52-57) と一致: **HTTPS 本番は `__Host-` のみ受理**し、開発時のみ非 prefix 名も許す
+/// （HTTPS で非 `__Host-` を受理すると `__Host-` の cookie 上書き防御が無効化＝セキュリティ後退になる）。
+#[must_use]
+pub fn session_cookie(headers: &HeaderMap, https: bool) -> Option<&str> {
+    let host = cookie_value(headers, COOKIE_HOST);
+    if https {
+        host
+    } else {
+        host.or_else(|| cookie_value(headers, COOKIE_DEV))
+    }
 }
 
 /// `Authorization: Bearer <token>` を取り出す。認証・CSRF の判定・端末の特定が、同じ読み方をするための 1 か所。
@@ -110,15 +127,7 @@ async fn resolve_bearer_user(
 /// ルートまで Redis 断で 502 に巻き込まれる。縮退は無音にせず `tracing::warn!` で必ず残す
 /// （「全員 Cookie 認証が静かに効かなくなる」障害を追跡可能にする）。
 async fn resolve_user(parts: &Parts, state: &AppState) -> Result<Option<SessionUser>, AuthError> {
-    // 既存 Node(httpHelpers.ts:52-57) と一致: **HTTPS 本番は `__Host-` のみ受理**し、
-    // 開発時のみ非 prefix 名も許す（HTTPS で非 `__Host-` を受理すると `__Host-` の
-    // cookie 上書き防御が無効化＝セキュリティ後退になる）。
-    let cookie_tok = if state.config.https {
-        cookie_value(parts, COOKIE_HOST)
-    } else {
-        cookie_value(parts, COOKIE_HOST).or_else(|| cookie_value(parts, COOKIE_DEV))
-    };
-    if let Some(tok) = cookie_tok {
+    if let Some(tok) = session_cookie(&parts.headers, state.config.https) {
         match state.auth.session_user(tok).await {
             Ok(Some(user)) => return Ok(Some(user)),
             Ok(None) => {} // セッション無効 → Bearer を試す（Node の null 継続）。
@@ -215,8 +224,8 @@ impl FromRequestParts<AppState> for OptionalUser {
 
 #[cfg(test)]
 mod tests {
-    use super::bearer_token;
-    use axum::http::header::AUTHORIZATION;
+    use super::{bearer_token, cookie_value, session_cookie};
+    use axum::http::header::{AUTHORIZATION, COOKIE};
     use axum::http::{HeaderMap, HeaderValue};
 
     #[test]
@@ -236,5 +245,31 @@ mod tests {
             assert_eq!(bearer_token(&headers), expected, "{value:?}");
         }
         assert_eq!(bearer_token(&HeaderMap::new()), None);
+    }
+
+    fn cookies(value: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(COOKIE, HeaderValue::from_static(value));
+        headers
+    }
+
+    #[test]
+    fn the_last_cookie_of_a_name_wins_and_an_empty_value_is_absent() {
+        let headers = cookies("a=1; b=x=y; a=2 ; c=");
+        assert_eq!(cookie_value(&headers, "a"), Some("2"));
+        assert_eq!(cookie_value(&headers, "b"), Some("x=y"));
+        assert_eq!(cookie_value(&headers, "c"), None);
+        assert_eq!(cookie_value(&headers, "d"), None);
+        assert_eq!(cookie_value(&HeaderMap::new(), "a"), None);
+    }
+
+    #[test]
+    fn https_only_reads_the_host_prefixed_session_cookie() {
+        let both = cookies("yuuka-session=dev; __Host-yuuka-session=host");
+        assert_eq!(session_cookie(&both, true), Some("host"));
+        assert_eq!(session_cookie(&both, false), Some("host"));
+        let dev = cookies("yuuka-session=dev");
+        assert_eq!(session_cookie(&dev, true), None);
+        assert_eq!(session_cookie(&dev, false), Some("dev"));
     }
 }
