@@ -23,17 +23,22 @@ class PhoneWearService : WearableListenerService() {
             WearPaths.CHAT_SEND -> {
                 val request = WearCodec.decode(WatchChatRequest.serializer(), event.data) ?: return
                 if (request.text.isBlank()) return
-                WatchChatWorker.enqueue(this, event.sourceNodeId, request.copy(text = request.text.trim().take(MAX_INPUT_CHARS)))
+                if (!WatchChatWorker.enqueue(this, event.sourceNodeId, request.copy(text = request.text.trim()))) {
+                    val status = WatchChatStatus(request.requestId, WatchChatStatus.ERROR, "指示が長すぎます。短く分けて話してください。")
+                    answer { WatchLink.chatStatus(this, event.sourceNodeId, status) }
+                }
             }
             WearPaths.ALARM_DISMISS -> onAlarmAction(event) { AlarmRingService.dismiss(this) }
             WearPaths.ALARM_SNOOZE -> onAlarmAction(event) { id -> AlarmRingService.snooze(this, id) }
-            WearPaths.STATUS_REQUEST -> runBlocking {
-                withTimeoutOrNull(STATUS_BUDGET_MS) {
-                    val status = currentStatus()
-                    WatchLink.send(this@PhoneWearService, event.sourceNodeId, WearPaths.STATUS, WearCodec.encode(PhoneStatus.serializer(), status))
-                }
+            WearPaths.STATUS_REQUEST -> answer {
+                WatchLink.send(this, event.sourceNodeId, WearPaths.STATUS, WearCodec.encode(PhoneStatus.serializer(), currentStatus()))
             }
         }
+    }
+
+    /** 時計へ返し終えるまで待つ（先に戻ると、送る前にプロセスが止められることがある）。長引いたら諦めて次のメッセージへ進む。 */
+    private fun answer(send: suspend () -> Unit) {
+        runBlocking { withTimeoutOrNull(ANSWER_BUDGET_MS) { send() } }
     }
 
     /** 時計で押された停止・スヌーズ。鳴っていれば [action]（引数はアラームの ID）を行う。 */
@@ -55,11 +60,8 @@ class PhoneWearService : WearableListenerService() {
     }
 
     private companion object {
-        /** チャットの入力欄と同じくらいの上限（音声入力でこれを超えることはまず無い）。 */
-        const val MAX_INPUT_CHARS = 4_000
-
-        /** 状態の問い合わせに使う時間（[AGENT_WAIT_MS] と、時計へ送る時間）。 */
-        const val STATUS_BUDGET_MS = 8_000L
+        /** 時計へ返すまでに使う時間（状態を調べる [AGENT_WAIT_MS] と、送る時間）。 */
+        const val ANSWER_BUDGET_MS = 8_000L
     }
 }
 

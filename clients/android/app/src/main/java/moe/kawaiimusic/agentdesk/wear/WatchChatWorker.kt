@@ -5,6 +5,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
@@ -45,7 +46,7 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
         suspend fun fail(message: String): Result {
             prefs.edit().remove(request.requestId).apply()
-            sendStatus(nodeId, WatchChatStatus(request.requestId, WatchChatStatus.ERROR, message))
+            WatchLink.chatStatus(applicationContext, nodeId, WatchChatStatus(request.requestId, WatchChatStatus.ERROR, message))
             return Result.success()
         }
 
@@ -69,7 +70,7 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
             }
             sinceId = accepted.sinceId
             prefs.edit().putString(request.requestId, sinceId).apply()
-            sendStatus(nodeId, WatchChatStatus(request.requestId, WatchChatStatus.ACCEPTED))
+            WatchLink.chatStatus(applicationContext, nodeId, WatchChatStatus(request.requestId, WatchChatStatus.ACCEPTED))
             // 開いているチャット画面に、時計から送った発言を出す。
             ChatSignals.emitNotice(agentId)
         }
@@ -101,10 +102,6 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
         return Result.success()
     }
 
-    private suspend fun sendStatus(nodeId: String, status: WatchChatStatus) {
-        WatchLink.send(applicationContext, nodeId, WearPaths.CHAT_STATUS, WearCodec.encode(WatchChatStatus.serializer(), status))
-    }
-
     /** Android 11 以前で急ぎの作業を前景サービスとして動かすときの表示。 */
     override suspend fun getForegroundInfo(): ForegroundInfo {
         AppNotifications.ensureChannels(applicationContext)
@@ -122,22 +119,35 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
     }
 
     companion object {
-        private const val KEY_NODE = "nodeId"
-        private const val KEY_REQUEST = "request"
-
         /** Data Layer のメッセージは 100KB ほどまで。表示も読み上げも時計では長すぎない量に切る。 */
         private const val MAX_TEXT_CHARS = 6_000
         private const val MAX_SPEECH_CHARS = 3_000
         private const val MAX_PREVIEW_CHARS = 400
 
-        /** 時計からの指示を受け付ける（同じ `requestId` の二重送信は 1 回にまとめる）。 */
-        fun enqueue(context: Context, nodeId: String, request: WatchChatRequest) {
-            val json = WearCodec.encodeText(WatchChatRequest.serializer(), request)
+        /** 時計からの指示を受け付ける（同じ `requestId` の二重送信は 1 回にまとめる）。長すぎて受け付けられなければ false。 */
+        fun enqueue(context: Context, nodeId: String, request: WatchChatRequest): Boolean {
+            val input = watchChatInput(nodeId, request) ?: return false
             val work = OneTimeWorkRequestBuilder<WatchChatWorker>()
-                .setInputData(workDataOf(KEY_NODE to nodeId, KEY_REQUEST to json))
+                .setInputData(input)
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork("watch-chat-${request.requestId}", ExistingWorkPolicy.KEEP, work)
+            return true
         }
     }
 }
+
+private const val KEY_NODE = "nodeId"
+private const val KEY_REQUEST = "request"
+
+/** 指示の本文に使えるバイト数。WorkManager の入力の上限から、時計の ID や項目名の分を引いたもの（日本語で約 3,000 文字）。 */
+private const val MAX_REQUEST_BYTES = Data.MAX_DATA_BYTES - 1_000
+
+/** WorkManager に渡す入力。上限（[Data.MAX_DATA_BYTES]）を超えると例外になるので、入りきらない指示なら null を返す。 */
+internal fun watchChatInput(nodeId: String, request: WatchChatRequest): Data? {
+    val json = WearCodec.encodeText(WatchChatRequest.serializer(), request)
+    return if (storedBytes(json) <= MAX_REQUEST_BYTES) workDataOf(KEY_NODE to nodeId, KEY_REQUEST to json) else null
+}
+
+/** WorkManager が保存するときのバイト数（`DataOutputStream.writeUTF` と同じ数え方で、絵文字は UTF-8 より大きい）。 */
+private fun storedBytes(text: String): Int = text.length + text.count { it > '\u007f' } + text.count { it > '\u07ff' }
