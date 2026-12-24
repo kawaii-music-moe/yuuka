@@ -6,7 +6,8 @@
 //! - **未存在の分岐**（M-3 (c)）: **拡張子なし → index.html(200)**（SPA クライアントルーティング）、
 //!   **拡張子あり → 404.html(404)**。`/sw.js` 等の欠落・削除を index.html で覆い隠さない
 //!   （SW 更新・欠落検知を壊さない）。
-//! - `.br`/`.gz` サイドカーがあれば `ServeDir` が precompressed を優先配信。
+//! - `.br`/`.gz` が隣にあれば、ブラウザが受け取れる形式で返す（[`serve_files`]）。その場では圧縮しない。
+//!   `assets/` の分は `scripts/precompress.mjs` が作る。
 //! - パストラバーサルは `ServeDir` が正規化してルート外を弾く。
 //!
 //! **配信パス（#34）**: フロント（`frontend/`・管理画面 SPA）は `vite.config.ts` の
@@ -41,7 +42,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, VARY};
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
@@ -209,12 +210,7 @@ async fn serve_static(dist: &Path, meta: Option<&str>, req: Request) -> Response
         return resp;
     }
 
-    // ServeDir が実ファイル配信（precompress/MIME/range/traversal 防御）。エラー型は Infallible。
-    let serve = ServeDir::new(dist).precompressed_br().precompressed_gzip();
-    let served = match serve.oneshot(req).await {
-        Ok(resp) => resp.into_response(),
-        Err(never) => match never {},
-    };
+    let served = serve_files(dist, req).await;
 
     // 未存在（404）の分岐: 拡張子なし → index.html(200・SPA)、拡張子あり → 404.html(404)。
     let mut resp = if served.status() == StatusCode::NOT_FOUND {
@@ -240,6 +236,20 @@ async fn serve_static(dist: &Path, meta: Option<&str>, req: Request) -> Response
     };
     resp.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+    resp
+}
+
+/// `dir` の実ファイルを返す（MIME・Range・ルート外への参照の拒否は `ServeDir`）。`.br`/`.gz` が隣にあれば、
+/// 受け取れる相手にはそれを返す。同じ URL で中身が分かれるので、途中のキャッシュが別の相手に渡さないよう
+/// `Vary` を付ける（`ServeDir` は付けない）。
+async fn serve_files(dir: &Path, req: Request) -> Response {
+    let serve = ServeDir::new(dir).precompressed_br().precompressed_gzip();
+    let mut resp = match serve.oneshot(req).await {
+        Ok(resp) => resp.into_response(),
+        Err(never) => match never {},
+    };
+    resp.headers_mut()
+        .insert(VARY, HeaderValue::from_static("accept-encoding"));
     resp
 }
 
@@ -515,12 +525,7 @@ async fn pwa_file(dist: PathBuf, rel: &'static str, content_type: &'static str) 
 /// 付け直してから [`is_hashed_asset`] へ渡す。
 async fn serve_pwa_assets(dist: &Path, req: Request) -> Response {
     let full_path = format!("/assets{}", req.uri().path());
-    let serve = ServeDir::new(dist).precompressed_br().precompressed_gzip();
-    let served = match serve.oneshot(req).await {
-        Ok(resp) => resp.into_response(),
-        Err(never) => match never {},
-    };
-    let mut resp = served;
+    let mut resp = serve_files(dist, req).await;
     let cache = if resp.status() == StatusCode::OK && is_hashed_asset(&full_path) {
         IMMUTABLE
     } else {
@@ -1097,6 +1102,36 @@ mod pwa_tests {
                 Some("public, max-age=31536000, immutable"),
                 "uri={uri}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn pwa_assets_are_served_precompressed_when_accepted() {
+        let pwa = pwa_dist();
+        let admin = admin_dist();
+        fs::write(pwa.path().join("assets/app-BIDAdKj3.js.br"), "BR").expect("br");
+        fs::write(pwa.path().join("assets/app-BIDAdKj3.js.gz"), "GZ").expect("gz");
+        for (accept, encoding, body) in [
+            ("gzip, deflate, br", Some("br"), "BR"),
+            ("gzip", Some("gzip"), "GZ"),
+            ("identity", None, "console.log(1)"),
+        ] {
+            let req = Request::builder()
+                .uri("/assets/app-BIDAdKj3.js")
+                .header("accept-encoding", accept)
+                .body(Body::empty())
+                .unwrap();
+            let resp = app(pwa.path(), admin.path()).oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{accept}");
+            let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
+            assert_eq!(header("content-encoding"), encoding, "{accept}");
+            assert_eq!(header("vary"), Some("accept-encoding"), "{accept}");
+            assert_eq!(
+                cache_control(&resp).as_deref(),
+                Some("public, max-age=31536000, immutable"),
+                "{accept}"
+            );
+            assert_eq!(body_text(resp).await, body, "{accept}");
         }
     }
 
