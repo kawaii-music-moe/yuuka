@@ -51,8 +51,14 @@ private val RESTORE_STATUSES = setOf(400, 409, 413, 429)
  * 本文も添付も無いときは送信の代わりにマイクを出し、話した内容を文字起こしして、そのままチャットとして送る。
  *
  * チャット欄は今日（端末のローカル暦日）の発言だけを出し、毎日 0 時に空にする（過去の日は「過去の会話」で読む）。
+ *
+ * エージェントごとに作り、ほかのエージェントへ切り替えた後も残る（応答待ちを続ける）。
+ *
+ * @param agentId このチャットの相手。
+ * @param gateway [agentId] に固定したもの（選択中のエージェントに追従するものを渡すと、切り替えた先の会話が混ざる）。
  */
 class ChatViewModel(
+    private val agentId: String,
     private val gateway: AgentGateway,
     private val resolver: ContentResolver,
     private val speech: SpeechInput,
@@ -130,8 +136,11 @@ class ChatViewModel(
                 refreshIfNewDay()
             }
         }
-        // お知らせが届いたら、チャット履歴に残ったお知らせを出す。
-        viewModelScope.launch { ChatSignals.noticeArrived.collect { syncToday() } }
+        // このエージェントのお知らせが届いたら、チャット履歴に残ったお知らせを出す。どのエージェントの分か分からない
+        // もの（ID が空）は、取り逃がさないよう自分の履歴を読み直す（自分の会話しか読まないので混ざらない）。
+        viewModelScope.launch {
+            ChatSignals.noticeArrived.collect { botId -> if (botId == agentId || botId.isEmpty()) syncToday() }
+        }
     }
 
     /**

@@ -29,7 +29,7 @@ fun toAgents(bots: List<Agent>): List<Agent> = bots.filter { it.id != SYSTEM_AGE
 /** 扱うエージェントの一覧を `/api/bots` から取る。 */
 suspend fun fetchAgents(api: ApiClient): List<Agent> = toAgents(api.get<BotsResponse>("/api/bots").bots)
 
-/** `/api/client/...` のパスに選択中エージェントの `botId` を付ける。 */
+/** `/api/client/...` のパスにエージェントの `botId` を付ける。 */
 fun withAgent(path: String, agentId: String): String =
     "$path${if ('?' in path) '&' else '?'}botId=${java.net.URLEncoder.encode(agentId, "UTF-8")}"
 

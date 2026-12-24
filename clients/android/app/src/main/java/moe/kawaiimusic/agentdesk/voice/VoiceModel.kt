@@ -51,7 +51,7 @@ val DEFAULT_VOICE_SPEC: VoiceSpec = VoiceSpec.Design(DEFAULT_CAPTION, 0)
 
 /**
  * 読み上げの声の読み込み。声は Bot ごとにサーバーに保存され（管理画面の Bot の「声」で作って選ぶ）、アプリは
- * 選択中エージェントの声を `/api/client/voice` で読む。話者条件の本体はこの端末にキャッシュする（毎回取りに行かない）。
+ * そのエージェントの声を `/api/client/voice` で読む。話者条件の本体はこの端末にキャッシュする（毎回取りに行かない）。
  */
 class VoiceStore(context: Context, private val gateway: AgentGateway) {
     private val dir = File(context.filesDir, "voices")
@@ -62,7 +62,7 @@ class VoiceStore(context: Context, private val gateway: AgentGateway) {
      */
     private fun cacheFile(voice: Voice) = File(dir, "${voice.id}-${voice.createdAt.replace(Regex("[^0-9A-Za-z]"), "")}.f32")
 
-    /** 選択中エージェントの声。選ばれていない・今のモデルでは使えない声なら null（既定の声で読む）。 */
+    /** エージェントの声。選ばれていない・今のモデルでは使えない声なら null（既定の声で読む）。 */
     suspend fun loadAgentVoice(): AgentVoice? {
         val voice = gateway.getAgentVoice()?.takeIf(::usable) ?: return null
         val bytes = voice.tokens * SPEAKER_DIM * 4

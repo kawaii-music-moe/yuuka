@@ -79,7 +79,7 @@ interface AgentGateway {
     /** 記録の写真・動画のパス（`ApiClient.resolve` で URL にする。同じオリジンなので認証ヘッダーが付く）。 */
     fun timelineMediaPath(filename: String): String = "/api/timeline/media/${q(filename)}"
 
-    /** 選択中エージェントの読み上げの声（管理画面の Bot の「声」で選んだもの）。選ばれていなければ null。 */
+    /** エージェントの読み上げの声（管理画面の Bot の「声」で選んだもの）。選ばれていなければ null。 */
     suspend fun getAgentVoice(): Voice?
 
     /** その声の話者条件の本体（f32 リトルエンディアン）。 */
@@ -90,7 +90,8 @@ private fun q(value: String) = URLEncoder.encode(value, "UTF-8")
 
 /**
  * HTTP の URL・req/res 形式はこのクラスだけが知る（clients/pwa/src/api/httpAdapter.ts と同じ対応）。
- * `/api/client/...` は選択中エージェントの `botId` を付ける（サーバーは未指定を 403 にする）。
+ * `/api/client/...` には [agentId] の Bot の `botId` を付ける（サーバーは未指定を 403 にする）。画面からは
+ * `AppContainer.gatewayFor` で作り、1 つの Bot に固定して使う。
  * 読み上げの声も Bot ごと（`/api/client/voice`）。
  */
 class HttpAgentGateway(
