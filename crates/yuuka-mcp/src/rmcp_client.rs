@@ -165,14 +165,14 @@ async fn list_tools_capped(
 
 /// `tools/list_changed` による再取得を、サーバーごとに同時 1 本へまとめる。
 #[derive(Default)]
-struct RefreshGate {
+struct ListChangedGate {
     /// 再取得タスクが動いているか。
     running: AtomicBool,
     /// まだ反映していない通知があるか。
     pending: AtomicBool,
 }
 
-impl RefreshGate {
+impl ListChangedGate {
     /// 通知を記録する。再取得タスクを新しく起動すべきなら `true`（動いていれば、そのタスクが拾う）。
     fn notify(&self) -> bool {
         self.pending.store(true, Ordering::SeqCst);
@@ -198,7 +198,7 @@ impl RefreshGate {
 struct ToolsCacheHandler {
     server_id: i64,
     db: Db,
-    gate: Arc<RefreshGate>,
+    gate: Arc<ListChangedGate>,
 }
 
 impl ClientHandler for ToolsCacheHandler {
@@ -450,7 +450,7 @@ impl RmcpClient {
         let handler = ToolsCacheHandler {
             server_id: server.id,
             db: self.db.clone(),
-            gate: Arc::new(RefreshGate::default()),
+            gate: Arc::new(ListChangedGate::default()),
         };
 
         let oauth_manager = match (&token, &self.crypto) {
@@ -884,8 +884,8 @@ mod tests {
 
     /// 連続した通知は 1 本のタスクにまとまり、取得中に来た通知はもう 1 回の取得で拾う。
     #[test]
-    fn refresh_gate_coalesces_notifications() {
-        let gate = RefreshGate::default();
+    fn list_changed_gate_coalesces_notifications() {
+        let gate = ListChangedGate::default();
         assert!(gate.notify(), "最初の通知でタスクを起動する");
         assert!(!gate.notify(), "動いている間の通知は起動しない");
         gate.begin();
