@@ -4,7 +4,7 @@
 //!   暗号化して `user_backup_keys` に持つ（Google Drive への自動バックアップを PIN 入力なしで作るため）。
 //! - パッケージは JSON の封筒（`format = yuuka-bot-backup`）。中身は Bot 1 つ分の行だけを入れた
 //!   SQLite を `data/yuuka.db` として ZIP にし、AES-256-GCM で暗号化したもの。封筒に salt を載せるので、
-//!   PIN さえ分かれば別のサーバーでも復号できる。
+//!   PIN さえ分かれば別のサーバーでも復号できる。暗号文は版 3 から base64、版 2 までは 16 進で、どちらも読める。
 //! - 取り込みは新しい Bot として追加する（元の Bot は上書きしない）。整数の主キーは振り直し、
 //!   参照列（`todo_id` 等）を対応表で付け替える。Discord トークン・Bot 専用 API キー・共有・
 //!   連携の利用許可（MCP・認証情報・Google）・Webhook は引き継がない。
@@ -12,6 +12,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
 use rusqlite::types::Value;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -31,7 +33,9 @@ use crate::backup::{
 /// 封筒の `format`。
 const PACKAGE_FORMAT: &str = "yuuka-bot-backup";
 /// 封筒の版。
-const PACKAGE_VERSION: u32 = 2;
+const PACKAGE_VERSION: u32 = 3;
+/// 暗号文を base64 で持つ最初の版。これより前は 16 進。
+const BASE64_SINCE: u32 = 3;
 /// ZIP 内の SQLite のエントリ名。
 const DB_ENTRY: &str = "data/yuuka.db";
 /// 鍵長（AES-256）。
@@ -373,29 +377,43 @@ struct PackageEnvelope {
     ciphertext: String,
 }
 
-/// エクスポートを ZIP にして暗号化し、封筒（JSON バイト列）にする。
+/// エクスポートを ZIP にして暗号化し、封筒（JSON バイト列）にする。CPU を長く使うので、別のスレッドで行う。
 ///
 /// # Errors
 /// ZIP・暗号化・JSON 化の失敗時 [`BotPackageError::Crypto`]。
-pub fn seal_bot_package(export: &BotExport, key: &BackupKey) -> Result<Vec<u8>, BotPackageError> {
+pub async fn seal_bot_package(
+    export: BotExport,
+    key: BackupKey,
+) -> Result<Vec<u8>, BotPackageError> {
+    tokio::task::spawn_blocking(move || seal(export, &key))
+        .await
+        .map_err(|_| BotPackageError::Crypto)?
+}
+
+/// [`seal_bot_package`] の本体。写真などで大きくなるので、使い終えたデータは次の段の前に手放す。
+fn seal(export: BotExport, key: &BackupKey) -> Result<Vec<u8>, BotPackageError> {
     let zipped =
         zip_single_file(DB_ENTRY, &export.database).map_err(|_| BotPackageError::Crypto)?;
+    drop(export.database);
     let encrypted =
         encrypt_bytes_with_key(&key.key, &zipped).map_err(|_| BotPackageError::Crypto)?;
+    drop(zipped);
+    let ciphertext = BASE64.encode(&encrypted.ciphertext);
+    drop(encrypted.ciphertext);
     let envelope = PackageEnvelope {
         format: PACKAGE_FORMAT.to_owned(),
         version: PACKAGE_VERSION,
         created_at: jiff::Timestamp::now()
             .strftime("%Y-%m-%dT%H:%M:%S%.f+00:00")
             .to_string(),
-        bot_id: export.bot_id.clone(),
-        bot_name: export.bot_name.clone(),
+        bot_id: export.bot_id,
+        bot_name: export.bot_name,
         kdf: "argon2id-m19456-t2-p1".to_owned(),
         cipher: "aes-256-gcm".to_owned(),
         salt: key.salt.clone(),
-        iv: encrypted.iv,
-        auth_tag: encrypted.auth_tag,
-        ciphertext: encrypted.encrypted,
+        iv: hex::encode(encrypted.iv),
+        auth_tag: hex::encode(encrypted.auth_tag),
+        ciphertext,
     };
     serde_json::to_vec(&envelope).map_err(|_| BotPackageError::Crypto)
 }
@@ -416,14 +434,21 @@ pub fn package_file_name(bot_name: &str) -> String {
     }
 }
 
-/// 封筒を PIN で開き、中の SQLite バイト列を返す。
+/// 封筒を PIN で開き、中の SQLite バイト列を返す。CPU を長く使うので、別のスレッドで行う。
 ///
 /// # Errors
 /// 形式不正で [`BotPackageError::BadPackage`]、PIN 違いで [`BotPackageError::WrongPin`]。
-pub fn open_bot_package(
-    envelope: &serde_json::Value,
-    pin: &str,
+pub async fn open_bot_package(
+    envelope: serde_json::Value,
+    pin: String,
 ) -> Result<Vec<u8>, BotPackageError> {
+    tokio::task::spawn_blocking(move || open(envelope, &pin))
+        .await
+        .map_err(|_| BotPackageError::Crypto)?
+}
+
+/// [`open_bot_package`] の本体。
+fn open(envelope: serde_json::Value, pin: &str) -> Result<Vec<u8>, BotPackageError> {
     if !valid_pin(pin) {
         return Err(BotPackageError::InvalidPin);
     }
@@ -436,7 +461,7 @@ pub fn open_bot_package(
             "Bot のバックアップファイルではありません".to_owned(),
         ));
     }
-    let env: PackageEnvelope = serde_json::from_value(envelope.clone())
+    let env: PackageEnvelope = serde_json::from_value(envelope)
         .map_err(|_| BotPackageError::BadPackage("形式が正しくありません".to_owned()))?;
     if env.version > PACKAGE_VERSION {
         return Err(BotPackageError::BadPackage(
@@ -444,8 +469,7 @@ pub fn open_bot_package(
         ));
     }
     let key = derive_user_key(pin, &env.salt).map_err(|_| BotPackageError::WrongPin)?;
-    let zipped = decrypt_bytes_with_key(&key, &env.ciphertext, &env.iv, &env.auth_tag)
-        .map_err(|_| BotPackageError::WrongPin)?;
+    let zipped = decrypt_envelope(&key, &env).ok_or(BotPackageError::WrongPin)?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zipped))
         .map_err(|_| BotPackageError::BadPackage("ZIP を開けません".to_owned()))?;
     let mut entry = archive
@@ -456,6 +480,18 @@ pub fn open_bot_package(
         .read_to_end(&mut database)
         .map_err(|_| BotPackageError::BadPackage("データを読めません".to_owned()))?;
     Ok(database)
+}
+
+/// 封筒の暗号文を復号する（版によって暗号文の書き方が違う）。読めなければ `None`。
+fn decrypt_envelope(key: &[u8; KEY_LEN], env: &PackageEnvelope) -> Option<Vec<u8>> {
+    let ciphertext = if env.version >= BASE64_SINCE {
+        BASE64.decode(&env.ciphertext).ok()?
+    } else {
+        hex::decode(&env.ciphertext).ok()?
+    };
+    let iv = hex::decode(&env.iv).ok()?;
+    let auth_tag = hex::decode(&env.auth_tag).ok()?;
+    decrypt_bytes_with_key(key, ciphertext, &iv, &auth_tag).ok()
 }
 
 // ─── 取り込み ─────────────────────────────────────────────────────────────────
@@ -1069,7 +1105,7 @@ fn import_table(
 
 #[cfg(test)]
 mod tests {
-    use super::{open_bot_package, seal_bot_package, valid_pin, BackupKey, BotExport};
+    use super::{open, seal, valid_pin, BackupKey, BotExport};
 
     fn key_for(pin: &str) -> BackupKey {
         let salt = yuuka_crypto::generate_user_salt().unwrap();
@@ -1093,18 +1129,44 @@ mod tests {
             bot_name: "MyBot".to_owned(),
             database: vec![1, 2, 3, 4],
         };
-        let sealed = seal_bot_package(&export, &key_for("246810")).unwrap();
+        let sealed = seal(export, &key_for("246810")).unwrap();
         let envelope: serde_json::Value = serde_json::from_slice(&sealed).unwrap();
         assert_eq!(envelope["format"], "yuuka-bot-backup");
+        assert_eq!(envelope["version"], 3);
         assert_eq!(envelope["botName"], "MyBot");
-        assert_eq!(
-            open_bot_package(&envelope, "246810").unwrap(),
-            vec![1, 2, 3, 4]
-        );
+        assert_eq!(open(envelope.clone(), "246810").unwrap(), vec![1, 2, 3, 4]);
         assert!(matches!(
-            open_bot_package(&envelope, "135790"),
+            open(envelope, "135790"),
             Err(super::BotPackageError::WrongPin)
         ));
+    }
+
+    /// 版 2（暗号文が 16 進）で保存されているバックアップも、そのまま読める。
+    /// 見本は、この実装とは別に Node の argon2・AES-GCM で作ったもの。
+    #[test]
+    fn version_2_packages_still_open() {
+        let old = serde_json::json!({
+            "format": "yuuka-bot-backup",
+            "version": 2,
+            "createdAt": "2026-12-01T00:00:00+00:00",
+            "botId": "bot_1",
+            "botName": "MyBot",
+            "kdf": "argon2id-m19456-t2-p1",
+            "cipher": "aes-256-gcm",
+            "salt": "00112233445566778899aabbccddeeff",
+            "iv": "0102030405060708090a0b0c",
+            "authTag": "49f21dbee199e311c68b6ca3f1d7812c",
+            "ciphertext": concat!(
+                "dec1d2fbeb7c9c8a5ee2dff07a7a8814326e5b0725cd11e9059a35ee8bcbba47a06ad53267d930a4",
+                "5124d2dfe9bd6cb4644723d3aa929cc69a137a1349cbc7f5cf2735ceb67e370e6a9a1c1c47382387",
+                "7a7cbb2ce86c030ce937a156d512eb5b0d614298b6a9e988b2b82732c47f8bdf1aed8f397baa273d",
+                "01d07e60dc04e9453a752b56e0205cb4f4ce7ac9e8859c3a0620f2518cae3c3e17",
+            ),
+        });
+        assert_eq!(
+            open(old, "246810").unwrap(),
+            b"SQLite format 3\0 old backup"
+        );
     }
 
     /// Bot 1 つ分をエクスポートし、別の利用者の新しい Bot として取り込む。主キーは振り直され、
@@ -1298,7 +1360,7 @@ mod tests {
     fn rejects_other_formats() {
         let other = serde_json::json!({ "format": "yuuka-bot-package" });
         assert!(matches!(
-            open_bot_package(&other, "246810"),
+            open(other, "246810"),
             Err(super::BotPackageError::BadPackage(_))
         ));
     }

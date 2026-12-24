@@ -125,19 +125,14 @@ pub(crate) async fn download(
         Ok(None) => return not_found("Botが見つからないか、あなたが作成したBotではありません。"),
         Err(e) => return package_error(&BotPackageError::Db(e)),
     };
-    let bytes = match bot_package::seal_bot_package(&export, &key) {
+    let (bot_id, bot_name) = (export.bot_id.clone(), export.bot_name.clone());
+    let bytes = match bot_package::seal_bot_package(export, key).await {
         Ok(b) => b,
         Err(e) => return package_error(&e),
     };
-    yuuka_auth::audit::add_audit_log(
-        &state.db,
-        uid,
-        "backup.bot_download",
-        Some(&export.bot_id),
-        None,
-    )
-    .await;
-    let filename = bot_package::package_file_name(&export.bot_name);
+    yuuka_auth::audit::add_audit_log(&state.db, uid, "backup.bot_download", Some(&bot_id), None)
+        .await;
+    let filename = bot_package::package_file_name(&bot_name);
     let mut headers = HeaderMap::new();
     headers.insert(
         CONTENT_TYPE,
@@ -156,7 +151,7 @@ pub(crate) async fn import(
     State(state): State<AppState>,
     Json(body): Json<ImportInput>,
 ) -> Result<Response, ApiError> {
-    let database = match bot_package::open_bot_package(&body.package, &body.pin) {
+    let database = match bot_package::open_bot_package(body.package, body.pin).await {
         Ok(d) => d,
         Err(e) => return Ok(package_error(&e)),
     };

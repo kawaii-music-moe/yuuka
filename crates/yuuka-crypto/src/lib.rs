@@ -92,6 +92,16 @@ pub struct Encrypted {
     pub auth_tag: String,
 }
 
+/// AES-256-GCM の暗号化結果（バイト列のまま）。バックアップのような大きいデータに使う。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptedBytes {
+    pub ciphertext: Vec<u8>,
+    /// IV / ノンス（12 バイト）。
+    pub iv: Vec<u8>,
+    /// authTag（16 バイト）。
+    pub auth_tag: Vec<u8>,
+}
+
 /// システム鍵を導出する（`scrypt(secret, SYSTEM_SALT, N=16384/r=8/p=1, 32)`）。
 ///
 /// # Errors
@@ -133,34 +143,41 @@ pub fn derive_user_key(secret: &str, salt_hex: &str) -> Result<[u8; KEY_LEN], Cr
 /// # Errors
 /// 乱数取得失敗で [`CryptoError::Random`]、暗号化失敗で [`CryptoError::Encrypt`]。
 pub fn encrypt_with_key(key: &[u8; KEY_LEN], plaintext: &str) -> Result<Encrypted, CryptoError> {
-    encrypt_bytes_with_key(key, plaintext.as_bytes())
+    let sealed = encrypt_bytes_with_key(key, plaintext.as_bytes())?;
+    Ok(Encrypted {
+        encrypted: hex::encode(sealed.ciphertext),
+        iv: hex::encode(sealed.iv),
+        auth_tag: hex::encode(sealed.auth_tag),
+    })
 }
 
-/// 導出済み鍵で任意のバイト列を AES-256-GCM 暗号化する。
+/// 導出済み鍵で任意のバイト列を AES-256-GCM 暗号化する（IV は毎回 CSPRNG で生成）。
 ///
-/// Bot パッケージの SQLite/ZIP のような非 UTF-8 ペイロード向け。返却形式は
-/// [`encrypt_with_key`] と同じ hex 3 要素で、認証タグにより改ざんも検出できる。
+/// Bot パッケージの SQLite/ZIP のような非 UTF-8 ペイロード向け。認証タグにより改ざんも検出できる。
+///
+/// # Errors
+/// 乱数取得失敗で [`CryptoError::Random`]、暗号化失敗で [`CryptoError::Encrypt`]。
 pub fn encrypt_bytes_with_key(
     key: &[u8; KEY_LEN],
     plaintext: &[u8],
-) -> Result<Encrypted, CryptoError> {
+) -> Result<EncryptedBytes, CryptoError> {
     let mut iv = [0u8; IV_LEN];
     getrandom::getrandom(&mut iv).map_err(|e| CryptoError::Random(e.to_string()))?;
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
     let nonce = Nonce::from_slice(&iv);
     // RustCrypto の encrypt は ciphertext||tag を返す。末尾 TAG_LEN を tag として分離。
-    let ct_and_tag = cipher
+    let mut ciphertext = cipher
         .encrypt(nonce, plaintext)
         .map_err(|_| CryptoError::Encrypt)?;
-    if ct_and_tag.len() < TAG_LEN {
+    let Some(tag_at) = ciphertext.len().checked_sub(TAG_LEN) else {
         return Err(CryptoError::Encrypt);
-    }
-    let (ciphertext, tag) = ct_and_tag.split_at(ct_and_tag.len() - TAG_LEN);
-    Ok(Encrypted {
-        encrypted: hex::encode(ciphertext),
-        iv: hex::encode(iv),
-        auth_tag: hex::encode(tag),
+    };
+    let auth_tag = ciphertext.split_off(tag_at);
+    Ok(EncryptedBytes {
+        ciphertext,
+        iv: iv.to_vec(),
+        auth_tag,
     })
 }
 
@@ -174,31 +191,36 @@ pub fn decrypt_with_key(
     iv_hex: &str,
     auth_tag_hex: &str,
 ) -> Result<String, CryptoError> {
-    let plain = decrypt_bytes_with_key(key, encrypted_hex, iv_hex, auth_tag_hex)?;
+    let iv = hex::decode(iv_hex).map_err(|_| CryptoError::BadIv)?;
+    let auth_tag = hex::decode(auth_tag_hex).map_err(|_| CryptoError::BadAuthTag)?;
+    let ciphertext = hex::decode(encrypted_hex).map_err(|_| CryptoError::BadCiphertext)?;
+    let plain = decrypt_bytes_with_key(key, ciphertext, &iv, &auth_tag)?;
     String::from_utf8(plain).map_err(|_| CryptoError::NotUtf8)
 }
 
-/// 導出済み鍵で任意のバイト列を復号・認証する。
+/// 導出済み鍵で任意のバイト列を復号・認証する（[`encrypt_bytes_with_key`] の逆）。
+///
+/// # Errors
+/// IV・authTag の長さ不正で [`CryptoError::BadIv`] / [`CryptoError::BadAuthTag`]、認証失敗で
+/// [`CryptoError::Decrypt`]。
 pub fn decrypt_bytes_with_key(
     key: &[u8; KEY_LEN],
-    encrypted_hex: &str,
-    iv_hex: &str,
-    auth_tag_hex: &str,
+    ciphertext: Vec<u8>,
+    iv: &[u8],
+    auth_tag: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    let iv = hex::decode(iv_hex).map_err(|_| CryptoError::BadIv)?;
     if iv.len() != IV_LEN {
         return Err(CryptoError::BadIv);
     }
-    let tag = hex::decode(auth_tag_hex).map_err(|_| CryptoError::BadAuthTag)?;
-    if tag.len() != TAG_LEN {
+    if auth_tag.len() != TAG_LEN {
         return Err(CryptoError::BadAuthTag);
     }
-    let mut buf = hex::decode(encrypted_hex).map_err(|_| CryptoError::BadCiphertext)?;
     // RustCrypto の decrypt は ciphertext||tag を 1 バッファで受ける。
-    buf.extend_from_slice(&tag);
+    let mut buf = ciphertext;
+    buf.extend_from_slice(auth_tag);
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    let nonce = Nonce::from_slice(&iv);
+    let nonce = Nonce::from_slice(iv);
     cipher
         .decrypt(nonce, buf.as_ref())
         .map_err(|_| CryptoError::Decrypt)
@@ -387,7 +409,8 @@ mod tests {
         let key = derive_user_key("123456", "00112233445566778899aabbccddeeff").unwrap();
         let input = [0_u8, 255, 83, 81, 76, 105, 116, 101, 0, 128];
         let enc = encrypt_bytes_with_key(&key, &input).unwrap();
-        let back = decrypt_bytes_with_key(&key, &enc.encrypted, &enc.iv, &enc.auth_tag).unwrap();
+        assert_eq!(enc.ciphertext.len(), input.len());
+        let back = decrypt_bytes_with_key(&key, enc.ciphertext, &enc.iv, &enc.auth_tag).unwrap();
         assert_eq!(back, input);
     }
 

@@ -238,11 +238,33 @@ impl CalendarEventsPort for NullCalendarEvents {
     }
 }
 
-/// 手動バックアップ（Google Drive アップロード）のポート。成功時は Drive のファイル URL を返す。
+/// 最後まで動いたバックアップの結果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupReport {
+    /// 最後に置いたファイルの URL（1 つも置かなければ空）。
+    pub url: String,
+    /// 置けた Bot の数。
+    pub uploaded: usize,
+    /// 置けなかった Bot の名前。
+    pub failed: Vec<String>,
+}
+
+/// バックアップを頼んだ結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackupOutcome {
+    /// 最後まで動いた（置けなかった Bot があることもある）。
+    Finished(BackupReport),
+    /// 始めたが、まだ続いている。
+    Continuing,
+    /// 同じ利用者のバックアップがすでに動いているので、始めなかった。
+    AlreadyRunning,
+}
+
+/// 手動バックアップ（Google Drive アップロード）のポート。
 #[async_trait]
 pub trait BackupPort: Send + Sync {
-    /// ユーザーのデータを Drive へバックアップし、ファイル URL を返す（Node `runBackup`）。
-    async fn run_backup(&self, user_id: &str) -> Result<String, GoogleError>;
+    /// 利用者の所有 Bot をすべて Drive へバックアップする（Node `runBackup`）。
+    async fn run_backup(&self, user_id: &str) -> Result<BackupOutcome, GoogleError>;
 }
 
 /// gateway 未配線時のバックアップ縮退（常に失敗＝Node の Google 未連携時 500 と一致）。
@@ -250,7 +272,7 @@ pub struct NullBackup;
 
 #[async_trait]
 impl BackupPort for NullBackup {
-    async fn run_backup(&self, _user_id: &str) -> Result<String, GoogleError> {
+    async fn run_backup(&self, _user_id: &str) -> Result<BackupOutcome, GoogleError> {
         Err(GoogleError::NotConfigured)
     }
 }

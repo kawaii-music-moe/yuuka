@@ -4545,6 +4545,7 @@ name = "yuuka-google"
 version = "2.0.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "getrandom 0.2.17",
  "hex",
  "jiff",

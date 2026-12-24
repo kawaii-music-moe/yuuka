@@ -19,7 +19,8 @@ serde.workspace = true
 serde_json.workspace = true
 getrandom.workspace = true
 hex.workspace = true
-# バックアップ（BackupPort live 実装）: 一時 SQLite エクスポート + ZIP 化 + Drive multipart アップロード。
+base64.workspace = true              # Bot のバックアップファイルの暗号文
+# バックアップ（BackupPort live 実装）: 一時 SQLite エクスポート + ZIP 化 + Drive への分割アップロード。
 tracing.workspace = true
 jiff.workspace = true
 zip.workspace = true

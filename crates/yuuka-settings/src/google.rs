@@ -12,8 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use yuuka_google::{BackupOutcome, GoogleError};
 use yuuka_web::error::{bad_request, status_json};
-use yuuka_web::response::json_ok;
 use yuuka_web::{ApiError, AppState, AuthenticatedUser, OptionalUser, ADMIN_PREFIX};
 
 use crate::SettingsRuntime;
@@ -294,37 +294,109 @@ pub(crate) async fn backup_trigger(
             );
         }
     }
-    match rt.backup.run_backup(&user.0.user_id).await {
-        Ok(url) => {
-            yuuka_auth::audit::add_audit_log(
-                &state.db,
-                &user.0.user_id,
-                "backup.manual_run",
-                None,
-                None,
-            )
-            .await;
-            json_ok(json!({
-                "success": true,
-                "url": url,
-                "message": "手動バックアップが完了しました。",
-            }))
+    let outcome = rt.backup.run_backup(&user.0.user_id).await;
+    if matches!(
+        outcome,
+        Ok(BackupOutcome::Finished(_) | BackupOutcome::Continuing)
+    ) {
+        yuuka_auth::audit::add_audit_log(
+            &state.db,
+            &user.0.user_id,
+            "backup.manual_run",
+            None,
+            None,
+        )
+        .await;
+    }
+    let (status, body) = backup_reply(outcome);
+    (status, Json(body)).into_response()
+}
+
+/// 手動バックアップの結果を、画面へ返す形にする。
+///
+/// 画面は `success: true` を「完了しました」と出すので、すべての Bot が終わったときだけ `true` にする。
+fn backup_reply(outcome: Result<BackupOutcome, GoogleError>) -> (StatusCode, Value) {
+    let (status, message) = match outcome {
+        Ok(BackupOutcome::Finished(report)) if report.failed.is_empty() => {
+            return (
+                StatusCode::OK,
+                json!({
+                    "success": true,
+                    "url": report.url,
+                    "message": "手動バックアップが完了しました。",
+                }),
+            );
         }
+        Ok(BackupOutcome::Finished(report)) => {
+            let names: String = report.failed.iter().map(|n| format!("「{n}」")).collect();
+            let rest = if report.uploaded > 0 {
+                "ほかの Bot は完了しています。"
+            } else {
+                ""
+            };
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(
+                    "{names}のバックアップに失敗しました。{rest}Google Drive の空き容量と、\
+                     バックアップ先フォルダの設定をご確認ください。"
+                ),
+            )
+        }
+        Ok(BackupOutcome::Continuing) => (
+            StatusCode::ACCEPTED,
+            "データが多いため、まだ続いています。この画面を閉じても止まりません。\
+             すべて終わると「最終実行」の時刻が新しくなります。"
+                .to_owned(),
+        ),
+        Ok(BackupOutcome::AlreadyRunning) => (
+            StatusCode::CONFLICT,
+            "バックアップはすでに実行中です。終わるまでお待ちください。".to_owned(),
+        ),
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "success": false,
-                "message": "手動バックアップに失敗しました。Google連携とバックアップ先フォルダの設定をご確認ください。",
-            })),
-        )
-            .into_response(),
-    }
+            "手動バックアップに失敗しました。Google連携とバックアップ先フォルダの設定をご確認ください。"
+                .to_owned(),
+        ),
+    };
+    (status, json!({ "success": false, "message": message }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{build_redirect_uri, may_link_google, oauth_landing};
+    use super::{backup_reply, build_redirect_uri, may_link_google, oauth_landing};
+    use axum::http::StatusCode;
     use yuuka_google::repo::GoogleAccountSafe;
+    use yuuka_google::{BackupOutcome, BackupReport};
+
+    #[test]
+    fn backup_reply_names_the_bots_that_failed() {
+        let report = |uploaded, failed: &[&str]| {
+            BackupOutcome::Finished(BackupReport {
+                url: "https://drive/x".to_owned(),
+                uploaded,
+                failed: failed.iter().map(|n| (*n).to_owned()).collect(),
+            })
+        };
+        let (status, body) = backup_reply(Ok(report(2, &[])));
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["success"], true);
+        assert_eq!(body["url"], "https://drive/x");
+
+        let (_, body) = backup_reply(Ok(report(1, &["秘書", "執事"])));
+        assert_eq!(body["success"], false);
+        let message = body["message"].as_str().unwrap();
+        assert!(message.starts_with("「秘書」「執事」のバックアップに失敗しました。"));
+        assert!(message.contains("ほかの Bot は完了しています。"));
+
+        let (_, body) = backup_reply(Ok(report(0, &["秘書"])));
+        assert!(!body["message"].as_str().unwrap().contains("ほかの Bot"));
+
+        // 終わっていないものを、完了として見せない。
+        for outcome in [BackupOutcome::Continuing, BackupOutcome::AlreadyRunning] {
+            let (_, body) = backup_reply(Ok(outcome));
+            assert_eq!(body["success"], false);
+        }
+    }
 
     fn account(email: Option<&str>) -> GoogleAccountSafe {
         GoogleAccountSafe {

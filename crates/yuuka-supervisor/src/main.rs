@@ -807,22 +807,35 @@ impl yuuka_services::PlaybookRunner for PlaybookRunnerAdapter {
 /// 定期バックアップの [`yuuka_services::BackupRunner`] を実 [`yuuka_google::GoogleBackupClient`] へ
 /// 橋渡すアダプタ。`services → google` の逆依存を避けるため、両者を知る supervisor 層で注入する
 /// （[`PlaybookRunnerAdapter`] と同思想）。手動 trigger（settings の `BackupPort`）と同一クライアントを
-/// 共有し、`run_backup` は Node `runBackup`（export → zip → Drive アップロード → 世代管理 → last_run 更新）
-/// をそのまま起動する。失敗は [`yuuka_google::GoogleError`] を人間可読な文言へ写す。
+/// 共有するので、同じ利用者の手動と定期は重ならない。失敗は人間可読な文言へ写す。
 struct BackupRunnerAdapter {
     client: Arc<yuuka_google::GoogleBackupClient>,
 }
 
 #[async_trait]
 impl yuuka_services::BackupRunner for BackupRunnerAdapter {
-    async fn run_backup(&self, user_id: &str) -> Result<String, String> {
-        use yuuka_google::BackupPort as _;
-        self.client.run_backup(user_id).await.map_err(|e| match e {
-            yuuka_google::GoogleError::InvalidGrant => {
-                "Google の連携が切れています（本人の再連携が必要です）".to_owned()
+    async fn run_backup(
+        &self,
+        user_id: &str,
+        bot_ids: &[String],
+        at: &jiff::ZonedDateTime,
+    ) -> Result<(), String> {
+        use yuuka_google::{BackupOutcome, GoogleError};
+        match self.client.back_up(user_id, Some(bot_ids), at).await {
+            Ok(BackupOutcome::Finished(report)) if report.failed.is_empty() => Ok(()),
+            Ok(BackupOutcome::Finished(report)) => Err(format!(
+                "{} 個の Bot を送れませんでした（{} 個は完了）",
+                report.failed.len(),
+                report.uploaded
+            )),
+            Ok(BackupOutcome::Continuing | BackupOutcome::AlreadyRunning) => {
+                Err("同じ利用者の手動バックアップが動いています".to_owned())
             }
-            e => format!("{e:?}"),
-        })
+            Err(GoogleError::InvalidGrant) => {
+                Err("Google の連携が切れています（本人の再連携が必要です）".to_owned())
+            }
+            Err(e) => Err(format!("{e:?}")),
+        }
     }
 }
 
