@@ -494,6 +494,8 @@ impl<'a> TodoRepo<'a> {
                     // 空文字は期限クリア（NULL）。変更時は due_reminded をリセット。
                     sets.push("due_date = ?".to_owned());
                     sets.push("due_reminded = 0".to_owned());
+                    sets.push("due_remind_failures = 0".to_owned());
+                    sets.push("due_remind_next_at = NULL".to_owned());
                     vals.push(empty_to_null(due_date));
                 }
                 if let Some(start_date) = input.start_date {

@@ -5,12 +5,15 @@
 //!   2. ToDo 期限リマインド（24 時間以内に迫った未通知 ToDo）
 //!   3. 予定リマインド（Google カレンダー同期予定のイベント前通知）
 //!
-//! 送信失敗はマークせず pending/未通知のまま残し、次 tick で再試行する（§10 復帰と同経路）。
+//! 1・2 の送信失敗はマークせず pending/未通知のまま残し、間隔を延ばしながら（[`RETRY_MINS`]）送り直す。
+//! 使い切ったら Web の受信箱へ入れて終わりにする（[`send_or_retry`]）。3 は、開始時刻を過ぎれば対象から
+//! 外れるので、毎 tick 送り直す。
 //! 逐次 await ループのため Node の `ticking` 多重起動防止は不要（[`crate::schedule::run_cron`]）。
 
 use async_trait::async_trait;
-use yuuka_core::datetime::is_ymd;
-use yuuka_core::{BotId, UserId};
+use jiff::ZonedDateTime;
+use yuuka_core::datetime::{is_ymd, local_to_db_after};
+use yuuka_core::{cron_util, BotId, UserId};
 use yuuka_reminder::cron::DueReminder;
 use yuuka_reminder::repo::ReminderRepo;
 use yuuka_schedule::repo::ScheduleRepo;
@@ -19,7 +22,10 @@ use yuuka_todo::repo::TodoRepo;
 use crate::context::ServiceContext;
 use crate::notifier::{Notification, NotifyTarget};
 use crate::schedule::{CronService, Schedule};
-use yuuka_core::cron_util;
+
+/// 届かないリマインドを送り直すまでの間隔（分）。DM を閉じている・Bot が動いていないなど、すぐには直らない
+/// 理由が多い。
+const RETRY_MINS: [i64; 3] = [1, 5, 30];
 
 /// リマインドエンジンサービス。
 pub struct ReminderService {
@@ -58,6 +64,37 @@ impl CronService for ReminderService {
     }
 }
 
+/// 通知を 1 回送る。済んだら `None`、送り直すならその時刻（DB 形式）を返す（時刻指定と ToDo の期限で共通）。
+///
+/// `failures` は、これまでに続けて失敗した回数。[`RETRY_MINS`] を使い切っても届かなければ、Web の受信箱へ
+/// 入れて済んだことにする（本人はアプリと管理画面で見られる）。
+async fn send_or_retry(
+    ctx: &ServiceContext,
+    notification: Notification,
+    failures: i64,
+) -> Option<String> {
+    if ctx.notifier.send(notification.clone()).await {
+        return None;
+    }
+    let retry_at = |mins| Some(local_to_db_after(&ZonedDateTime::now(), mins));
+    let wait = usize::try_from(failures)
+        .ok()
+        .and_then(|n| RETRY_MINS.get(n));
+    if let Some(mins) = wait {
+        return retry_at(*mins);
+    }
+    let user_id = notification.user_id.clone();
+    if ctx
+        .notifier
+        .send(notification.with_target(NotifyTarget::Web))
+        .await
+    {
+        tracing::warn!(user = %user_id, "⚠️ リマインドが届かないため、Web の受信箱に入れました");
+        return None;
+    }
+    retry_at(RETRY_MINS.last().copied().unwrap_or(1))
+}
+
 /// 1. 時刻指定・繰り返しリマインド（§3.3.2）。
 async fn process_due_reminders(ctx: &ServiceContext) -> Result<(), yuuka_core::DbError> {
     let repo = ReminderRepo::new(&ctx.db);
@@ -71,13 +108,14 @@ async fn process_due_reminders(ctx: &ServiceContext) -> Result<(), yuuka_core::D
         )
         .with_target(target);
 
-        if !ctx.notifier.send(notification).await {
-            // 送信失敗は pending のまま残し次 tick で再試行（§10）。
-            tracing::warn!(id = reminder.id, user = %reminder.user_id, "⚠️ リマインド送信失敗のため再試行します");
-            continue;
-        }
-
-        if let Err(e) = advance_after_send(ctx, &repo, &reminder).await {
+        let saved = match send_or_retry(ctx, notification, reminder.send_failures).await {
+            Some(at) => {
+                tracing::warn!(id = reminder.id, user = %reminder.user_id, at, "⚠️ リマインド送信失敗のため再試行します");
+                repo.retry_later(ctx.cross, reminder.id, at).await
+            }
+            None => advance_after_send(ctx, &repo, &reminder).await,
+        };
+        if let Err(e) = saved {
             tracing::error!(id = reminder.id, error = %e, "❌ リマインド状態更新に失敗");
         }
     }
@@ -91,7 +129,7 @@ async fn advance_after_send(
     reminder: &DueReminder,
 ) -> Result<(), yuuka_core::DbError> {
     match reminder.repeat_rule.as_deref() {
-        Some(rule) => match cron_util::next_reminder_trigger(rule, &jiff::ZonedDateTime::now()) {
+        Some(rule) => match cron_util::next_reminder_trigger(rule, &ZonedDateTime::now()) {
             Some(next) => repo.reschedule_repeat(ctx.cross, reminder.id, next).await,
             // cron 式が壊れている場合は無限再送を防ぐため単発扱い（送信済み）。
             None => {
@@ -146,12 +184,15 @@ async fn process_todo_due(ctx: &ServiceContext) -> Result<(), yuuka_core::DbErro
             BotId::new(todo.bot_id.clone()),
             content,
         );
-        if ctx.notifier.send(notification).await {
-            if let Err(e) = repo.mark_due_reminded(ctx.cross, todo.id).await {
-                tracing::error!(id = todo.id, error = %e, "❌ ToDo 期限通知フラグ更新に失敗");
+        let saved = match send_or_retry(ctx, notification, todo.remind_failures).await {
+            Some(at) => {
+                tracing::warn!(id = todo.id, user = %todo.user_id, at, "⚠️ ToDo 期限リマインド送信失敗のため再試行します");
+                repo.retry_due_reminder_later(ctx.cross, todo.id, at).await
             }
-        } else {
-            tracing::warn!(id = todo.id, user = %todo.user_id, "⚠️ ToDo 期限リマインド送信失敗のため再試行します");
+            None => repo.mark_due_reminded(ctx.cross, todo.id).await,
+        };
+        if let Err(e) = saved {
+            tracing::error!(id = todo.id, error = %e, "❌ ToDo 期限通知の状態更新に失敗");
         }
     }
     Ok(())
@@ -351,37 +392,75 @@ mod tests {
         assert_eq!(status, "sent");
     }
 
+    /// 届かないリマインドと ToDo の期限通知は、同じ規則で間隔を延ばして送り直し、最後は受信箱へ入る。
     #[tokio::test]
-    async fn failed_send_leaves_pending() {
-        let (db, _dir) = seeded_db(&["u"]);
-        db.writer
-            .execute(|conn| {
-                conn.execute(
-                    "INSERT INTO reminders (user_id, bot_id, message, trigger_at, status) \
-                     VALUES ('u','system_default','x','2000-01-01 00:00:00','pending')",
-                    [],
-                )
-                .map_err(map_sqlite)?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-
-        // succeed=false（配信不可）→ pending のまま。
+    async fn undeliverable_notices_back_off_and_end_in_the_inbox() {
+        let (db, dir) = seeded_db(&["u"]);
+        dir.exec(
+            "INSERT INTO reminders (user_id, bot_id, message, trigger_at, status) \
+             VALUES ('u','system_default','薬','2000-01-01 00:00:00','pending'); \
+             INSERT INTO todos (user_id, bot_id, title, due_date) \
+             VALUES ('u','system_default','資料',datetime('now', 'localtime', '+1 hours'));",
+        );
         let rec = Arc::new(RecordingNotifier::new(false));
         let ctx = ctx_with(db, rec.clone());
-        process_due_reminders(&ctx).await.unwrap();
+        let tick = || async {
+            process_due_reminders(&ctx).await.unwrap();
+            process_todo_due(&ctx).await.unwrap();
+        };
+        // 送り直すまでの分数（四捨五入）。
+        let waits = || -> (i64, i64) {
+            let minutes = |column: &str, table: &str| -> i64 {
+                let sql = format!(
+                    "SELECT CAST(round((julianday({column}) - julianday('now', 'localtime')) \
+                       * 1440) AS INTEGER) FROM {table}"
+                );
+                dir.conn().query_row(&sql, [], |r| r.get(0)).unwrap()
+            };
+            (
+                minutes("send_next_at", "reminders"),
+                minutes("due_remind_next_at", "todos"),
+            )
+        };
 
-        let status: String = ctx
-            .db
-            .read
-            .read(|conn| {
-                conn.query_row("SELECT status FROM reminders WHERE id=1", [], |r| r.get(0))
-                    .map_err(map_sqlite)
-            })
-            .await
+        for (attempt, mins) in [(1, 1), (2, 5), (3, 30)] {
+            tick().await;
+            assert_eq!(rec.count(), attempt * 2);
+            assert_eq!(waits(), (mins, mins));
+            // 時刻が来るまでは送り直さない。
+            tick().await;
+            assert_eq!(rec.count(), attempt * 2);
+            dir.exec(
+                "UPDATE reminders SET send_next_at = '2000-01-01 00:00:00'; \
+                 UPDATE todos SET due_remind_next_at = '2000-01-01 00:00:00';",
+            );
+        }
+
+        tick().await;
+        let inbox: Vec<String> = dir
+            .conn()
+            .prepare("SELECT content FROM web_notifications ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(status, "pending");
+        assert_eq!(inbox.len(), 2);
+        assert_eq!(inbox[0], "⏰ リマインド: 薬");
+        assert!(inbox[1].contains("「資料」"));
+        let done: (String, i64) = dir
+            .conn()
+            .query_row(
+                "SELECT r.status, t.due_reminded FROM reminders r, todos t",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(done, ("sent".to_owned(), 1));
+        // 済んだ分は、もう送らない。
+        let sent = rec.count();
+        tick().await;
+        assert_eq!(rec.count(), sent);
     }
 
     #[tokio::test]
