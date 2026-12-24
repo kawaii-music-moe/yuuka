@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { ChatReference } from "@/api";
+import type { IconName } from "@/icons";
 import AppIcon from "./AppIcon.vue";
 
 defineProps<{ reference: ChatReference }>();
-const icons: Record<ChatReference["type"], string> = {
+const icons: Record<ChatReference["type"], IconName> = {
 	todo: "check_circle",
 	calendar: "calendar_month",
 	finance: "account_balance_wallet",

@@ -2,7 +2,11 @@ import { createApp } from "vue";
 import App from "./App.vue";
 import router from "./router";
 import "./styles/base.css";
+import { applyWhenLoaded } from "./utils/deferredStylesheet";
 
+document
+	.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][media="print"]')
+	.forEach(applyWhenLoaded);
 createApp(App).use(router).mount("#app");
 if ("serviceWorker" in navigator) {
 	window.addEventListener("load", () =>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import type { IconName } from "@/icons";
 import {
 	describeEngine,
 	type EngineStatus,
@@ -13,7 +14,7 @@ import UiButton from "../UiButton.vue";
 const props = defineProps<{ status: EngineStatus }>();
 const emit = defineEmits<{ prepare: [] }>();
 
-const icon = computed(() => {
+const icon = computed<IconName>(() => {
 	switch (props.status.kind) {
 		case "checking":
 		case "loading":

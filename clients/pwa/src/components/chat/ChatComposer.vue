@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import type { IconName } from "@/icons";
 import {
 	CHAT_ATTACHMENT_ACCEPT,
 	chatAttachmentError,
 	chatAttachmentSizeError,
+	type MediaKind,
 	mediaKind,
 	type PickedFile,
 	pickFile,
@@ -38,6 +40,13 @@ const emit = defineEmits<{
 
 type Pending = { id: number; file: PickedFile; previewUrl?: string };
 let nextId = 0;
+/** サムネイルを出せない添付に付けるアイコン。 */
+const KIND_ICONS: Record<MediaKind, IconName> = {
+	image: "image",
+	audio: "music_note",
+	video: "movie",
+	file: "description",
+};
 
 const draft = ref("");
 const pending = ref<Pending[]>([]);
@@ -350,7 +359,7 @@ onBeforeUnmount(() => {
     <ul v-if="pending.length" class="pending">
       <li v-for="item in pending" :key="item.id" :title="item.file.original.name">
         <img v-if="item.previewUrl" :src="item.previewUrl" :alt="item.file.original.name" />
-        <span v-else class="file"><AppIcon :name="{ audio: 'music_note', video: 'movie', image: 'image', file: 'description' }[mediaKind(item.file.original.type)]" /><small>{{ item.file.original.name }}</small></span>
+        <span v-else class="file"><AppIcon :name="KIND_ICONS[mediaKind(item.file.original.type)]" /><small>{{ item.file.original.name }}</small></span>
         <button type="button" class="remove" :aria-label="`${item.file.original.name} を外す`" @click="remove(item)"><AppIcon name="close" /></button>
       </li>
     </ul>
