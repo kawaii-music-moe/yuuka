@@ -2,30 +2,27 @@
 //!
 //! Node は `node-cron` で schedule ごとにジョブを登録し発火時に `executePlaybook` を呼ぶ。Rust は
 //! 他 cron サービス（reminder 等）と同じ **EveryMinute tick モデル**で、毎分「有効な全スケジュール」を
-//! 走査し `cron_expression` の次回発火が `last_run_at`（無ければ `created_at`）より後かつ現在以前なら
-//! due とみなして実行する。実行は本人の Gemini キー/データで（[`ServiceContext::playbook_runner`]・
-//! `ChatEngine` へのブリッジは supervisor が注入）。
+//! 走査し `cron_expression` の予定が `due_from` より後に来ていれば実行する（判定は
+//! [`cron_util::latest_due`]・並行の処理は [`for_each_user`]。定期報告と共通）。実行は本人の Gemini
+//! キー/データで（[`ServiceContext::playbook_runner`]・`ChatEngine` へのブリッジは supervisor が注入）。
 //!
-//! **意図的な tick-model 差分**: (1) Node は実行後（成功/失敗いずれも `updateLastRun`）だが、マクロ
-//! 未検出の早期 return では `updateLastRun` しない。tick モデルでこれを踏襲すると `last_run_at` が進まず
-//! 毎分再発火して run が溢れるため、**未検出でも `touch_last_run` する**（無限再実行の回避）。
-//! (2) `run_on_start=false` でも、`is_due` が `last_run_at`（無ければ `created_at`）基準で次回発火を
-//! 評価するため、**ダウンタイム後の復帰直後 最初の EveryMinute tick で取りこぼしを最大 1 回 catch-up
-//! 発火する**（`is_due` は単一 occurrence のみ見るので有界・暴走しない）。Node は node-cron の live tick
-//! のみで catch-up しないため、これは Node との意図的挙動差（復帰時に 1 回だけ多く走りうる）。
+//! **意図的な tick-model 差分**: (1) Node は実行後に `updateLastRun` するが、tick モデルでは途中で止まった
+//! 実行を毎分やり直してしまうため、**実行を始める前に進める**（[`PlaybookRepo::start_run`]。マクロが
+//! 見つからないときも同じ）。(2) サーバーが止まっていた間に過ぎた予定は、**復帰した後の最初の tick で
+//! 1 回だけ実行する**（いくつ過ぎていても 1 回。Node は node-cron の live tick だけで、取り戻さない）。
 
 use async_trait::async_trait;
 use jiff::ZonedDateTime;
-use yuuka_core::datetime::db_to_local;
+use yuuka_core::datetime::{db_to_local, local_to_db};
 use yuuka_core::text::truncate_chars;
-use yuuka_core::{BotId, DbError, UserId, UserScope};
+use yuuka_core::{cron_util, BotId, DbError, UserId, UserScope};
 use yuuka_playbook::cron::DueSchedule;
 use yuuka_playbook::repo::PlaybookRepo;
 
 use crate::context::ServiceContext;
 use crate::notifier::Notification;
+use crate::per_user::for_each_user;
 use crate::schedule::{CronService, Schedule};
-use yuuka_core::cron_util;
 
 /// マクロ定期実行サービス。
 pub struct PlaybookScheduleService;
@@ -41,73 +38,70 @@ impl CronService for PlaybookScheduleService {
     }
 
     fn run_on_start(&self) -> bool {
-        // ダウンタイム中の取りこぼしを一括発火させない（Node は node-cron 登録のみで catch-up 無し）。
+        // 起動した直後は、通知先（Discord など）の準備が済んでいないことがある。止まっていた間の分は、
+        // 次の分の tick が実行する。
         false
     }
 
     async fn tick(&self, ctx: &ServiceContext) {
-        if let Err(e) = process_due_schedules(ctx).await {
+        if let Err(e) = process_due_schedules(ctx, &ZonedDateTime::now()).await {
             tracing::error!(error = %e, "❌ マクロ定期実行の走査でエラー");
         }
     }
 }
 
 /// due な有効スケジュールを走査して実行する。
-async fn process_due_schedules(ctx: &ServiceContext) -> Result<(), DbError> {
-    let repo = PlaybookRepo::new(&ctx.db);
-    let schedules = repo.list_enabled_schedules(ctx.cross).await?;
-    let now = ZonedDateTime::now();
-    for schedule in schedules {
-        if !is_due(&schedule, &now) {
-            continue;
-        }
-        if let Err(e) = execute(ctx, &repo, &schedule).await {
-            // 1 件の DB エラーで tick 全体を止めない（次スケジュール・次 tick で復帰）。
-            tracing::error!(
-                schedule_id = schedule.id,
-                user = %schedule.user_id,
-                error = %e,
-                "❌ マクロ定期実行に失敗"
-            );
-        }
-    }
+async fn process_due_schedules(ctx: &ServiceContext, now: &ZonedDateTime) -> Result<(), DbError> {
+    let mut due = PlaybookRepo::new(&ctx.db)
+        .list_enabled_schedules(ctx.cross)
+        .await?;
+    due.retain(|schedule| is_due(schedule, now));
+
+    let (ctx, started_at) = (ctx.clone(), local_to_db(now));
+    for_each_user(
+        "マクロの定期実行",
+        due,
+        |schedule| schedule.user_id.as_str(),
+        move |schedule| {
+            let (ctx, started_at) = (ctx.clone(), started_at.clone());
+            async move {
+                if let Err(e) = execute(&ctx, &schedule, started_at).await {
+                    tracing::error!(
+                        schedule_id = schedule.id,
+                        user = %schedule.user_id,
+                        error = %e,
+                        "❌ マクロ定期実行に失敗"
+                    );
+                }
+            }
+        },
+    )
+    .await;
     Ok(())
 }
 
-/// `cron_expression` の次回発火が「基準時刻（last_run_at→created_at）より後 かつ 現在以前」か。
-///
-/// 壊れた cron 式（`next_after` が `None`）は due としない（Node `cron.validate` が弾くのと同じ）。
+/// 予定の時刻を過ぎているか。マクロは結果を残す作業なので、遅れても実行する（さかのぼる上限は無い）。
 fn is_due(schedule: &DueSchedule, now: &ZonedDateTime) -> bool {
-    let reference = schedule
-        .last_run_at
-        .as_deref()
-        .and_then(db_to_local)
-        .or_else(|| db_to_local(&schedule.created_at));
-    let Some(reference) = reference else {
+    let Some(from) = db_to_local(&schedule.due_from) else {
         tracing::warn!(
             schedule_id = schedule.id,
             "⚠️ マクロスケジュールの基準時刻を解釈できずスキップ"
         );
         return false;
     };
-    cron_util::next_after(&schedule.cron_expression, &reference).is_some_and(|next| &next <= now)
+    cron_util::latest_due(&schedule.cron_expression, &from, now, None).is_some()
 }
 
-/// 1 件の due スケジュールを実行する（run 記録 → マクロ取得 → 実行 → 確定 → 通知 → last_run 更新）。
+/// 1 件の due スケジュールを実行する（開始の記録 → マクロ取得 → 実行 → 確定 → 通知）。
 async fn execute(
     ctx: &ServiceContext,
-    repo: &PlaybookRepo<'_>,
     schedule: &DueSchedule,
+    started_at: String,
 ) -> Result<(), DbError> {
-    let run_id = repo
-        .record_run_start(
-            ctx.cross,
-            schedule.id,
-            schedule.user_id.clone(),
-            schedule.bot_id.clone(),
-            schedule.playbook_name.clone(),
-        )
-        .await?;
+    let repo = PlaybookRepo::new(&ctx.db);
+    let Some(run_id) = repo.start_run(ctx.cross, schedule, started_at).await? else {
+        return Ok(());
+    };
     tracing::info!(
         playbook = %schedule.playbook_name,
         user = %schedule.user_id,
@@ -118,7 +112,7 @@ async fn execute(
     let bot_id = BotId::new(schedule.bot_id.clone());
     let scope = UserScope::new(user_id.clone(), bot_id.clone());
 
-    // 対象マクロを取得（Node `findPlaybooks(...).find(name)`）。未検出は failed 記録＋last_run 更新。
+    // 対象マクロを取得（Node `findPlaybooks(...).find(name)`）。未検出は failed を記録する。
     let Some(playbook) = repo.get(&scope, schedule.playbook_name.clone()).await? else {
         repo.record_run_finish(
             ctx.cross,
@@ -130,8 +124,6 @@ async fn execute(
             ),
         )
         .await?;
-        // tick モデルの無限再発火を避けるため未検出でも last_run を進める（Node 差分・上記モジュール注記）。
-        repo.touch_last_run(ctx.cross, schedule.id).await?;
         return Ok(());
     };
 
@@ -149,7 +141,6 @@ async fn execute(
         Ok(text) => {
             repo.record_run_finish(ctx.cross, run_id, "success", text.clone())
                 .await?;
-            repo.touch_last_run(ctx.cross, schedule.id).await?;
             // Node: `📋 マクロ「**{title}**」の定期実行が完了しました。\n\n{text.slice(0,1700)}`。
             let content = format!(
                 "📋 マクロ「**{}**」の定期実行が完了しました。\n\n{}",
@@ -162,7 +153,6 @@ async fn execute(
         Err(err) => {
             repo.record_run_finish(ctx.cross, run_id, "failed", err.clone())
                 .await?;
-            repo.touch_last_run(ctx.cross, schedule.id).await?;
             // Node: `⚠️ マクロ「{playbook_name}」の定期実行に失敗しました: {err.slice(0,500)}`。
             let content = format!(
                 "⚠️ マクロ「{}」の定期実行に失敗しました: {}",
@@ -284,7 +274,7 @@ mod tests {
         assert_eq!(status, "success");
         assert_eq!(output, "実行結果です");
 
-        // last_run_at が更新されている。
+        // 前回の実行として記録されている。
         let last: Option<String> = db
             .read
             .read(|conn| {
@@ -318,7 +308,7 @@ mod tests {
             assert!(calls[0].contains("手順1\n手順2"));
         }
 
-        // 冪等性: 同一分内の 2 回目 tick では last_run 前進により due にならず再実行しない。
+        // 冪等性: 同一分内の 2 回目 tick では起点が進んでいるので再実行しない。
         PlaybookScheduleService.tick(&ctx).await;
         assert_eq!(run_count(&db).await, 1);
     }
@@ -347,7 +337,6 @@ mod tests {
 
     #[tokio::test]
     async fn missing_playbook_records_failed_without_running() {
-        // マクロ未検出でも last_run を進める（tick モデルの無限再発火回避）。
         let (db, _dir) = seed(true, false);
         let notifier = Arc::new(RecordingNotifier::new(true));
         let runner = Arc::new(FakeRunner {
@@ -363,6 +352,35 @@ mod tests {
         assert!(output.contains("マクロ「morning」が見つかりませんでした。"));
         // ランナーは呼ばれない。
         assert_eq!(runner.calls.lock().unwrap().len(), 0);
+        // 見つからなくても、同じ予定を毎分やり直さない。
+        PlaybookScheduleService.tick(&ctx).await;
+        assert_eq!(run_count(&db).await, 1);
+    }
+
+    /// 毎回 panic するランナー。
+    struct PanickingRunner;
+
+    #[async_trait]
+    impl PlaybookRunner for PanickingRunner {
+        async fn run_secretary(
+            &self,
+            _bot_id: &BotId,
+            _user_id: &UserId,
+            prompt: String,
+        ) -> Result<String, String> {
+            Ok(prompt.strip_prefix("必ず失敗する").unwrap().to_owned())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_crashing_macro_is_not_retried_every_minute() {
+        let (db, _dir) = seed(true, true);
+        let notifier = Arc::new(RecordingNotifier::new(true));
+        let ctx = ctx_full(db.clone(), notifier, Arc::new(PanickingRunner));
+        let now = ZonedDateTime::now();
+        process_due_schedules(&ctx, &now).await.unwrap();
+        process_due_schedules(&ctx, &now).await.unwrap();
+        assert_eq!(run_count(&db).await, 1);
     }
 
     #[tokio::test]

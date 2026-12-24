@@ -28,6 +28,7 @@ pub mod calendar_sync;
 pub mod context;
 pub mod metrics;
 pub mod notifier;
+pub mod per_user;
 pub mod schedule;
 pub mod turn;
 

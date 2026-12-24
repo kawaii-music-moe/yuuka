@@ -66,6 +66,7 @@ impl DeliveryRunner for NotifierDeliveryRunner {
             self.notifier.as_ref(),
             self.aux_text.as_ref(),
             &report,
+            jiff::ZonedDateTime::now(),
         )
         .await
         {

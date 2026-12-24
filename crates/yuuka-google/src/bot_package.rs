@@ -818,6 +818,17 @@ fn import_into(
         }
     }
 
+    // 6) 定期実行は今から数える（書き出してから取り込むまでに過ぎた予定を、取り込んだ直後に実行しない）。
+    for table in ["periodic_reports", "playbook_schedules"] {
+        tx.execute(
+            &format!(
+                "UPDATE {table} SET due_from = datetime('now', 'localtime') WHERE bot_id = ?1"
+            ),
+            params![new_bot_id],
+        )
+        .map_err(map_sqlite)?;
+    }
+
     Ok(Ok(ImportedBot {
         id: new_bot_id.to_owned(),
         name: bot_name,
@@ -1118,7 +1129,10 @@ mod tests {
                      INSERT INTO message_logs(id,user_id,bot_id,role,content)
                        VALUES(5,'u','b','user','hi'),(6,'guild-member','b','user','yo');
                      INSERT INTO reminders(user_id,bot_id,message,trigger_at,repeat_rule)
-                       VALUES('u','b','often','2999-01-01 09:00:00','* * * * *');",
+                       VALUES('u','b','often','2999-01-01 09:00:00','* * * * *');
+                     INSERT INTO playbook_schedules
+                         (user_id,bot_id,playbook_name,cron_expression,last_run_at,due_from)
+                       VALUES('u','b','daily','0 8 * * *','2020-01-01 08:00:00','2020-01-01 08:00:00');",
                 )
                 .map_err(yuuka_db::map_sqlite)?;
                 Ok(())
@@ -1247,6 +1261,13 @@ mod tests {
                         |r| r.get(0),
                     )
                     .map_err(yuuka_db::map_sqlite)?;
+                let counts_from: String = c
+                    .query_row(
+                        "SELECT due_from FROM playbook_schedules WHERE bot_id='bot_new'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(yuuka_db::map_sqlite)?;
                 Ok((
                     owner,
                     token,
@@ -1255,6 +1276,7 @@ mod tests {
                     child_ok,
                     log_ok,
                     messages,
+                    counts_from,
                 ))
             })
             .await
@@ -1266,6 +1288,10 @@ mod tests {
         assert_eq!(rows.4, 1, "parent_id を付け替える");
         assert_eq!(rows.5, 1, "todo_id を付け替える");
         assert_eq!(rows.6, 2, "ギルドの会話ログも残す");
+        assert!(
+            rows.7.as_str() > "2026",
+            "書き出しから取り込みまでに過ぎた予定は実行しない"
+        );
     }
 
     #[test]

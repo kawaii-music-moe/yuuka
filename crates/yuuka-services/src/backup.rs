@@ -6,7 +6,7 @@
 //! ZIP → Drive アップロード → 世代管理 → `touchBackupLastRun`）を実行する。Rust も同モデルを踏襲する。
 //!
 //! ## スケジュールモデル（定期報告との違い）
-//! 定期報告は per-report cron（`schedule_cron` を毎分 `cron_matches_now` 判定）だが、**backup は
+//! 定期報告は per-report cron（`schedule_cron` を毎分判定）だが、**backup は
 //! per-user cron ではなく固定間隔（`interval_hours`）+ `last_run_at` マーカー**で due 判定する（Node の
 //! `backupTick` はこの間隔差分を見る）。よってスケジュールは固定 [`Schedule::Cron`]`("15 * * * *")`
 //! （毎時 15 分に間隔判定）で、`last_run_at` の更新で冪等性（同一間隔内の二重実行防止）を担保する。

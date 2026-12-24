@@ -256,6 +256,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn enabling_or_retiming_counts_from_now() {
+        let db = seed_db();
+        let repo = PlaybookRepo::new(&db);
+        let user = scope("u");
+        repo.save(&user, new_playbook("daily", "Daily", vec![]))
+            .await
+            .unwrap();
+        let set_long_ago = "UPDATE playbook_schedules SET due_from = '2020-01-01 00:00:00'";
+        let saved = repo
+            .upsert_schedule(&user, new_schedule("daily", "0 8 * * *", true))
+            .await
+            .unwrap()
+            .unwrap();
+
+        // 時刻も有効・無効も変えない保存では、過ぎた予定を失わない。時刻を変えたら、変える前の予定を数えない。
+        for (cron, counts_from_now) in [("0 8 * * *", false), ("30 9 * * *", true)] {
+            db.exec(set_long_ago);
+            repo.upsert_schedule(&user, new_schedule("daily", cron, true))
+                .await
+                .unwrap();
+            assert_eq!(
+                due_from(&repo).await.as_str() > "2026",
+                counts_from_now,
+                "{cron}"
+            );
+        }
+        // 止めていた間の予定も数えない。
+        repo.toggle_schedule(&user, saved.id, false).await.unwrap();
+        db.exec(set_long_ago);
+        repo.toggle_schedule(&user, saved.id, true).await.unwrap();
+        assert!(due_from(&repo).await.as_str() > "2026");
+    }
+
+    async fn due_from(repo: &PlaybookRepo<'_>) -> String {
+        let cross = yuuka_core::CrossUserAccess::for_scheduled_task();
+        let mut schedules = repo.list_enabled_schedules(cross).await.unwrap();
+        schedules.remove(0).due_from
+    }
+
+    #[tokio::test]
     async fn list_schedules_is_user_scoped() {
         let db = seed_db();
         let repo = PlaybookRepo::new(&db);
