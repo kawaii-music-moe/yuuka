@@ -1,6 +1,6 @@
 //! SPA（`dist/public`）静的配信 — Node `serveStaticFile`（`src/server.ts`）と挙動を一致させる。
 //!
-//! - **キャッシュ**（M-3 (a)(b)）: `assets/` 配下のハッシュ資産（`-{8文字以上}.{js|css|…}`）は
+//! - **キャッシュ**（M-3 (a)(b)）: `assets/` 配下のハッシュ資産（`-{8文字のハッシュ}.{js|css|…}`）は
 //!   `immutable` 長期キャッシュ、それ以外（index.html/manifest.json/sw.js/theme-init.js/404.html 等）
 //!   は `no-cache, no-store, must-revalidate`。未存在（404）にも immutable を付けない。
 //! - **未存在の分岐**（M-3 (c)）: **拡張子なし → index.html(200)**（SPA クライアントルーティング）、
@@ -331,17 +331,22 @@ fn inject_site_verification(bytes: Vec<u8>, meta: Option<&str>) -> Vec<u8> {
     }
 }
 
-/// Node `isHashedAsset`（`server.ts`）の写像: `/assets/` 配下 かつ ファイル名末尾が
-/// `-{8文字以上の [A-Za-z0-9_-]}.{js|css|woff|woff2|png|jpg|jpeg|svg|webp|wasm}`（`wasm` は PWA の
-/// 音声チャットが読む onnxruntime-web 本体・25 MB 級なので毎回取り直さない）。
+/// Vite が出力名に付けるハッシュの長さ（`[hash]` の既定）。
+const ASSET_HASH_LEN: usize = 8;
+
+/// Vite の出力名 `<名前>-<ハッシュ>.<拡張子>` か（`/assets/` 配下だけ）。中身が変われば名前も変わるので、
+/// 長期キャッシュを付けてよい。`wasm` は PWA の音声チャットが読む onnxruntime-web 本体（25 MB 級）。
 ///
-/// 「最初の `-`」起点で判定するのは Node 正規表現 `-[A-Za-z0-9_-]{8,}\.ext$` の貪欲マッチ
-/// （charset に `-` を含む）と一致させるため。
+/// 名前の側に `-` や `.` が入り（`ort-wasm-simd-threaded.asyncify-BJtBjfiH.wasm`）、ハッシュにも `-` と `_` が
+/// 入るので、区切りの `-` は探さず、末尾の [`ASSET_HASH_LEN`] 文字とその直前で見分ける。
+///
+/// 大文字も数字も無いもの（`foo-language.js`）は、ただの単語とみなす。中身が変わっても名前が変わらない
+/// ファイルに付けると、古い中身が 1 年残るため。本物のハッシュがこうなるのは約 0.1% で、そのときは
+/// 毎回取り直すだけで済む。
 fn is_hashed_asset(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/assets/") else {
         return false;
     };
-    // 末尾セグメント（ファイル名）で判定（Node 正規表現は `$` アンカー）。
     let name = rest.rsplit('/').next().unwrap_or(rest);
     let Some((stem, ext)) = name.rsplit_once('.') else {
         return false;
@@ -352,16 +357,20 @@ fn is_hashed_asset(path: &str) -> bool {
     ) {
         return false;
     }
-    let Some(dash) = stem.find('-') else {
+    let Some((prefix, hash)) = stem
+        .len()
+        .checked_sub(ASSET_HASH_LEN)
+        .and_then(|at| stem.split_at_checked(at))
+    else {
         return false;
     };
-    let Some(hash) = stem.get(dash + 1..) else {
-        return false;
-    };
-    hash.len() >= 8
+    prefix.ends_with('-')
         && hash
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && hash
+            .bytes()
+            .any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
 /// PWA のシェルを返すパス。`clients/pwa/src/routes.ts` の画面とすべて一致させる（漏れると、その画面を
@@ -603,7 +612,7 @@ async fn serve_android(dist: &Path, req: Request) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::mount_static;
+    use super::{is_hashed_asset, mount_static};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::get;
@@ -620,7 +629,7 @@ mod tests {
         fs::create_dir_all(dir.path().join("assets")).expect("assets dir");
         // 実 Vite 相当の 8 文字ハッシュ。
         fs::write(dir.path().join("assets/app-BIDAdKj3.js"), "console.log(1)").expect("hashed");
-        // 6 文字（Node 正規表現 {8,} に一致しない境界ケース）。
+        // 6 文字（ハッシュの長さに足りない）。
         fs::write(dir.path().join("assets/app-abc123.js"), "console.log(2)").expect("short");
         dir
     }
@@ -646,6 +655,32 @@ mod tests {
             .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
     }
 
+    #[test]
+    fn hashed_asset_is_judged_by_the_trailing_hash() {
+        for name in [
+            "app-BIDAdKj3.js",
+            "ort-wasm-simd-threaded.asyncify-BJtBjfiH.wasm",
+            "ChatMessageItem.vue_vue_type_script_setup_true_lang-Dq3xYz1a.js",
+            // ハッシュ自体に `-` と `_` が入ることがある。
+            "index-a-B_c1-d.css",
+        ] {
+            assert!(is_hashed_asset(&format!("/assets/{name}")), "{name}");
+        }
+        for name in [
+            "foo-bar.js",
+            "foo-language.js",
+            "foo-my-panel.js",
+            "app-abc123.js",
+            "BIDAdKj3.js",
+            "app-BIDAdKj3.html",
+            "app-BIDAdKj3",
+            "app-ハッシュABCD.js",
+        ] {
+            assert!(!is_hashed_asset(&format!("/assets/{name}")), "{name}");
+        }
+        assert!(!is_hashed_asset("/icons/app-BIDAdKj3.svg"));
+    }
+
     #[tokio::test]
     async fn hashed_asset_gets_immutable_cache() {
         let dir = dist();
@@ -659,7 +694,6 @@ mod tests {
 
     #[tokio::test]
     async fn short_hash_asset_is_not_immutable() {
-        // 6 文字ハッシュは Node 正規表現 {8,} に一致しない → no-cache（境界の凍結）。
         let dir = dist();
         let resp = get_resp(dir.path(), "/manage/assets/app-abc123.js").await;
         assert_eq!(resp.status(), StatusCode::OK);
@@ -1049,15 +1083,21 @@ mod pwa_tests {
     }
 
     #[tokio::test]
-    async fn pwa_assets_hashed_file_is_immutable() {
+    async fn pwa_assets_hashed_files_are_immutable() {
         let pwa = pwa_dist();
         let admin = admin_dist();
-        let resp = get_resp(pwa.path(), admin.path(), "/assets/app-BIDAdKj3.js").await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(
-            cache_control(&resp).as_deref(),
-            Some("public, max-age=31536000, immutable")
-        );
+        // 音声の WASM（25 MB）。Service Worker は扱わず、ブラウザの HTTP キャッシュだけが頼り。
+        let wasm = "assets/ort-wasm-simd-threaded.asyncify-BJtBjfiH.wasm";
+        fs::write(pwa.path().join(wasm), "\0asm").expect("wasm");
+        for uri in ["/assets/app-BIDAdKj3.js", &format!("/{wasm}")] {
+            let resp = get_resp(pwa.path(), admin.path(), uri).await;
+            assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+            assert_eq!(
+                cache_control(&resp).as_deref(),
+                Some("public, max-age=31536000, immutable"),
+                "uri={uri}"
+            );
+        }
     }
 
     #[tokio::test]

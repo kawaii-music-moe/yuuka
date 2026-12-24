@@ -84,8 +84,8 @@ function strategyFor(url, method, mode, origin) {
 		return "bypass";
 	if (mode === "navigate") return "navigate";
 	// 音声合成の WASM（onnxruntime・約 25 MB）は Cache Storage に入れず、ブラウザの HTTP キャッシュに
-	// 任せる（サーバーはハッシュ付き資産に immutable を付けている）。Cache Storage に入れると
-	// デプロイのたびに丸ごと複製され、容量を圧迫する。
+	// 任せる。名前にハッシュが付くので、サーバーが immutable を付けて返す（static_files.rs の
+	// is_hashed_asset）。Cache Storage に入れるとデプロイのたびに丸ごと複製され、容量を圧迫する。
 	if (pathname.endsWith(".wasm")) return "bypass";
 	if (isHashedAsset(pathname)) return "cache-first";
 	return "stale-while-revalidate";
