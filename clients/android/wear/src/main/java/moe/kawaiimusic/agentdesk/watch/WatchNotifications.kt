@@ -26,7 +26,10 @@ object WatchNotifications {
     private const val ID_REPLY = 2
     private const val ID_ERROR = 3
 
-    /** 通知を出す PendingIntent の共通のフラグ。 */
+    /**
+     * 通知を出す PendingIntent の共通のフラグ。extras だけが違うものは同じ PendingIntent とみなされるので、
+     * 前のアラームの情報が残らないよう、いつも新しい中身に入れ替える。
+     */
     const val PENDING_FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
     fun ensureChannels(context: Context) {
@@ -96,12 +99,14 @@ object WatchNotifications {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
+            // アプリが終了していて片付けられないときも、利用者が消せない通知を残さない。
+            .setTimeoutAfter(ALARM_LIMIT_MS)
             .setFullScreenIntent(
                 PendingIntent.getActivity(context, 0, AlarmActivity.intent(context, alarm), PENDING_FLAGS),
                 true,
             )
-            .addAction(0, "停止", AlarmActionReceiver.pending(context, AlarmAction.Dismiss))
-            .addAction(0, "スヌーズ", AlarmActionReceiver.pending(context, AlarmAction.Snooze))
+            .addAction(0, "停止", AlarmActionReceiver.pending(context, AlarmAction.Dismiss, alarm))
+            .addAction(0, "スヌーズ", AlarmActionReceiver.pending(context, AlarmAction.Snooze, alarm))
             .build()
 
     private fun canPost(context: Context): Boolean =

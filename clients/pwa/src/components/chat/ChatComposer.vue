@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import type { IconName } from "@/icons";
 import {
 	CHAT_ATTACHMENT_ACCEPT,
 	chatAttachmentError,
+	chatAttachmentSizeError,
+	type MediaKind,
 	mediaKind,
+	type PickedFile,
+	pickFile,
 } from "@/utils/chatAttachments";
 import { ChatReplySpeaker } from "@/voice/chatSpeaker";
 import {
@@ -29,12 +34,19 @@ const props = defineProps<{
 	latestReply?: { id: string; role: "user" | "agent"; content: string };
 }>();
 const emit = defineEmits<{
-	send: [payload: { content: string; files: File[] }];
+	send: [payload: { content: string; files: PickedFile[] }];
 	stop: [];
 }>();
 
-type Pending = { id: number; file: File; previewUrl?: string };
+type Pending = { id: number; file: PickedFile; previewUrl?: string };
 let nextId = 0;
+/** サムネイルを出せない添付に付けるアイコン。 */
+const KIND_ICONS: Record<MediaKind, IconName> = {
+	image: "image",
+	audio: "music_note",
+	video: "movie",
+	file: "description",
+};
 
 const draft = ref("");
 const pending = ref<Pending[]>([]);
@@ -250,29 +262,40 @@ watch(draft, async () => {
 	el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_HEIGHT)}px`;
 });
 
-function toPending(file: File): Pending {
+function toPending(file: PickedFile): Pending {
+	const { original } = file;
 	return {
 		id: nextId++,
 		file,
 		previewUrl:
-			mediaKind(file.type) === "image" ? URL.createObjectURL(file) : undefined,
+			mediaKind(original.type) === "image"
+				? URL.createObjectURL(original)
+				: undefined,
 	};
 }
 function release(item: Pending) {
 	if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
 }
 
-function addFiles(files: File[]) {
-	const message = chatAttachmentError(
-		pending.value.map((item) => item.file),
-		files,
-	);
+async function addFiles(files: File[]) {
+	const message = chatAttachmentError(pending.value.length, files);
 	if (message) {
 		error.value = message;
 		return;
 	}
 	error.value = "";
-	pending.value.push(...files.map(toPending));
+	const added = pending.value.length;
+	pending.value.push(...files.map((file) => toPending(pickFile(file))));
+	// 大きさは縮小が終わるまで決まらない。超えていたら、今回選んだ分を外す。
+	const items: Pending[] = [...pending.value];
+	const prepared = await Promise.all(items.map((item) => item.file.prepared));
+	const sizeError = chatAttachmentSizeError(
+		// 待っている間に外したものと送ったものは数えない。
+		prepared.filter((_, index) => pending.value.includes(items[index])),
+	);
+	if (!sizeError) return;
+	items.slice(added).forEach(remove);
+	error.value = sizeError;
 }
 function handlePick(event: Event) {
 	const target = event.target as HTMLInputElement;
@@ -313,7 +336,7 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 defineExpose({
-	restore(content: string, files: File[]) {
+	restore(content: string, files: PickedFile[]) {
 		draft.value = content;
 		pending.value = files.map(toPending);
 	},
@@ -334,10 +357,10 @@ onBeforeUnmount(() => {
 <template>
   <form class="composer" @submit.prevent="submit">
     <ul v-if="pending.length" class="pending">
-      <li v-for="item in pending" :key="item.id" :title="item.file.name">
-        <img v-if="item.previewUrl" :src="item.previewUrl" :alt="item.file.name" />
-        <span v-else class="file"><AppIcon :name="{ audio: 'music_note', video: 'movie', image: 'image', file: 'description' }[mediaKind(item.file.type)]" /><small>{{ item.file.name }}</small></span>
-        <button type="button" class="remove" :aria-label="`${item.file.name} を外す`" @click="remove(item)"><AppIcon name="close" /></button>
+      <li v-for="item in pending" :key="item.id" :title="item.file.original.name">
+        <img v-if="item.previewUrl" :src="item.previewUrl" :alt="item.file.original.name" />
+        <span v-else class="file"><AppIcon :name="KIND_ICONS[mediaKind(item.file.original.type)]" /><small>{{ item.file.original.name }}</small></span>
+        <button type="button" class="remove" :aria-label="`${item.file.original.name} を外す`" @click="remove(item)"><AppIcon name="close" /></button>
       </li>
     </ul>
     <p v-if="error" class="composer-error" role="alert">{{ error }}</p>

@@ -80,6 +80,11 @@ VITE_API_TARGET=http://localhost:8787 VITE_PWA_DEV_SERVER=http://localhost:5173 
 - リマインドや定期報告などの通知は「お知らせ」としてチャットに並びます（エージェントの返信とは扱いません）。
 - 入力欄のマイクで音声入力し、長押しでハンズフリー（聞き取り → 送信 → 返事の読み上げの繰り返し）になります（`src/voice/`）。読み上げは選択中のエージェントの声を使い、声は管理画面の Bot設定 › 声 で作ります。「音声で話す」画面（`/voice`）は残していますが、メニューには出していません。
 
+## 画面とアイコンの追加
+
+- 画面は `src/routes.ts` に足します。URL を直接開いても表示されるよう、サーバーの一覧（`crates/yuuka-web/src/static_files.rs` の `PWA_SHELL_ROUTES`）にも同じパスを足してください。食い違うとテストが失敗します。
+- アイコン（Material Symbols）は `src/icons.ts` の一覧に足します。フォントはこの一覧にあるものだけを読み込み、一覧に無い名前は型検査で止まります。
+
 ## Service Worker
 
 `public/sw.js` はハッシュ付きの `/assets/` を cache-first、manifest とアイコンを stale-while-revalidate で扱い、画面の HTML は常にネットワークを優先します。キャッシュ名には本番ビルド時に Vite プラグインが求めたビルド ID が入り、新しいビルドが有効になると古いキャッシュを消します。`.wasm` は Cache Storage に入れません。
@@ -88,7 +93,7 @@ VITE_API_TARGET=http://localhost:8787 VITE_PWA_DEV_SERVER=http://localhost:5173 
 
 ## ビルドと配信
 
-repo ルートで `pnpm build:pwa` を実行すると、`clients/pwa` をビルド（依存が無ければ `npm ci` を先に実行）し、出力を `dist/public/pwa` へ配置します。バックエンドは `dist/public/pwa` があれば PWA を `/` で配信します（`crates/yuuka-supervisor/src/main.rs`）。本番は `deploy/prod/deploy-develop.sh` が同じ場所へ配置します。
+repo ルートで `pnpm build:pwa` を実行すると、`clients/pwa` をビルド（依存が無ければ `npm ci` を先に実行）し、出力を `dist/public/pwa` へ配置します。`assets/` には圧縮したもの（`.br`・`.gz`）も並べ（`scripts/precompress.mjs`）、サーバーがブラウザに合わせて返します。バックエンドは `dist/public/pwa` があれば PWA を `/` で配信します（`crates/yuuka-supervisor/src/main.rs`）。本番は `deploy/prod/deploy-develop.sh` が同じ場所へ配置します。
 
 ## Android アプリ
 

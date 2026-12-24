@@ -41,6 +41,11 @@ class WearCodecTest {
             WearCodec.encodeText(PhoneStatus.serializer(), PhoneStatus(loggedIn = true, agentName = "ユウカ")),
         )
         assertEquals("""{"loggedIn":false}""", WearCodec.encodeText(PhoneStatus.serializer(), PhoneStatus(loggedIn = false)))
+        // 後から足した項目は、使うときだけ送る（知らない前の版は無視する）。
+        assertEquals(
+            """{"loggedIn":true,"agentUnknown":true}""",
+            WearCodec.encodeText(PhoneStatus.serializer(), PhoneStatus(loggedIn = true, agentUnknown = true)),
+        )
         assertEquals(
             """{"id":3,"time":"07:00","label":"","vibrate":true,"snoozeMinutes":10}""",
             WearCodec.encodeText(WatchAlarm.serializer(), WatchAlarm(3, "07:00", "", true, 10)),

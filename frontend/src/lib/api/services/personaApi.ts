@@ -36,7 +36,7 @@ export const personaApi = {
 	publish: (id: number, isPublic: boolean) =>
 		api.post<ApiResponse>("/api/personas/publish", { id, isPublic }, BOT),
 
-	/** GET /api/personas/marketplace — 公開ペルソナ一覧 */
+	/** GET /api/personas/marketplace — 公開ペルソナ一覧（本文は先頭と文字数だけ） */
 	marketplace: () =>
 		api.get<PersonaMarketplaceResponse>("/api/personas/marketplace", USER),
 	/** GET /api/personas/marketplace/:id — 公開ペルソナ全文（インポート判断用） */

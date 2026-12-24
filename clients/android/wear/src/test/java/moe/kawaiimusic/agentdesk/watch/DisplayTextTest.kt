@@ -1,6 +1,5 @@
 package moe.kawaiimusic.agentdesk.watch
 
-import moe.kawaiimusic.agentdesk.wear.PhoneStatus
 import moe.kawaiimusic.agentdesk.wear.WatchAlarm
 import moe.kawaiimusic.agentdesk.wear.WatchChatStatus
 import org.junit.Assert.assertEquals
@@ -28,15 +27,5 @@ class DisplayTextTest {
     fun fallsBackToDefaultFailureMessage() {
         assertEquals("送れませんでした。", WatchChatStatus("r1", WatchChatStatus.ERROR).failureMessage)
         assertEquals("ログインしてください", WatchChatStatus("r1", WatchChatStatus.ERROR, "ログインしてください").failureMessage)
-    }
-
-    @Test
-    fun describesPhoneStatus() {
-        val ready = PhoneStatus(loggedIn = true, agentName = "ユウカ")
-        assertEquals("ユウカ", phoneStatusText(ready, unreachable = false))
-        assertEquals("スマホが見つかりません", phoneStatusText(ready, unreachable = true))
-        assertEquals("スマホに確認しています…", phoneStatusText(null, unreachable = false))
-        assertEquals("スマホのアプリでログインしてください", phoneStatusText(PhoneStatus(loggedIn = false), unreachable = false))
-        assertEquals("エージェントが選ばれていません", phoneStatusText(PhoneStatus(loggedIn = true), unreachable = false))
     }
 }

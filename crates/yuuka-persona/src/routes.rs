@@ -26,7 +26,9 @@ use yuuka_web::error::{bad_request, forbidden, not_found, status_json};
 use yuuka_web::response::{json_ok, ok_message, outcome_message};
 use yuuka_web::{resolve_scope, ApiError, AppState, AuthenticatedUser, Db, ScopedJson};
 
-use crate::dto::{Persona, PersonaData, PersonaListData, SavePersona, PERSONA_MAX_LENGTH};
+use crate::dto::{
+    prompt_length, Persona, PersonaData, PersonaListData, SavePersona, PERSONA_MAX_LENGTH,
+};
 use crate::repo::PersonaRepo;
 
 #[derive(Debug, Deserialize)]
@@ -85,9 +87,7 @@ async fn save(
             "name is required".to_owned(),
         )));
     }
-    // Node は `prompt.length`（UTF-16 code unit 数）で判定する。`chars().count()`
-    // だと非BMP文字（絵文字等）を過小評価し過剰許容になるため、UTF-16 単位で数える。
-    if input.prompt.encode_utf16().count() > PERSONA_MAX_LENGTH {
+    if prompt_length(&input.prompt) > PERSONA_MAX_LENGTH {
         return Err(ApiError(WebError::Validation(format!(
             "prompt exceeds {PERSONA_MAX_LENGTH} chars"
         ))));
@@ -119,7 +119,7 @@ async fn delete(
 
 // ─── マーケットプレイス（公開ペルソナの閲覧・auth:user だが owner を跨ぐ公開読み取り） ──────
 
-/// 公開ペルソナ一覧（Node `GET /api/personas/marketplace`＝`{success, personas}`）。
+/// 公開ペルソナ一覧（`GET /api/personas/marketplace`＝`{success, personas}`）。本文は先頭と長さだけを返す。
 /// `_user` は auth ゲートのためだけに取る（owner スコープはかけない＝全公開ペルソナを見せる）。
 async fn marketplace_list(
     _user: AuthenticatedUser,

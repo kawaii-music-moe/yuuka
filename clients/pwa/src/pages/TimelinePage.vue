@@ -18,7 +18,7 @@ import UiDialog from "@/components/UiDialog.vue";
 import { useAsyncState } from "@/composables/useAsyncState";
 import { openDatePicker } from "@/utils/datePicker";
 import { localDateKey } from "@/utils/format";
-import { encodeForUpload } from "@/utils/media";
+import { readAsBase64, shrinkForUpload } from "@/utils/media";
 import {
 	planTimeRange,
 	planTypeIcon,
@@ -132,14 +132,13 @@ const savePlan = (plan: TimelinePlanInput) =>
 async function sendRecord(form: TimelineRecordForm) {
 	if (form.kind === "media") {
 		// 写真は送る前に縮小する（描画できない形式・動画はそのまま）。
-		const { base64, mimeType } = await encodeForUpload(
-			form.file,
-			form.file.type.startsWith("image/"),
-		);
+		const file = form.file.type.startsWith("image/")
+			? await shrinkForUpload(form.file)
+			: form.file;
 		await agentGateway.uploadTimelineMedia({
 			date: day.value,
-			base64,
-			mimeType,
+			base64: await readAsBase64(file),
+			mimeType: file.type,
 			title: form.title || undefined,
 			location: form.location || undefined,
 		});

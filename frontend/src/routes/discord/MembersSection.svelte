@@ -4,11 +4,7 @@
 import { botAttributeApi } from "$lib/api/services";
 import { confirmDialog, Select } from "$lib/components/ui";
 import { pushToast } from "$lib/stores/toast";
-import type {
-	AssistantGuild,
-	AssistantMember,
-	GuildOptionItem,
-} from "../config/configTypes";
+import type { AssistantGuild, AssistantMember } from "../config/configTypes";
 import { guildLabel, guildOptions } from "../config/configTypes";
 import AddButton from "./AddButton.svelte";
 import DeleteButton from "./DeleteButton.svelte";
@@ -18,8 +14,7 @@ import {
 	NO_GUILD_MESSAGE,
 	submitListChange,
 } from "./discordUtils";
-import { loadGuildOptions } from "./guildOptionsCache";
-import OptionCombobox from "./OptionCombobox.svelte";
+import GuildOptionInput from "./GuildOptionInput.svelte";
 
 interface Props {
 	botId: string;
@@ -31,39 +26,11 @@ let { botId, guilds, members, onchanged }: Props = $props();
 
 let selectedGuild = $state("");
 let memberInput = $state("");
-let memberOptions = $state<GuildOptionItem[]>([]);
-let available = $state(true);
 
-// guilds が来たら既定の選択ギルドを合わせ、候補を読み込む。
+// guilds が来たら既定の選択ギルドを合わせる。
 $effect(() => {
 	selectedGuild = ensureGuildSelected(guilds, selectedGuild);
 });
-
-// 選択ギルド変更でメンバー候補を取得（bot 未起動時は手入力に誘導）。
-$effect(() => {
-	const gid = selectedGuild;
-	if (!gid) {
-		memberOptions = [];
-		return;
-	}
-	void loadOptions(gid);
-});
-
-async function loadOptions(guildId: string) {
-	try {
-		const res = await loadGuildOptions(botId, guildId);
-		if (!res.success) {
-			memberOptions = [];
-			available = false;
-			return;
-		}
-		available = res.available ?? true;
-		memberOptions = res.members ?? [];
-	} catch {
-		memberOptions = [];
-		available = false;
-	}
-}
 
 async function add() {
 	const guildId = selectedGuild;
@@ -133,12 +100,12 @@ async function remove(m: AssistantMember, shift: boolean) {
 					bind:value={selectedGuild}
 				/>
 				<span class="divider" aria-hidden="true"></span>
-				<OptionCombobox
-					options={memberOptions.filter(
-						(o) => !members.some((m) => m.guild_id === selectedGuild && m.user_id === o.id),
-					)}
+				<GuildOptionInput
+					kind="members"
+					{botId}
+					guildId={selectedGuild}
 					bind:value={memberInput}
-					placeholder={available ? "メンバー名 または ユーザーID" : "ユーザーID（数字）"}
+					exclude={members.filter((m) => m.guild_id === selectedGuild).map((m) => m.user_id)}
 				/>
 			</div>
 			<AddButton onclick={add} disabled={!memberInput.trim()} icon="person_add" title="メンバーを追加" />

@@ -1,4 +1,4 @@
-import { encodeForUpload } from "./media";
+import { readAsBase64, shrinkForUpload } from "./media";
 
 /** サーバーへ送るレシート画像（base64 本体と MIME）。 */
 export type ReceiptImage = { imageBase64: string; mimeType: string };
@@ -18,6 +18,6 @@ export const RECEIPT_MIME_TYPES = [
 export async function prepareReceiptImage(file: File): Promise<ReceiptImage> {
 	// スマホのカメラ写真は数 MB になり、base64 化するとリクエスト上限（10MB）を超えうる。
 	// OCR に十分な解像度まで縮めて JPEG で送る。
-	const { base64, mimeType } = await encodeForUpload(file, true);
-	return { imageBase64: base64, mimeType };
+	const image = await shrinkForUpload(file);
+	return { imageBase64: await readAsBase64(image), mimeType: image.type };
 }

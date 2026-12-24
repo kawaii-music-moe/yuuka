@@ -16,7 +16,7 @@
 		"dev:stop": "bash scripts/dev-ops.sh stop",
 		"dev:logs": "bash scripts/dev-ops.sh logs",
 		"dev:logs:vite": "bash scripts/dev-ops.sh logs-vite",
-		"build:front": "vite build --config frontend/vite.config.ts",
+		"build:front": "vite build --config frontend/vite.config.ts && node scripts/precompress.mjs dist/public/assets",
 		"typecheck:front": "svelte-check --tsconfig frontend/tsconfig.json",
 		"test:front": "vitest run --config frontend/vitest.config.ts",
 		"dev:client:mock": "node scripts/dev-client-mock.mjs",
@@ -31,7 +31,7 @@
 		"lint:fix": "biome check --write .",
 		"check": "pnpm typecheck:front && pnpm lint",
 		"dev:admin": "vite --config frontend/vite.config.ts",
-		"test:dev": "node --test scripts/dev.test.mjs scripts/release.test.mjs"
+		"test:dev": "node --test scripts/dev.test.mjs scripts/precompress.test.mjs scripts/release.test.mjs"
 	},
 	"dependencies": {
 		"@modelcontextprotocol/client": "2.4.0",

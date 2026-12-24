@@ -24,7 +24,7 @@ let {
 </script>
 
 <div class="table-responsive">
-	<table class="expense-table admin-table-full">
+	<table class="data-table admin-table">
 		<thead>
 			<tr>
 				{#each headers as header (header)}
@@ -35,7 +35,7 @@ let {
 		</thead>
 		<tbody>
 			{#if empty}
-				<tr><td colspan={headers.length + 1} class="admin-empty">{emptyText}</td></tr>
+				<tr><td colspan={headers.length + 1} class="table-empty">{emptyText}</td></tr>
 			{:else}
 				{@render children()}
 			{/if}
@@ -44,24 +44,15 @@ let {
 </div>
 
 <style>
-	.admin-table-full {
-		width: 100%;
-	}
 	.admin-th-actions {
 		text-align: right;
 	}
-	.admin-empty {
-		text-align: center;
-		padding: 20px;
-		color: var(--color-zinc-muted);
-		font-size: 0.8rem;
-	}
 	/* 行は呼び出し側のマークアップなので :global で当てる */
-	.admin-table-full :global(.admin-td-date) {
+	.admin-table :global(.admin-td-date) {
 		font-size: 0.8rem;
 		color: var(--color-zinc-muted);
 	}
-	.admin-table-full :global(.admin-td-actions) {
+	.admin-table :global(.admin-td-actions) {
 		text-align: right;
 	}
 </style>

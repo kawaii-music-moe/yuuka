@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { RouterLink } from "vue-router";
+import type { IconName } from "../icons";
 import AppIcon from "./AppIcon.vue";
 
 // `href` は静的ファイル（APK など）へのダウンロードリンク。`to` はアプリ内の遷移。
@@ -8,7 +9,7 @@ withDefaults(
 		variant?: "primary" | "secondary" | "text";
 		to?: string;
 		href?: string;
-		icon?: string;
+		icon?: IconName;
 		type?: "button" | "submit";
 		disabled?: boolean;
 	}>(),

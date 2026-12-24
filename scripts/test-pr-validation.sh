@@ -94,6 +94,7 @@ expect_detect() {
 all='rust deny schema frontend lint pwa dev'
 expect_scopes '' clients/android/wear/src/main/A.kt docs/guide/a.md README.md
 expect_scopes 'rust' crates/yuuka-web/src/lib.rs
+expect_scopes 'rust pwa' crates/yuuka-web/src/static_files.rs
 expect_scopes 'rust' clients/desktop/Cargo.lock
 expect_scopes 'rust lint' crates/yuuka-mcp/src/sandbox.html
 expect_scopes 'rust schema' crates/yuuka-db/migrations/V99__a.sql

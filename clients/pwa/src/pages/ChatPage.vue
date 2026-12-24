@@ -18,7 +18,7 @@ import ChatComposer from "@/components/chat/ChatComposer.vue";
 import ChatMessageItem from "@/components/chat/ChatMessageItem.vue";
 import PageState from "@/components/PageState.vue";
 import { useAsyncState } from "@/composables/useAsyncState";
-import { prepareChatAttachment } from "@/utils/chatAttachments";
+import { encodeChatAttachment, type PickedFile } from "@/utils/chatAttachments";
 import {
 	describeChatActivity,
 	describeChatError,
@@ -42,7 +42,7 @@ const slow = ref(false);
 // 停止ボタンを押してから、取り消しが届くまで。
 const stopping = ref(false);
 // 直前に送った本文と添付（取り消したら入力欄へ戻して、直して送り直せるようにする）。
-let lastSent: { content: string; files: File[] } | undefined;
+let lastSent: { content: string; files: PickedFile[] } | undefined;
 // 応答待ちの進行状況（「〇〇が入力中...」「〇〇が△△を呼び出し中...」）。
 const activity = ref<ChatActivity>();
 const typingLabel = computed(() =>
@@ -200,15 +200,21 @@ function revokeLocalUrls(urls: Iterable<string> = localUrls) {
 		localUrls.delete(url);
 	}
 }
-async function send({ content, files }: { content: string; files: File[] }) {
+async function send(payload: { content: string; files: PickedFile[] }) {
 	if (sending.value) return;
 	error.value = "";
-	lastSent = { content, files };
+	lastSent = payload;
+	const { content, files } = payload;
 	// 送信中の自分の発言は、添付をこの端末のファイルのまま（object URL で）表示しておく。
-	const localFiles = files.map((file, index) => {
-		const url = URL.createObjectURL(file);
+	const localFiles = files.map(({ original }, index) => {
+		const url = URL.createObjectURL(original);
 		localUrls.add(url);
-		return { id: `local-${index}`, name: file.name, mimeType: file.type, url };
+		return {
+			id: `local-${index}`,
+			name: original.name,
+			mimeType: original.type,
+			url,
+		};
 	});
 	const local: ChatMessage = {
 		id: `local-${Date.now()}`,
@@ -220,7 +226,7 @@ async function send({ content, files }: { content: string; files: File[] }) {
 	messages.value.push(local);
 	await scrollToLatest();
 	try {
-		const attachments = await Promise.all(files.map(prepareChatAttachment));
+		const attachments = await Promise.all(files.map(encodeChatAttachment));
 		await awaitReply((options) =>
 			agentGateway.sendChatMessage(content, attachments, options),
 		);

@@ -2,7 +2,7 @@
 // ─────────────────────────────────────────────────────────────────────────
 // 人格（Bot設定 › このBot。旧 app.js persona 系 + index.html #tab-personas を移植）。
 //   - マイペルソナ一覧（適用中ID をハイライト）: GET /api/personas
-//   - マーケットプレイス一覧: GET /api/personas/marketplace
+//   - マーケットプレイス一覧: PersonaAddModal が、開いたときに取る
 //   - 全文プレビュー: GET /api/personas/marketplace/:id → プレビューモーダル
 //   - 作成/編集/削除/適用/公開/インポート
 //   - 危険な操作: 会話履歴のクリア（再構成で旧 統合管理 › Bot ヘルスから移した）
@@ -30,7 +30,6 @@ import PersonaPreviewModal from "./personas/PersonaPreviewModal.svelte";
 let personas = $state<PersonaRecord[]>([]);
 let activePersonaId = $state<number | null>(null);
 let maxLength = $state(20000);
-let marketplace = $state<PublicPersonaView[]>([]);
 
 // 追加モーダル（自分で作成 / マーケットから追加）
 let addOpen = $state(false);
@@ -60,30 +59,11 @@ async function loadPersonas() {
 	);
 }
 
-async function loadMarketplace() {
-	await loadMarketplaceRequest.run(
-		async () => await personaApi.marketplace(),
-		(res) => {
-			marketplace = res.personas ?? [];
-		},
-		(e) => {
-			toastError(e);
-			marketplace = [];
-		},
-	);
-}
-
 // activeBot（適用中ID が Bot 単位）変更で再取得。
 $effect(() => {
 	void $activeBot?.id;
 	void loadPersonas();
-	void loadMarketplace();
 });
-
-async function reloadAll() {
-	await loadPersonas();
-	await loadMarketplace();
-}
 
 function openAdd() {
 	addOpen = true;
@@ -124,7 +104,7 @@ async function activate(id: number | null) {
 	try {
 		const res = await personaApi.activate(id);
 		pushToast(res.message ?? "適用しました。", "success");
-		await reloadAll();
+		await loadPersonas();
 	} catch (e) {
 		toastError(e);
 	}
@@ -142,7 +122,7 @@ async function togglePublish(p: PersonaRecord) {
 	try {
 		const res = await personaApi.publish(p.id, willPublish);
 		pushToast(res.message ?? "更新しました。", "success");
-		await reloadAll();
+		await loadPersonas();
 	} catch (e) {
 		toastError(e);
 	}
@@ -157,22 +137,23 @@ async function deletePersona(p: PersonaRecord) {
 	if (!ok) return;
 	try {
 		await personaApi.delete(p.id);
-		await reloadAll();
+		await loadPersonas();
 	} catch (e) {
 		toastError(e);
 	}
 }
 
 async function openPreview(m: PublicPersonaView) {
-	try {
-		const res = await personaApi.marketplaceDetail(m.id);
-		previewName = res.persona.name;
-		previewPrompt = res.persona.prompt;
-		previewId = res.persona.id;
-		previewOpen = true;
-	} catch (e) {
-		toastError(e);
-	}
+	await previewRequest.run(
+		() => personaApi.marketplaceDetail(m.id),
+		(res) => {
+			previewName = res.persona.name;
+			previewPrompt = res.persona.prompt;
+			previewId = res.persona.id;
+			previewOpen = true;
+		},
+		(e) => toastError(e),
+	);
 }
 
 async function importPersona(id: number) {
@@ -207,7 +188,7 @@ async function clearHistory() {
 }
 
 const loadPersonasRequest = componentAsyncState();
-const loadMarketplaceRequest = componentAsyncState();
+const previewRequest = componentAsyncState();
 </script>
 
 <section class="tab-view">
@@ -323,7 +304,6 @@ const loadMarketplaceRequest = componentAsyncState();
 />
 <PersonaAddModal
 	bind:open={addOpen}
-	{marketplace}
 	closeOnEsc={!previewOpen}
 	oncreate={openNew}
 	onpreview={openPreview}

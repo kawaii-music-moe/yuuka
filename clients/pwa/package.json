@@ -6,7 +6,7 @@
 	"scripts": {
 		"dev": "vite",
 		"dev:client": "vite",
-		"build": "vue-tsc --noEmit && vite build",
+		"build": "vue-tsc --noEmit && vite build && node ../../scripts/precompress.mjs dist/assets",
 		"preview": "vite preview",
 		"mock": "tsx mock/server.ts",
 		"check": "vue-tsc --noEmit",

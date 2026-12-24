@@ -46,25 +46,12 @@ export async function downscaleImage(
 export const UPLOAD_IMAGE_MAX_EDGE = 2000;
 
 /**
- * ファイルを送信用の base64 と MIME にする。`downscale` なら長辺 {@link UPLOAD_IMAGE_MAX_EDGE} px の JPEG に
- * 縮小する（描画できない形式は元のファイルのまま）。`resized` は縮小して JPEG にしたか。
+ * 画像を、送信用に長辺 {@link UPLOAD_IMAGE_MAX_EDGE} px の JPEG に縮小する（描画できない形式は元のファイルの
+ * まま返す）。
  */
-export async function encodeForUpload(
-	file: File,
-	downscale: boolean,
-): Promise<{ base64: string; mimeType: string; resized: boolean }> {
-	const resized = downscale
-		? await downscaleImage(file, UPLOAD_IMAGE_MAX_EDGE)
-		: null;
-	if (resized)
-		return {
-			base64: await readAsBase64(resized),
-			mimeType: "image/jpeg",
-			resized: true,
-		};
-	return {
-		base64: await readAsBase64(file),
-		mimeType: file.type,
-		resized: false,
-	};
+export async function shrinkForUpload(image: File): Promise<File> {
+	const jpeg = await downscaleImage(image, UPLOAD_IMAGE_MAX_EDGE);
+	if (!jpeg) return image;
+	const name = `${image.name.replace(/\.[^.]+$/, "")}.jpg`;
+	return new File([jpeg], name, { type: "image/jpeg" });
 }

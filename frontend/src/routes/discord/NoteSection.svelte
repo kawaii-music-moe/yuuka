@@ -3,6 +3,7 @@
 //   + modal-assistant-note + loadAssistantGuildNote + btn-save-assistant-note）。
 
 import { botAttributeApi } from "$lib/api/services";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { Button, Modal, Select } from "$lib/components/ui";
 import { pushToast, toastError } from "$lib/stores/toast";
 import type { AssistantGuild, GuildNoteResp } from "../config/configTypes";
@@ -16,46 +17,47 @@ interface Props {
 let { botId, guilds }: Props = $props();
 
 let selectedGuild = $state("");
+// 編集中のノートのギルド。読み込みを待つ間に選択が変わっても、開いたギルドのノートとして扱う。
+let editingGuild = $state("");
 let noteContent = $state("");
 let open = $state(false);
+const request = componentAsyncState();
 
 $effect(() => {
 	selectedGuild = ensureGuildSelected(guilds, selectedGuild);
 });
 
-async function loadNote(guildId: string) {
-	if (!guildId) {
-		noteContent = "";
-		return;
-	}
-	try {
-		const res = (await botAttributeApi.getGuildNote(botId, {
-			guildId,
-		})) as GuildNoteResp;
-		noteContent = res.success ? (res.content ?? "") : "";
-	} catch {
-		noteContent = "";
-	}
-}
+// Bot を切り替えたら、読み込み中だった前の Bot のノートは開かない。
+$effect(() => {
+	void botId;
+	request.cancel();
+});
 
-async function openEditor() {
-	if (!selectedGuild) {
-		pushToast(NO_GUILD_MESSAGE, "error");
-		return;
-	}
-	await loadNote(selectedGuild);
+function openEditor(guildId: string, content: string) {
+	editingGuild = guildId;
+	noteContent = content;
 	open = true;
 }
 
-async function save() {
-	if (!selectedGuild) {
+async function edit() {
+	const guildId = selectedGuild;
+	if (!guildId) {
 		pushToast(NO_GUILD_MESSAGE, "error");
 		return;
 	}
+	await request.run(
+		async () =>
+			(await botAttributeApi.getGuildNote(botId, { guildId })) as GuildNoteResp,
+		(res) => openEditor(guildId, res.success ? (res.content ?? "") : ""),
+		() => openEditor(guildId, ""),
+	);
+}
+
+async function save() {
 	try {
 		const res = await botAttributeApi.setGuildNote({
 			botId,
-			guildId: selectedGuild,
+			guildId: editingGuild,
 			content: noteContent,
 		});
 		if (res.success) {
@@ -82,14 +84,14 @@ async function save() {
 				options={guildOptions(guilds)}
 				bind:value={selectedGuild}
 			/>
-			<Button variant="primary" onclick={openEditor}>編集</Button>
+			<Button variant="primary" onclick={edit}>編集</Button>
 		</div>
 	</div>
 </section>
 
 <Modal bind:open wide title="共有ノートの編集">
 	<p class="field-sub note-modal-guild">
-		{guildLabel(guilds, selectedGuild)}（<span class="mono">{selectedGuild}</span>）
+		{guildLabel(guilds, editingGuild)}（<span class="mono">{editingGuild}</span>）
 	</p>
 	<div class="form-group">
 		<textarea

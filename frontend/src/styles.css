@@ -14,7 +14,7 @@
    - components/settings-common.css（Bot 設定ページの共通部品）は「最後」に置く。
      同じ詳細度の基本スタイル（input[type="text"] や .card-item）より後に効かせるため。
    - layout/responsive.css の汎用ブレークポイント規則は、それより前のビュー定義を上書きし、
-     それより後のファイル（home / admin / landing など）には上書きされる位置にある。
+     それより後のファイル（home / admin など）には上書きされる位置にある。
    - 新しい規則は、それを上書きしたい/されたいファイルとの前後関係を確認してから追加すること。 */
 
 @import "./styles/foundation/tokens.css";
@@ -28,11 +28,11 @@
 @import "./styles/views/dashboard.css";
 @import "./styles/views/tasks.css";
 @import "./styles/views/expenses.css";
+@import "./styles/components/table.css";
 @import "./styles/components/modal.css";
 @import "./styles/layout/responsive.css";
 @import "./styles/views/home.css";
 @import "./styles/views/admin.css";
-@import "./styles/components/landing.css";
 @import "./styles/components/badges.css";
 @import "./styles/views/theme-selector.css";
 @import "./styles/views/usage.css";

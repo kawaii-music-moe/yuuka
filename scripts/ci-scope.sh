@@ -48,6 +48,9 @@ classify_path() {
     # マイグレーションの置き場所が変わっても見落とさない。
     *.sql)
       need rust schema ;;
+    # PWA のテスト（routes.test.ts）が、このファイルの画面の一覧を読む。
+    crates/yuuka-web/src/static_files.rs)
+      need rust pwa ;;
     crates/*|xtask/*|clients/desktop/*)
       need rust ;;
     clients/pwa/*)
