@@ -7,14 +7,17 @@
 //! 書かれていても、設定の変更・登録・送信は起こせない。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
+use jiff::ZonedDateTime;
 use yuuka_core::secrets::wrap_secret;
 use yuuka_core::{BotId, EmbedPart, UserId};
 use yuuka_crypto::SystemCrypto;
 use yuuka_gemini::{Content, GeminiClient, GenerationConfig};
 use yuuka_google::GmailPort;
 use yuuka_mail::{LlmReply, MailLlm, MailNotifier, MailPipeline};
+use yuuka_services::per_user::for_each_user;
 use yuuka_services::{CronService, Notification, Notifier, NotifyTarget, Schedule, ServiceContext};
 use yuuka_web::Db;
 
@@ -89,9 +92,12 @@ impl MailNotifier for ServiceMailNotifier {
     }
 }
 
+/// 1 人にかける時間の上限（[`MailPipeline::run`]）。遅い人がいても、全員の次の周期を大きく遅らせない。
+const TIME_LIMIT: Duration = Duration::from_secs(60);
+
 /// メールの確認・要約・報告を毎分進める cron サービス（Gmail を見る間隔は pipeline が決める）。
 pub struct MailDigestService {
-    pipeline: MailPipeline,
+    pipeline: Arc<MailPipeline>,
 }
 
 impl MailDigestService {
@@ -108,7 +114,12 @@ impl MailDigestService {
             crypto,
         });
         Self {
-            pipeline: MailPipeline::new(db, gmail, llm, Arc::new(ServiceMailNotifier { notifier })),
+            pipeline: Arc::new(MailPipeline::new(
+                db,
+                gmail,
+                llm,
+                Arc::new(ServiceMailNotifier { notifier }),
+            )),
         }
     }
 }
@@ -124,8 +135,18 @@ impl CronService for MailDigestService {
     }
 
     async fn tick(&self, ctx: &ServiceContext) {
-        self.pipeline
-            .tick(&jiff::ZonedDateTime::now(), ctx.cross)
-            .await;
+        let now = ZonedDateTime::now();
+        let targets = self.pipeline.begin(&now, ctx.cross).await;
+        let pipeline = self.pipeline.clone();
+        for_each_user(
+            "メールの要約",
+            targets,
+            |target| target.user_id.as_str(),
+            move |target| {
+                let (pipeline, now) = (pipeline.clone(), now.clone());
+                async move { pipeline.run(&target, &now, TIME_LIMIT).await }
+            },
+        )
+        .await;
     }
 }

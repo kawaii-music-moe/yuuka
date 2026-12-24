@@ -7,11 +7,14 @@
 //! 5. 通知: 予定した通知（まとめ・急ぎ・再連携のお願い）を送る。
 //!
 //! 段階の間の受け渡しは DB だけなので、LLM や通知先が止まっていても 1・2 は進み、途中でサーバーが
-//! 止まっても次の周期で続きから始まる。1 つの処理が全員分を順に回すので、同じアカウントの同期が
-//! 同時に走ることは無い。
+//! 止まっても次の周期で続きから始まる。1 人にかける時間には上限があり、残りも同じように次の周期へ回す。
+//!
+//! 利用者どうしは並行に進めてよい（supervisor がそうする）。同じ利用者の分は順に進めること。同じ Google
+//! アカウントを使えるのは本人だけなので、それで同じアカウントの同期が同時に走ることは無い。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use jiff::tz::TimeZone;
@@ -138,8 +141,11 @@ impl MailPipeline {
         }
     }
 
-    /// 1 周期分の処理。失敗はログに残して続ける（ログにメールの内容は出さない）。
-    pub async fn tick(&self, now: &ZonedDateTime, cross: CrossUserAccess) {
+    /// 周期を始める。前の周期の後始末をして、今回進める対象を返す。失敗はログに残して続ける。
+    ///
+    /// 返した対象すべての [`MailPipeline::run`] が終わるまで、次の周期を始めないこと。送信中のまま残った
+    /// 通知を、前の周期に止まったものとみなすため（[`repo::mark_interrupted`]）。
+    pub async fn begin(&self, now: &ZonedDateTime, cross: CrossUserAccess) -> Vec<MailTarget> {
         match repo::mark_interrupted(&self.db, cross).await {
             Ok(0) => {}
             Ok(count) => tracing::warn!(count, "送信中に止まったメールの通知を結果不明にしました"),
@@ -148,36 +154,54 @@ impl MailPipeline {
         if let Err(e) = repo::purge_expired(&self.db, cross, local_to_db(now)).await {
             tracing::error!(error = %e, "保存期間を過ぎたメールを消せません");
         }
-        let targets = match repo::list_targets(&self.db, cross).await {
-            Ok(targets) => targets,
-            Err(e) => {
+        repo::list_targets(&self.db, cross)
+            .await
+            .unwrap_or_else(|e| {
                 tracing::error!(error = %e, "メールを確認する対象を読めません");
-                return;
-            }
-        };
-        for target in targets {
-            let scope = target.scope();
-            let steps = [
-                ("同期", self.sync(&scope, now).await),
-                ("取得", self.fetch(&scope, now).await),
-                ("要約", self.analyze(&target, &scope, now).await),
-                ("まとめ", self.digest(&target.settings, &scope, now).await),
-                ("通知", self.deliver(&scope, now).await),
-            ];
-            for (step, result) in steps {
-                if let Err(e) = result {
-                    tracing::error!(
-                        user_id = %target.user_id, bot_id = %target.bot_id, step, error = %e,
-                        "メールの処理で DB の操作に失敗しました"
-                    );
-                }
+                Vec::new()
+            })
+    }
+
+    /// 対象 1 つ分（利用者 × Bot）を進める。失敗はログに残して続ける（ログにメールの内容は出さない）。
+    ///
+    /// `limit` は、受信から要約までと、通知のそれぞれにかける時間の上限。過ぎたら新しい通信を始めず、残りを
+    /// 次の周期へ回す。通信の途中では打ち切らないので（要約だけは打ち切り、応答が無かったものとして扱う）、
+    /// 送ったかどうか分からない通知は残らない。
+    pub async fn run(&self, target: &MailTarget, now: &ZonedDateTime, limit: Duration) {
+        let scope = target.scope();
+        let deadline = Instant::now() + limit;
+        let steps = [
+            ("同期", self.sync(&scope, now, deadline).await),
+            ("取得", self.fetch(&scope, now, deadline).await),
+            (
+                "要約",
+                self.analyze(target, &scope, now, deadline, limit).await,
+            ),
+            ("まとめ", self.digest(&target.settings, &scope, now).await),
+            // 要約で時間を使い切っても、できている分は届ける。
+            (
+                "通知",
+                self.deliver(&scope, now, Instant::now() + limit).await,
+            ),
+        ];
+        for (step, result) in steps {
+            if let Err(e) = result {
+                tracing::error!(
+                    user_id = %target.user_id, bot_id = %target.bot_id, step, error = %e,
+                    "メールの処理で DB の操作に失敗しました"
+                );
             }
         }
     }
 
     // ─── 1. 同期 ────────────────────────────────────────────────────────────
 
-    async fn sync(&self, scope: &UserScope, now: &ZonedDateTime) -> Result<(), DbError> {
+    async fn sync(
+        &self,
+        scope: &UserScope,
+        now: &ZonedDateTime,
+        deadline: Instant,
+    ) -> Result<(), DbError> {
         let account = yuuka_google::repo::resolve_account_for_bot(
             &self.db,
             scope.user_id().as_str(),
@@ -210,7 +234,7 @@ impl MailPipeline {
                 .sync_failed(scope, &state, &GmailError::NotGranted, now)
                 .await;
         }
-        match self.pull(scope, &state, now).await {
+        match self.pull(scope, &state, now, deadline).await {
             Ok(synced) => {
                 repo::finish_sync(
                     &self.db,
@@ -271,6 +295,7 @@ impl MailPipeline {
         scope: &UserScope,
         state: &SyncState,
         now: &ZonedDateTime,
+        deadline: Instant,
     ) -> Result<Synced, StepError> {
         let account_id = state.account_id;
         let Some(start) = state.history_id.as_deref() else {
@@ -301,6 +326,9 @@ impl MailPipeline {
             }
             last_record = page.last_record_id.or(last_record);
             token = page.next_page_token;
+            if Instant::now() >= deadline {
+                break;
+            }
         }
         // 残りは次の周期に、読み終えた所から続ける。
         Ok(Synced {
@@ -354,7 +382,12 @@ impl MailPipeline {
 
     // ─── 2. 取得 ────────────────────────────────────────────────────────────
 
-    async fn fetch(&self, scope: &UserScope, now: &ZonedDateTime) -> Result<(), DbError> {
+    async fn fetch(
+        &self,
+        scope: &UserScope,
+        now: &ZonedDateTime,
+        deadline: Instant,
+    ) -> Result<(), DbError> {
         // Gmail に届かない間は試さない（障害の間に、メールの再試行の回数を使い切らないように）。
         let healthy = repo::get_sync_state(&self.db, scope)
             .await?
@@ -365,6 +398,9 @@ impl MailPipeline {
         let mails =
             repo::due_mails(&self.db, scope, "new", local_to_db(now), FETCH_PER_TICK).await?;
         for mail in mails {
+            if Instant::now() >= deadline {
+                break;
+            }
             match self
                 .gmail
                 .message(mail.account_id, &mail.provider_message_id)
@@ -411,6 +447,8 @@ impl MailPipeline {
         target: &MailTarget,
         scope: &UserScope,
         now: &ZonedDateTime,
+        deadline: Instant,
+        llm_limit: Duration,
     ) -> Result<(), DbError> {
         let now_db = local_to_db(now);
         let mails =
@@ -432,19 +470,20 @@ impl MailPipeline {
                 }
             }
             // LLM を使えなくても、残りのメールの除外は続ける。
-            if !llm_ready || calls >= LLM_PER_TICK {
+            if !llm_ready || calls >= LLM_PER_TICK || Instant::now() >= deadline {
                 continue;
             }
             calls += 1;
-            let reply = self
-                .llm
-                .generate(
-                    &target.user_id,
-                    analysis::SYSTEM_INSTRUCTION,
-                    &analysis::prompt(&mail),
-                    analysis::response_schema(),
-                )
-                .await;
+            let prompt = analysis::prompt(&mail);
+            let reply = self.llm.generate(
+                &target.user_id,
+                analysis::SYSTEM_INSTRUCTION,
+                &prompt,
+                analysis::response_schema(),
+            );
+            let reply = tokio::time::timeout(llm_limit, reply)
+                .await
+                .unwrap_or(LlmReply::Failed);
             match reply {
                 LlmReply::Text(text) => match analysis::parse_response(&text, &mail) {
                     Ok(result) => {
@@ -503,8 +542,17 @@ impl MailPipeline {
 
     // ─── 5. 通知 ────────────────────────────────────────────────────────────
 
-    async fn deliver(&self, scope: &UserScope, now: &ZonedDateTime) -> Result<(), DbError> {
+    async fn deliver(
+        &self,
+        scope: &UserScope,
+        now: &ZonedDateTime,
+        deadline: Instant,
+    ) -> Result<(), DbError> {
         for delivery in repo::due_deliveries(&self.db, scope, local_to_db(now)).await? {
+            // 送り始める前にだけ確かめる（送信中のまま残さない）。
+            if Instant::now() >= deadline {
+                break;
+            }
             let mails = repo::delivery_mails(&self.db, scope, delivery.id).await?;
             let embed = match delivery.kind.as_str() {
                 "reauth" => Some(report::reauth_embed()),
@@ -554,9 +602,7 @@ pub fn facts(mail: &StoredMail) -> MailFacts<'_> {
 /// 前回のまとめより後に、予定の時刻が来ているか。サーバーが止まっていて過ぎた分は、1 回にまとめる。
 fn digest_is_due(settings: &MailSettings, now: &ZonedDateTime) -> bool {
     match db_to_local(&settings.digest_from) {
-        Some(from) => {
-            cron_util::next_after(&settings.digest_cron, &from).is_some_and(|next| next <= *now)
-        }
+        Some(from) => cron_util::latest_due(&settings.digest_cron, &from, now, None).is_some(),
         None => true,
     }
 }
