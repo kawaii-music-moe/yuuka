@@ -50,13 +50,19 @@ fun mediaKind(mimeType: String): MediaKind = when {
     else -> MediaKind.File
 }
 
-/** 添付に追加できるかを確かめる。問題があれば案内文、なければ null。 */
-fun chatAttachmentError(current: List<LocalFile>, adding: List<LocalFile>): String? {
-    if (adding.any { !isSupportedChatAttachment(it.mimeType) }) return "画像・音声・動画・PDF・テキストのファイルを選んでください。"
-    if (current.size + adding.size > MAX_CHAT_ATTACHMENTS) return "添付は $MAX_CHAT_ATTACHMENTS 件までです。"
-    if ((current + adding).sumOf { it.size } > MAX_CHAT_ATTACHMENT_BYTES) return "添付ファイルが大きすぎます（合計 7MB まで）。"
+/** 添付に追加できる形式と件数かを確かめる（[adding] は選んだファイルの形式）。問題があれば案内文、なければ null。 */
+fun chatAttachmentError(currentCount: Int, adding: List<String>): String? {
+    if (adding.any { !isSupportedChatAttachment(it) }) return "画像・音声・動画・PDF・テキストのファイルを選んでください。"
+    if (currentCount + adding.size > MAX_CHAT_ATTACHMENTS) return "添付は $MAX_CHAT_ATTACHMENTS 件までです。"
     return null
 }
+
+/** 添付の合計が送れる大きさかを確かめる（[sizes] は [uploadSize]）。問題があれば案内文、なければ null。 */
+fun chatAttachmentSizeError(sizes: List<Long>): String? =
+    if (sizes.sum() > MAX_CHAT_ATTACHMENT_BYTES) "添付ファイルが大きすぎます（合計 7MB まで）。" else null
+
+/** 実際に送る大きさ。縮小した画像は縮小した後、縮小しないものは元の大きさ。 */
+fun uploadSize(originalSize: Long, jpeg: ByteArray?): Long = jpeg?.size?.toLong() ?: originalSize
 
 /** 撮影したレシートの置き場（ログアウトのときに消す）。`file_paths.xml` の `receipts/` と同じ場所。 */
 fun receiptPhotoDir(context: Context) = File(context.cacheDir, "receipts")
@@ -141,11 +147,18 @@ fun downscaleImage(resolver: ContentResolver, uri: Uri, maxEdge: Int = IMAGE_MAX
 private fun downscaleStillImage(resolver: ContentResolver, file: LocalFile): ByteArray? =
     if (file.mimeType.startsWith("image/") && file.mimeType != "image/gif") downscaleImage(resolver, file.uri) else null
 
-/** 送信用に変換する。静止画は長辺 2000px の JPEG に縮小する（GIF はアニメーションを保つためそのまま）。 */
-fun prepareChatAttachment(resolver: ContentResolver, file: LocalFile): ChatAttachment {
-    downscaleStillImage(resolver, file)?.let { jpeg ->
-        return ChatAttachment("${file.name.substringBeforeLast('.')}.jpg", "image/jpeg", base64(jpeg))
-    }
+/** 送信待ちの添付。[jpeg] は送信用に縮小したもの（元のファイルをそのまま送るなら null）。 */
+class ChatUpload(val file: LocalFile, val jpeg: ByteArray?) {
+    val size: Long get() = uploadSize(file.size, jpeg)
+}
+
+/** 選んだファイルを送信用に縮小する（送る大きさを確かめるために先に行い、結果をそのまま送る）。 */
+fun prepareChatUpload(resolver: ContentResolver, file: LocalFile) = ChatUpload(file, downscaleStillImage(resolver, file))
+
+/** 送信する形にする。 */
+fun toChatAttachment(resolver: ContentResolver, upload: ChatUpload): ChatAttachment {
+    val file = upload.file
+    if (upload.jpeg != null) return ChatAttachment("${file.name.substringBeforeLast('.')}.jpg", "image/jpeg", base64(upload.jpeg))
     return ChatAttachment(file.name, file.mimeType, base64(readBytes(resolver, file.uri)))
 }
 

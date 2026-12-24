@@ -25,11 +25,14 @@ import moe.kawaiimusic.agentdesk.data.ChatReplyTimeoutException
 import moe.kawaiimusic.agentdesk.data.ChatRole
 import moe.kawaiimusic.agentdesk.device.ChatSignals
 import moe.kawaiimusic.agentdesk.util.ChatReadStore
+import moe.kawaiimusic.agentdesk.util.ChatUpload
 import moe.kawaiimusic.agentdesk.util.LocalFile
 import moe.kawaiimusic.agentdesk.util.advanceReadId
 import moe.kawaiimusic.agentdesk.util.firstUnreadMessage
 import moe.kawaiimusic.agentdesk.util.chatAttachmentError
-import moe.kawaiimusic.agentdesk.util.prepareChatAttachment
+import moe.kawaiimusic.agentdesk.util.chatAttachmentSizeError
+import moe.kawaiimusic.agentdesk.util.prepareChatUpload
+import moe.kawaiimusic.agentdesk.util.toChatAttachment
 import moe.kawaiimusic.agentdesk.voice.ChatReplySpeaker
 import moe.kawaiimusic.agentdesk.voice.HandsFreeEvent
 import moe.kawaiimusic.agentdesk.voice.HandsFreePhase
@@ -71,7 +74,11 @@ class ChatViewModel(
     var draft by mutableStateOf("")
 
     /** 送信待ちの添付（入力欄の上にサムネイルで並べる）。 */
-    val pendingFiles = mutableStateListOf<LocalFile>()
+    val pendingFiles = mutableStateListOf<ChatUpload>()
+
+    /** 選んだ画像を縮小している間（送る大きさが決まるまで、追加と送信を止める）。 */
+    var attaching by mutableStateOf(false)
+        private set
 
     /** 添付を追加できなかったときの案内（入力欄の上に出す）。 */
     var composerError by mutableStateOf("")
@@ -88,7 +95,7 @@ class ChatViewModel(
         private set
 
     /** 直前に送った本文と添付（取り消したら入力欄へ戻し、直して送り直せるようにする）。 */
-    private var lastSent: Pair<String, List<LocalFile>>? = null
+    private var lastSent: Pair<String, List<ChatUpload>>? = null
 
     /** 応答待ちの進行状況（「〇〇が入力中...」「〇〇が△△を呼び出し中...」）。まだ取れていなければ null。 */
     var activity by mutableStateOf<ChatActivity?>(null)
@@ -122,6 +129,7 @@ class ChatViewModel(
     private var pending: Job? = null
     private var listenJob: Job? = null
     private var loadJob: Job? = null
+    private var attachJob: Job? = null
 
     /** いま表示している日（この日の発言だけを出す）。 */
     private var day: LocalDate = LocalDate.now()
@@ -242,20 +250,25 @@ class ChatViewModel(
         readStore.save(next)
     }
 
-    /** 添付を加える（形式・件数・合計サイズを確かめる）。 */
+    /** 添付を加える（形式・件数を確かめ、画像を縮小してから、送る大きさの合計を確かめる）。 */
     fun addFiles(files: List<LocalFile>) {
-        if (files.isEmpty()) return
-        val message = chatAttachmentError(pendingFiles, files)
-        if (message != null) {
-            composerError = message
-            return
+        if (files.isEmpty() || attaching) return
+        composerError = chatAttachmentError(pendingFiles.size, files.map { it.mimeType }).orEmpty()
+        if (composerError.isNotEmpty()) return
+        attaching = true
+        attachJob = viewModelScope.launch {
+            try {
+                val uploads = withContext(Dispatchers.IO) { files.map { prepareChatUpload(resolver, it) } }
+                val message = chatAttachmentSizeError((pendingFiles + uploads).map { it.size })
+                if (message == null) pendingFiles.addAll(uploads) else composerError = message
+            } finally {
+                attaching = false
+            }
         }
-        composerError = ""
-        pendingFiles.addAll(files)
     }
 
-    fun removeFile(file: LocalFile) {
-        pendingFiles.remove(file)
+    fun removeFile(upload: ChatUpload) {
+        pendingFiles.remove(upload)
         composerError = ""
     }
 
@@ -307,6 +320,8 @@ class ChatViewModel(
                 val text = speech.listenOnce { draft = it }
                 listening = false
                 draft = text
+                // 話している間に選んだ添付も一緒に送る。
+                attachJob?.join()
                 if (text.isNotBlank()) send()
             } catch (e: CancellationException) {
                 draft = ""
@@ -357,6 +372,7 @@ class ChatViewModel(
     /** 送って返事を待つ（ハンズフリー）。返事が届かなかった（失敗・取り消し）ら null。 */
     private suspend fun sendAndWait(text: String): String? {
         if (sending) return null
+        attachJob?.join()
         val before = messages.lastOrNull()?.id
         draft = text
         send()
@@ -378,7 +394,7 @@ class ChatViewModel(
         val content = draft.trim()
         val files = pendingFiles.toList()
         // 聞き取り中は、聞き終えてから送る（Enter で途中の文字を送らない）。
-        if ((content.isEmpty() && files.isEmpty()) || sending || listening) return
+        if ((content.isEmpty() && files.isEmpty()) || sending || listening || attaching) return
         draft = ""
         pendingFiles.clear()
         composerError = ""
@@ -390,14 +406,16 @@ class ChatViewModel(
             role = ChatRole.User,
             content = content,
             createdAt = Instant.now().toString(),
-            files = files.mapIndexed { index, file -> ChatFile("local-$index", file.name, file.mimeType, file.uri.toString()) },
+            files = files.mapIndexed { index, upload ->
+                ChatFile("local-$index", upload.file.name, upload.file.mimeType, upload.file.uri.toString())
+            },
         )
         messages.add(local)
         scrollSignal++
         pending?.cancel()
         pending = viewModelScope.launch {
             try {
-                val attachments = withContext(Dispatchers.IO) { files.map { prepareChatAttachment(resolver, it) } }
+                val attachments = withContext(Dispatchers.IO) { files.map { toChatAttachment(resolver, it) } }
                 awaitReply { tick, onActivity -> gateway.sendChatMessage(content, attachments, tick, onActivity) }
             } catch (e: CancellationException) {
                 throw e
