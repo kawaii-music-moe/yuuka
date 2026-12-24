@@ -19,12 +19,12 @@ serde_json.workspace = true
 async-trait.workspace = true
 jiff.workspace = true
 tracing.workspace = true
+tokio.workspace = true               # LLM の応答を待つ時間の上限
 base64.workspace = true              # 本文（base64url）の復号
 encoding_rs = "0.8"                  # ISO-2022-JP などの本文を文字列にする（yuuka-briefing と同じ版）
 
 [dev-dependencies]
 yuuka-test-support.workspace = true
-tokio.workspace = true
 yuuka-web = { workspace = true, features = ["test-support"] }
 
 [lints]

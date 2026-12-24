@@ -209,6 +209,7 @@ async fn secretary_turn_feeds_the_shared_metrics_registry() {
         "tool_calls=1",
         "recall_hit=1",
         "assemble(count=1,",
+        "plan(count=1,",
         "response(count=1,",
     ] {
         assert!(line.contains(expected), "{expected} がない: {line}");
@@ -217,6 +218,7 @@ async fn secretary_turn_feeds_the_shared_metrics_registry() {
         !line.contains("recall_empty"),
         "ヒット時は空振りを数えない: {line}"
     );
+    assert!(!line.contains("plan_timeout"), "時間切れではない: {line}");
     assert!(
         !line.contains("async_predicted"),
         "軽い計画・配信経路なしのターンは途中応答へ回さない: {line}"

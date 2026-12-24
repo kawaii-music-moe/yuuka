@@ -10,7 +10,7 @@
 //! **ターンで外部サーバーを待たない**（issue #331 項目 1）: TTL を過ぎたキャッシュはそのまま使い、
 //! `tools/list` の再取得は `tokio::spawn` で裏に回す（stale-while-revalidate。結果は次のターンから使う）。
 //! 同じサーバーの再取得は同時に 1 本だけにし、失敗したサーバーは [`TOOLS_REFRESH_FAILURE_BACKOFF`] の間
-//! 再試行しない（[`ToolsRefreshState`]）。一度も取得できていないサーバーだけはその場で取りに行くが、
+//! 再試行しない（[`RefreshGate`]）。一度も取得できていないサーバーだけはその場で取りに行くが、
 //! サーバー間は並行で、ターンが待つのは全体で [`INITIAL_TOOLS_FETCH_WAIT`] まで（間に合わなければ
 //! 取得は裏で続け、次のターンから使う）。
 //!
@@ -24,16 +24,17 @@
 //! **live 検証は実環境へ延期**: 実 MCP サーバーへの `tools/list`/`tools/call` HTTP はネットワークを要する
 //! ためユニットテスト対象外（[`crate::RmcpClient`] 同様）。ユニットテストは純ロジック（動的ツール名の
 //! 生成/衝突退避、fake `McpClient` からの `list` 組み立て、`invoke` の dispatch 経路と `tools/call` 形状、
-//! キャッシュ TTL・再取得の重複抑止とバックオフ、露出ゲート）に限定する。
+//! キャッシュ TTL と裏での再取得、露出ゲート）に限定する。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use jiff::ZonedDateTime;
 use serde_json::{json, Value};
 use yuuka_core::datetime::db_to_zoned;
+use yuuka_core::refresh::{RefreshGate, RefreshTicket};
 use yuuka_core::text::truncate_chars;
 use yuuka_core::tool::{FunctionDeclaration, ToolExposure};
 use yuuka_core::{BotId, ToolContext, ToolError, ToolName, ToolOutcome, ToolProvider};
@@ -290,7 +291,7 @@ impl McpProvider {
     ///   まで。間に合わない・失敗したサーバーは既存キャッシュ（通常は空）で続ける。
     ///
     /// どの場合も、同じサーバーの再取得が既に動いているときと、直近に失敗してバックオフ中のときは
-    /// 新しく取りに行かない（[`ToolsRefreshState`]）。
+    /// 新しく取りに行かない（[`RefreshGate`]）。
     async fn collect_tools(
         db: &Db,
         client: &Arc<dyn McpClient>,
@@ -354,9 +355,14 @@ fn start_refresh(
     db: &Db,
     client: &Arc<dyn McpClient>,
     server: &McpServerRecord,
-    state: &Arc<ToolsRefreshState>,
+    state: &Arc<RefreshGate<i64>>,
 ) -> Option<RefreshHandle> {
-    let Some(ticket) = RefreshTicket::acquire(state, server.id, Instant::now()) else {
+    let Some(ticket) = RefreshTicket::acquire(
+        state,
+        server.id,
+        TOOLS_REFRESH_FAILURE_BACKOFF,
+        Instant::now(),
+    ) else {
         tracing::debug!(
             server = %server.name,
             "MCP Tool の再取得は実行中かバックオフ中のため見送り"
@@ -369,6 +375,10 @@ fn start_refresh(
     Some(tokio::spawn(async move {
         match client.refresh_tools(&server).await {
             Ok(tools) => {
+                // 取得の途中で URL や認証情報が変わっていたら、前の設定の一覧なので使わない。
+                if !ticket.is_current() {
+                    return None;
+                }
                 // キャッシュを永続化（inputSchema 込み）。保存に失敗すると次も古いままなので失敗扱いにする
                 // （毎ターン取り直さないように）。
                 let json_str = tools_to_cache_json(&tools);
@@ -393,93 +403,6 @@ fn start_refresh(
             }
         }
     }))
-}
-
-/// ツール一覧の再取得の状態（サーバーごとの実行中・直近の失敗時刻）。issue #331 項目 1。
-///
-/// プロセスで 1 つ（[`crate::RmcpClient`] が持つ）を全ターンで共有し、同じサーバーの再取得を同時に
-/// 1 本へまとめ、失敗したサーバーは [`TOOLS_REFRESH_FAILURE_BACKOFF`] の間取りに行かない。
-#[derive(Debug, Default)]
-pub struct ToolsRefreshState {
-    book: Mutex<RefreshBook>,
-}
-
-#[derive(Debug, Default)]
-struct RefreshBook {
-    /// 再取得が動いているサーバー。
-    in_flight: HashSet<i64>,
-    /// 直近の再取得が失敗したサーバーと、その時刻（成功したら消す）。
-    failed_at: HashMap<i64, Instant>,
-}
-
-impl ToolsRefreshState {
-    fn book(&self) -> MutexGuard<'_, RefreshBook> {
-        self.book.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// 再取得を始めてよければ実行中として記録して `true`。実行中・バックオフ中なら `false`。
-    fn try_begin(&self, server_id: i64, now: Instant) -> bool {
-        let mut book = self.book();
-        if book.in_flight.contains(&server_id) {
-            return false;
-        }
-        if let Some(failed_at) = book.failed_at.get(&server_id) {
-            if now.saturating_duration_since(*failed_at) < TOOLS_REFRESH_FAILURE_BACKOFF {
-                return false;
-            }
-        }
-        book.in_flight.insert(server_id);
-        true
-    }
-
-    /// 再取得を終えたときに呼ぶ。失敗なら `now` からバックオフを始め、成功ならバックオフを解く。
-    fn finish(&self, server_id: i64, ok: bool, now: Instant) {
-        let mut book = self.book();
-        book.in_flight.remove(&server_id);
-        if ok {
-            book.failed_at.remove(&server_id);
-        } else {
-            book.failed_at.insert(server_id, now);
-        }
-    }
-
-    /// サーバーの設定（認証情報など）が変わったときに、バックオフを解いて次のターンで取り直せるようにする。
-    pub fn forget(&self, server_id: i64) {
-        self.book().failed_at.remove(&server_id);
-    }
-}
-
-/// 実行中の再取得 1 本分の札。[`Self::finish`] せずに捨てられた（タスクの panic・取り消し）ときも
-/// 実行中の記録を残さず、失敗として扱う。
-struct RefreshTicket {
-    state: Arc<ToolsRefreshState>,
-    server_id: i64,
-    finished: bool,
-}
-
-impl RefreshTicket {
-    /// 再取得を始めてよければ札を返す（[`ToolsRefreshState::try_begin`]）。
-    fn acquire(state: &Arc<ToolsRefreshState>, server_id: i64, now: Instant) -> Option<Self> {
-        state.try_begin(server_id, now).then(|| Self {
-            state: Arc::clone(state),
-            server_id,
-            finished: false,
-        })
-    }
-
-    /// 結果を記録して札を返す。
-    fn finish(mut self, ok: bool) {
-        self.finished = true;
-        self.state.finish(self.server_id, ok, Instant::now());
-    }
-}
-
-impl Drop for RefreshTicket {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.state.finish(self.server_id, false, Instant::now());
-        }
-    }
 }
 
 /// `refresh_tools` の結果を tools_cache 用 JSON（`{name, description?, inputSchema?}[]`）へ整形する。
@@ -821,71 +744,6 @@ mod tests {
             }
         }
     }
-
-    // ── 再取得の重複抑止・バックオフ ─────────────────────────────────────────────
-
-    #[test]
-    fn refresh_state_dedups_in_flight() {
-        let state = ToolsRefreshState::default();
-        let t0 = Instant::now();
-        assert!(state.try_begin(1, t0), "初回は始められる");
-        assert!(!state.try_begin(1, t0), "実行中は重複させない");
-        assert!(state.try_begin(2, t0), "別サーバーは独立");
-        state.finish(1, true, t0);
-        assert!(state.try_begin(1, t0), "成功後はすぐ再取得できる");
-    }
-
-    #[test]
-    fn refresh_state_backs_off_after_failure() {
-        let state = ToolsRefreshState::default();
-        let t0 = Instant::now();
-        assert!(state.try_begin(1, t0));
-        state.finish(1, false, t0);
-        assert!(!state.try_begin(1, t0), "失敗直後は再試行しない");
-        assert!(
-            !state.try_begin(
-                1,
-                t0 + TOOLS_REFRESH_FAILURE_BACKOFF - Duration::from_secs(1)
-            ),
-            "バックオフ中は再試行しない"
-        );
-        let later = t0 + TOOLS_REFRESH_FAILURE_BACKOFF;
-        assert!(state.try_begin(1, later), "バックオフ明けは再試行できる");
-        // 再び失敗したら、その時刻からまたバックオフする。
-        state.finish(1, false, later);
-        assert!(!state.try_begin(1, later + Duration::from_secs(60)));
-        // 成功すればバックオフは解ける。
-        let after = later + TOOLS_REFRESH_FAILURE_BACKOFF;
-        assert!(state.try_begin(1, after));
-        state.finish(1, true, after);
-        assert!(state.try_begin(1, after));
-    }
-
-    #[test]
-    fn refresh_state_forget_clears_backoff() {
-        let state = ToolsRefreshState::default();
-        let t0 = Instant::now();
-        assert!(state.try_begin(1, t0));
-        state.finish(1, false, t0);
-        state.forget(1);
-        assert!(state.try_begin(1, t0), "設定変更後はすぐ取り直せる");
-    }
-
-    #[test]
-    fn dropped_ticket_counts_as_failure() {
-        let state = Arc::new(ToolsRefreshState::default());
-        let ticket = RefreshTicket::acquire(&state, 1, Instant::now());
-        assert!(ticket.is_some());
-        assert!(
-            RefreshTicket::acquire(&state, 1, Instant::now()).is_none(),
-            "札がある間は重複しない"
-        );
-        // finish せずに捨てた（タスクの panic・取り消し）→ 実行中は解け、失敗としてバックオフする。
-        drop(ticket);
-        let now = Instant::now();
-        assert!(!state.try_begin(1, now));
-        assert!(state.try_begin(1, now + TOOLS_REFRESH_FAILURE_BACKOFF));
-    }
 }
 
 // ─── provider の list/invoke 組み立て（fake McpClient + 実 SQLite・純ロジック） ─────────────────
@@ -916,7 +774,7 @@ mod provider_tests {
         /// `refresh_tools` が呼ばれた回数。
         refresh_calls: std::sync::atomic::AtomicUsize,
         /// ターンをまたいで共有する再取得の状態（`RmcpClient` と同じく自分で持つ）。
-        refresh_state: Arc<ToolsRefreshState>,
+        refresh_state: Arc<RefreshGate<i64>>,
     }
 
     impl FakeMcpClient {
@@ -944,7 +802,7 @@ mod provider_tests {
                 None => Err("refresh failed".to_owned()),
             }
         }
-        fn tools_refresh_state(&self) -> Option<Arc<ToolsRefreshState>> {
+        fn tools_refresh_state(&self) -> Option<Arc<RefreshGate<i64>>> {
             Some(Arc::clone(&self.refresh_state))
         }
         async fn call_tool(
@@ -1098,8 +956,7 @@ mod provider_tests {
     async fn wait_refresh_idle(client: &FakeMcpClient, sid: i64) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let busy = client.refresh_state.book().in_flight.contains(&sid);
-                if !busy {
+                if !client.refresh_state.is_refreshing(&sid) {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1351,7 +1208,7 @@ mod provider_tests {
         // 裏のタスクが動き出すのを待ってから数える（2 ターン目は実行中なので重複して取りに行かない）。
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(client.refresh_calls(), 1);
-        assert!(client.refresh_state.book().in_flight.contains(&sid));
+        assert!(client.refresh_state.is_refreshing(&sid));
     }
 
     /// 裏の再取得が成功すると DB のキャッシュが更新され、次のターンから新しいツールを使う。
@@ -1444,7 +1301,28 @@ mod provider_tests {
         // 2 台とも同時に取りに行っている（逐次なら 2 台目はまだ始まっていない）。
         assert_eq!(client.refresh_calls(), 2);
         // 取得は裏で続いている（次のターンで重複して取りに行かない）。
-        let book = client.refresh_state.book();
-        assert!(book.in_flight.contains(&a) && book.in_flight.contains(&b));
+        assert!(client.refresh_state.is_refreshing(&a) && client.refresh_state.is_refreshing(&b));
+    }
+
+    /// 取得の途中でサーバーの設定が変わったら、前の設定で取った一覧は保存しない。
+    #[tokio::test]
+    async fn tools_fetched_before_a_settings_change_are_not_saved() {
+        let (db, path) = fresh_db();
+        let sid = seed_server_updated(&path, "Moved", r#"[{"name":"old"}]"#, Some(LONG_AGO));
+        let client = Arc::new(FakeMcpClient {
+            refreshed: Some(vec!["before-change".to_owned()]),
+            refresh_delay: Some(Duration::from_millis(100)),
+            ..FakeMcpClient::default()
+        });
+
+        McpProvider::discover(db.db(), client.clone(), BOT).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(client.refresh_calls(), 1);
+        client.refresh_state.forget(sid);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let provider = McpProvider::discover(db.db(), client.clone(), BOT).await;
+        assert_eq!(tool_names(&provider), vec![format!("mcp:mcp{sid}_old")]);
+        assert!(client.refresh_state.is_refreshing(&sid), "すぐ取り直せる");
     }
 }

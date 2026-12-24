@@ -9,11 +9,11 @@
 //! 従来どおりのターンになる（Node の「プラン無し」へのデグレードと同じ）。
 
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use yuuka_core::FunctionDeclaration;
-use yuuka_gemini::{Content, GenerateBackend, Part};
+use yuuka_core::{FunctionDeclaration, MetricsSink};
+use yuuka_gemini::{Content, GenerateBackend, GenerateContentResponse, Part};
 use yuuka_tools::RegistrySnapshot;
 
 /// 計画用の systemInstruction（先頭一致でテストの fake backend が計画の呼び出しを見分ける）。
@@ -84,6 +84,7 @@ pub async fn plan_turn(
     backend: &dyn GenerateBackend,
     snapshot: &RegistrySnapshot,
     contents: &[Content],
+    metrics: Option<&dyn MetricsSink>,
 ) -> Option<TurnPlan> {
     if snapshot.len() < MIN_PLAN_TOOLS {
         return None;
@@ -103,14 +104,37 @@ pub async fn plan_turn(
         serde_json::json!(catalog)
     );
     let contents = planner_contents(contents);
-    let response = tokio::time::timeout(
-        PLAN_TIMEOUT,
-        backend.generate(Some(&instruction), &[], &contents, None),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let response = generate(backend, &instruction, &contents, PLAN_TIMEOUT, metrics).await?;
     parse_plan(&response.text(), snapshot.declarations())
+}
+
+/// 計画を生成する。`limit` を過ぎたら待たない。
+///
+/// 返答がこの生成を待った時間を、失敗と時間切れも含めて `plan` に、時間切れの回数を `plan_timeout` に記録する
+/// （計画を省く条件や上限を決めるときの材料）。
+async fn generate(
+    backend: &dyn GenerateBackend,
+    instruction: &str,
+    contents: &[Content],
+    limit: Duration,
+    metrics: Option<&dyn MetricsSink>,
+) -> Option<GenerateContentResponse> {
+    let started = Instant::now();
+    let result = tokio::time::timeout(
+        limit,
+        backend.generate(Some(instruction), &[], contents, None),
+    )
+    .await;
+    if let Some(m) = metrics {
+        m.record_latency(
+            "plan",
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        if result.is_err() {
+            m.incr("plan_timeout", 1);
+        }
+    }
+    result.ok()?.ok()
 }
 
 /// 計画へ渡す会話（テキストだけ・添付は MIME の置き換え文字列）。
@@ -171,10 +195,66 @@ fn parse_plan(text: &str, declarations: &[FunctionDeclaration]) -> Option<TurnPl
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+    use async_trait::async_trait;
     use serde_json::json;
-    use yuuka_core::ToolName;
-    use yuuka_gemini::{InlineData, Role};
+    use yuuka_core::{GeminiError, ToolName};
+    use yuuka_gemini::{InlineData, Role, ToolConfig};
+
+    /// `replies` なら空の応答を返し、そうでなければいつまでも返さない。
+    struct FakeBackend {
+        replies: bool,
+    }
+
+    #[async_trait]
+    impl GenerateBackend for FakeBackend {
+        async fn generate(
+            &self,
+            _system_instruction: Option<&str>,
+            _declarations: &[yuuka_gemini::FunctionDeclaration],
+            _contents: &[Content],
+            _tool_config: Option<ToolConfig>,
+        ) -> Result<GenerateContentResponse, GeminiError> {
+            if !self.replies {
+                std::future::pending::<()>().await;
+            }
+            Ok(GenerateContentResponse::default())
+        }
+    }
+
+    /// 記録された名前を順に溜める。
+    #[derive(Default)]
+    struct Recorded(Mutex<Vec<String>>);
+
+    impl MetricsSink for Recorded {
+        fn incr(&self, name: &str, _by: u64) {
+            self.0.lock().unwrap().push(name.to_owned());
+        }
+
+        fn record_latency(&self, kind: &str, _ms: u64) {
+            self.0.lock().unwrap().push(kind.to_owned());
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_time_and_timeouts_are_recorded() {
+        for (replies, limit, expected) in [
+            (true, Duration::from_secs(60), vec!["plan"]),
+            (
+                false,
+                Duration::from_millis(1),
+                vec!["plan", "plan_timeout"],
+            ),
+        ] {
+            let metrics = Recorded::default();
+            let response =
+                generate(&FakeBackend { replies }, "計画", &[], limit, Some(&metrics)).await;
+            assert_eq!(response.is_some(), replies);
+            assert_eq!(*metrics.0.lock().unwrap(), expected);
+        }
+    }
 
     fn catalog() -> Vec<FunctionDeclaration> {
         vec![FunctionDeclaration {

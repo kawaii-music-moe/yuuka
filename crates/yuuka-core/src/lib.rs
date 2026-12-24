@@ -15,6 +15,7 @@ pub mod limits;
 pub mod metrics;
 /// レシート専用入口で共有する添付検証。
 pub mod receipt_image;
+pub mod refresh;
 pub mod scope;
 pub mod secrets;
 pub mod telemetry;

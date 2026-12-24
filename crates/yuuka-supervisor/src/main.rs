@@ -346,7 +346,7 @@ async fn run() -> Result<(), String> {
     // `http_client`（共有 reqwest）・`mcp_client`（共有 RmcpClient）は上（ChatEngine 構築前）で 1 度だけ
     // 生成済み。以降の Google クライアント・MCP ルートはそれを再利用する（接続プール/セッションキャッシュ統一）。
     let browser_profiles: Arc<dyn yuuka_admin::BrowserProfiles> =
-        Arc::new(ManagedBrowserProfiles(browser_manager));
+        Arc::new(ManagedBrowserProfiles(browser_manager.clone()));
     let admin_runtime = Arc::new(yuuka_admin::AdminRuntime::new(
         sessions.clone(),
         crypto.clone(),
@@ -607,7 +607,7 @@ async fn run() -> Result<(), String> {
     //    Messenger 構築（P1-3）が揃ったので、通知先を実 Discord Messenger に配線する。デフォルト Bot が
     //    未起動ならリマインド等は送信 false のまま保持され、Bot 起動後に配信可能になる。
     // R05: interactive ToDo tagging is always active, independent of the legacy cron gate.
-    let tag_ctx = ServiceContext::new(
+    let always_ctx = ServiceContext::new(
         db.clone(),
         messenger.clone(),
         metrics.clone(),
@@ -617,7 +617,14 @@ async fn run() -> Result<(), String> {
         Arc::new(yuuka_services::auto_tags::AutoTagService {
             generator: Arc::new(GeminiAuxText::new(db.clone(), crypto.clone())),
         }),
-        tag_ctx,
+        always_ctx.clone(),
+    )));
+    // ブラウザは、定期ジョブを受け持たないプロセスでも自分で開くので、上のゲートに関わらず片付ける。
+    supervisor = supervisor.service(Arc::new(yuuka_supervisor::CronSupervised::new(
+        Arc::new(yuuka_supervisor::browser_idle::IdleBrowserCloseService(
+            browser_manager,
+        )),
+        always_ctx,
     )));
 
     if rust_cron_enabled() {
@@ -800,22 +807,35 @@ impl yuuka_services::PlaybookRunner for PlaybookRunnerAdapter {
 /// 定期バックアップの [`yuuka_services::BackupRunner`] を実 [`yuuka_google::GoogleBackupClient`] へ
 /// 橋渡すアダプタ。`services → google` の逆依存を避けるため、両者を知る supervisor 層で注入する
 /// （[`PlaybookRunnerAdapter`] と同思想）。手動 trigger（settings の `BackupPort`）と同一クライアントを
-/// 共有し、`run_backup` は Node `runBackup`（export → zip → Drive アップロード → 世代管理 → last_run 更新）
-/// をそのまま起動する。失敗は [`yuuka_google::GoogleError`] を人間可読な文言へ写す。
+/// 共有するので、同じ利用者の手動と定期は重ならない。失敗は人間可読な文言へ写す。
 struct BackupRunnerAdapter {
     client: Arc<yuuka_google::GoogleBackupClient>,
 }
 
 #[async_trait]
 impl yuuka_services::BackupRunner for BackupRunnerAdapter {
-    async fn run_backup(&self, user_id: &str) -> Result<String, String> {
-        use yuuka_google::BackupPort as _;
-        self.client.run_backup(user_id).await.map_err(|e| match e {
-            yuuka_google::GoogleError::InvalidGrant => {
-                "Google の連携が切れています（本人の再連携が必要です）".to_owned()
+    async fn run_backup(
+        &self,
+        user_id: &str,
+        bot_ids: &[String],
+        at: &jiff::ZonedDateTime,
+    ) -> Result<(), String> {
+        use yuuka_google::{BackupOutcome, GoogleError};
+        match self.client.back_up(user_id, Some(bot_ids), at).await {
+            Ok(BackupOutcome::Finished(report)) if report.failed.is_empty() => Ok(()),
+            Ok(BackupOutcome::Finished(report)) => Err(format!(
+                "{} 個の Bot を送れませんでした（{} 個は完了）",
+                report.failed.len(),
+                report.uploaded
+            )),
+            Ok(BackupOutcome::Continuing | BackupOutcome::AlreadyRunning) => {
+                Err("同じ利用者の手動バックアップが動いています".to_owned())
             }
-            e => format!("{e:?}"),
-        })
+            Err(GoogleError::InvalidGrant) => {
+                Err("Google の連携が切れています（本人の再連携が必要です）".to_owned())
+            }
+            Err(e) => Err(format!("{e:?}")),
+        }
     }
 }
 

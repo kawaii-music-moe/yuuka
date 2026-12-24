@@ -415,6 +415,16 @@ mod tests {
             .unwrap();
         assert_eq!(&served[..], b"hello");
 
+        // 動画の再生のため、一部だけの取得にも答える。どちらも端末には残さない。
+        let part = app
+            .get(format!("/api/timeline/media/{filename}"))
+            .header("range", "bytes=1-3")
+            .await;
+        assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part.header("content-range"), Some("bytes 1-3/5"));
+        assert_eq!(part.header("cache-control"), Some("private, no-store"));
+        assert_eq!(part.text(), "ell");
+
         // 未存在ファイルは 404。
         let missing = app.get("/api/timeline/media/nope.jpg").await;
         assert_eq!(missing.status, StatusCode::NOT_FOUND);

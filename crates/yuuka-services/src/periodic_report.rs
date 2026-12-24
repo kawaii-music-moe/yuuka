@@ -1,27 +1,35 @@
 //! 定期報告の定時配信サービス（旧 朝報 `briefingService.ts`・日報/週報 `reportService.ts` の統合）。
 //!
-//! 毎分発火し、有効な全ユーザーの定期報告（`periodic_reports`）を走査して、`schedule_cron` が現在分に
-//! 一致するものを [`yuuka_briefing::build_report_embed`] で生成して配信する。
+//! 毎分発火し、有効な全ユーザーの定期報告（`periodic_reports`）を走査して、`schedule_cron` の予定が
+//! `due_from` より後に来ているものを [`yuuka_briefing::build_report_embed`] で生成して配信する
+//! （判定は [`cron_util::latest_due`]・並行の処理は [`for_each_user`]。マクロの定期実行と共通）。
 //!
-//! ## 二重発火ガード（last_run 不要な理由）
-//! [`Schedule::EveryMinute`] は [`crate::schedule::run_cron`] で **分境界に整列**して sleep し、逐次
-//! await ループのため 1 分内に tick はちょうど 1 回しか走らない。かつ `run_on_start=false` で起動直後の
-//! 即時 tick を行わない（プロセス再起動が同一分内に起きても二重配信しない）。よって
-//! [`cron_util::cron_matches_now`] 単体で「その分に 1 回だけ配信」が成立する（旧朝報・日報と同じ規律）。
+//! ## 取りこぼしと二重配信
+//! 「今の分に一致するか」では決めない。前の処理が 1 分を超えると、間の分の報告を失うため。過ぎた予定は
+//! [`MAX_LATE`] までさかのぼり、いくつあっても 1 回にまとめる。`due_from` は配信を始める前に進めるので、
+//! 途中で失敗した報告を毎分送り直すことも、再起動の後に同じ報告を送ることも無い。
 //!
 //! ## 配信先
 //! 設定のチャンネル指定は、非公開の内容（タスク・予定・支払い予定・家計）を含まないときだけ使う。
 //! それ以外は登録した本人への DM（[`yuuka_briefing::ReportSettings::channel_target`]）。
 
 use async_trait::async_trait;
-use yuuka_briefing::{build_report_embed, list_enabled_reports, PeriodicReport};
+use jiff::{SignedDuration, ZonedDateTime};
+use yuuka_briefing::{
+    build_report_embed, init_due_from, list_enabled_reports, start_report, PeriodicReport,
+};
 use yuuka_core::aux_text::AuxTextGenerator;
+use yuuka_core::datetime::{db_to_local, local_to_db, local_to_db_after};
 use yuuka_core::{cron_util, BotId, DbError, UserId};
 use yuuka_web::Db;
 
 use crate::context::ServiceContext;
 use crate::notifier::{Notification, Notifier, NotifyTarget};
+use crate::per_user::for_each_user;
 use crate::schedule::{CronService, Schedule};
+
+/// 予定の時刻をこれより長く過ぎた報告は配信しない（サーバーが長く止まっていたとき、朝の報告を昼に送らない）。
+const MAX_LATE: SignedDuration = SignedDuration::from_hours(1);
 
 /// 定期報告の定時配信サービス。
 pub struct PeriodicReportService;
@@ -37,61 +45,89 @@ impl CronService for PeriodicReportService {
     }
 
     fn run_on_start(&self) -> bool {
-        // last_run を持たず「その分に一致したら配信」判定のため、起動時即実行は同一分内の
-        // 二重配信を招きうる。
+        // 起動した直後は、配信先（Discord など）の準備が済んでいないことがある。止まっていた間の分は、
+        // 次の分の tick が配信する。
         false
     }
 
     async fn tick(&self, ctx: &ServiceContext) {
-        if let Err(e) = process_due_reports(ctx).await {
+        if let Err(e) = process_due_reports(ctx, &ZonedDateTime::now()).await {
             tracing::error!(error = %e, "❌ 定期報告の走査でエラー");
         }
     }
 }
 
-/// 有効な定期報告を走査し、現在分に一致するものを配信する。
-async fn process_due_reports(ctx: &ServiceContext) -> Result<(), DbError> {
-    let reports = list_enabled_reports(&ctx.db, ctx.cross).await?;
-    let now = jiff::ZonedDateTime::now();
-    for report in reports {
-        if !cron_util::cron_matches_now(&report.settings.schedule_cron, &now) {
-            continue;
-        }
-        tracing::info!(user = %report.user_id, report = report.id, name = %report.settings.name,
-            "📋 定期報告を配信します");
-        if report.bot_id == BotId::SYSTEM_DEFAULT {
-            // V48 で付け替えられなかった行（自分の Bot が無い・同名がある）。お知らせは案内役のチャット
-            // （PWA・Android では表示しない）に残るため、気付けるよう警告しておく。
-            tracing::warn!(user = %report.user_id, report = report.id, name = %report.settings.name,
-                "⚠️ 案内役の定期報告です。アプリのチャットには表示されないので、ふだん使う Bot へ付け替えてください");
-        }
-        if let Err(e) = deliver(
-            &ctx.db,
-            ctx.notifier.as_ref(),
-            ctx.aux_text.as_ref(),
-            &report,
-        )
-        .await
-        {
-            // 1 件の DB エラーで tick 全体を止めない（次の報告・次 tick で復帰）。
-            tracing::error!(user = %report.user_id, report = report.id, error = %e,
-                "❌ 定期報告の配信に失敗");
-        }
-    }
+/// 有効な定期報告を走査し、予定の時刻を過ぎたものを配信する。
+async fn process_due_reports(ctx: &ServiceContext, now: &ZonedDateTime) -> Result<(), DbError> {
+    // 前の分から数え始める（今の分の予定は配信し、それより前は配信済みとみなす）。
+    init_due_from(&ctx.db, ctx.cross, local_to_db_after(now, -1)).await?;
+    let due: Vec<(PeriodicReport, ZonedDateTime)> = list_enabled_reports(&ctx.db, ctx.cross)
+        .await?
+        .into_iter()
+        .filter_map(|(report, due_from)| {
+            let from = db_to_local(&due_from)?;
+            let at =
+                cron_util::latest_due(&report.settings.schedule_cron, &from, now, Some(MAX_LATE))?;
+            Some((report, at))
+        })
+        .collect();
+
+    let (ctx, started_at) = (ctx.clone(), local_to_db(now));
+    for_each_user(
+        "定期報告",
+        due,
+        |(report, _)| report.user_id.as_str(),
+        move |(report, at)| {
+            let (ctx, started_at) = (ctx.clone(), started_at.clone());
+            async move {
+                if let Err(e) = deliver_due(&ctx, &report, at, started_at).await {
+                    tracing::error!(user = %report.user_id, report = report.id, error = %e,
+                        "❌ 定期報告の配信に失敗");
+                }
+            }
+        },
+    )
+    .await;
     Ok(())
 }
 
-/// 1 件の定期報告を生成して配信先へ送る。送信できたら `true`。
+/// 予定の時刻を過ぎた 1 件を配信する。
+async fn deliver_due(
+    ctx: &ServiceContext,
+    report: &PeriodicReport,
+    at: ZonedDateTime,
+    started_at: String,
+) -> Result<(), DbError> {
+    if !start_report(&ctx.db, ctx.cross, report.id, started_at).await? {
+        return Ok(());
+    }
+    tracing::info!(user = %report.user_id, report = report.id, name = %report.settings.name,
+        "📋 定期報告を配信します");
+    if report.bot_id == BotId::SYSTEM_DEFAULT {
+        // V48 で付け替えられなかった行（自分の Bot が無い・同名がある）。お知らせは案内役のチャット
+        // （PWA・Android では表示しない）に残るため、気付けるよう警告しておく。
+        tracing::warn!(user = %report.user_id, report = report.id, name = %report.settings.name,
+            "⚠️ 案内役の定期報告です。アプリのチャットには表示されないので、ふだん使う Bot へ付け替えてください");
+    }
+    let (notifier, aux_text) = (ctx.notifier.as_ref(), ctx.aux_text.as_ref());
+    deliver(&ctx.db, notifier, aux_text, report, at).await?;
+    Ok(())
+}
+
+/// 1 件の定期報告を `at` 時点の内容で生成して、配信先へ送る。送信できたら `true`。
 ///
-/// 定時配信（[`process_due_reports`]）とテスト配信（[`crate::delivery::NotifierDeliveryRunner`]）の
+/// 定時配信では、遅れて配信しても期間がずれないよう、`at` に予定の時刻を渡す。
+///
+/// 定時配信（[`deliver_due`]）とテスト配信（[`crate::delivery::NotifierDeliveryRunner`]）の
 /// 共通経路。`report` の `user_id`/`bot_id` のデータだけを集め、その本人（または設定のチャンネル）へ送る。
 pub(crate) async fn deliver(
     db: &Db,
     notifier: &dyn Notifier,
     aux_text: &dyn AuxTextGenerator,
     report: &PeriodicReport,
+    at: ZonedDateTime,
 ) -> Result<bool, DbError> {
-    let embed = build_report_embed(db, aux_text, report, jiff::ZonedDateTime::now()).await?;
+    let embed = build_report_embed(db, aux_text, report, at).await?;
     let target = match report.settings.channel_target() {
         Some(id) => NotifyTarget::Channel(id.to_owned()),
         None => NotifyTarget::Dm,
@@ -103,8 +139,7 @@ pub(crate) async fn deliver(
     )
     .with_target(target);
 
-    // 配信不可（Discord 未配線 = NullNotifier / クライアント無し）は false。last_run を持たず
-    // 「この分だけ配信」のため、失敗しても再スケジュールはしない。
+    // 配信不可（Discord 未配線 = NullNotifier / クライアント無し）は false。送り直しはしない。
     let sent = notifier.send(notification).await;
     if !sent {
         tracing::warn!(user = %report.user_id, report = report.id,
@@ -117,8 +152,8 @@ pub(crate) async fn deliver(
 mod tests {
     use std::sync::Arc;
 
+    use jiff::tz::TimeZone;
     use rusqlite::params;
-    use yuuka_core::datetime;
     use yuuka_db::map_sqlite;
     use yuuka_web::Db;
 
@@ -159,10 +194,18 @@ mod tests {
     }
 
     async fn only_report(db: &Db) -> PeriodicReport {
-        list_enabled_reports(db, yuuka_core::CrossUserAccess::for_scheduled_task())
+        yuuka_briefing::list_reports(db, "u", "system_default")
             .await
             .unwrap()
             .remove(0)
+    }
+
+    /// 2026-07-08 の時刻（テストごとに「今」を決める）。
+    fn at(hour: i8, minute: i8) -> ZonedDateTime {
+        jiff::civil::date(2026, 7, 8)
+            .at(hour, minute, 0, 0)
+            .to_zoned_datetime(TimeZone::system())
+            .unwrap()
     }
 
     async fn exec(db: &Db, sql: &'static str) {
@@ -290,7 +333,8 @@ mod tests {
             &db,
             &notifier,
             &yuuka_core::aux_text::NullAuxTextGenerator,
-            &report
+            &report,
+            ZonedDateTime::now(),
         )
         .await
         .unwrap());
@@ -395,7 +439,9 @@ mod tests {
         let report = only_report(&db).await;
         let notifier = RecordingNotifier::new(true);
         let generator = RecordingGenerator::default();
-        deliver(&db, &notifier, &generator, &report).await.unwrap();
+        deliver(&db, &notifier, &generator, &report, ZonedDateTime::now())
+            .await
+            .unwrap();
 
         let sent = notifier.sent.lock().unwrap();
         let embed = &sent[0].embeds[0];
@@ -440,7 +486,7 @@ mod tests {
             let insert = |user: &str, bot: &str, guild: Option<&str>, role: &str, content: &str, date: &str| {
                 conn.execute("INSERT INTO message_logs (user_id, bot_id, guild_id, role, content, created_at) VALUES (?1,?2,?3,?4,?5,?6)", params![user, bot, guild, role, content, date]).map_err(map_sqlite)
             };
-            let now = datetime::local_to_db(&jiff::ZonedDateTime::now());
+            let now = local_to_db(&ZonedDateTime::now());
             // 40件窓から落ちる発言。
             insert("u", "system_default", None, "user", "古い発言", &now)?;
             for i in 0..40 {
@@ -460,7 +506,9 @@ mod tests {
         let report = only_report(&db).await;
         let notifier = RecordingNotifier::new(true);
         let generator = RecordingGenerator::default();
-        deliver(&db, &notifier, &generator, &report).await.unwrap();
+        deliver(&db, &notifier, &generator, &report, ZonedDateTime::now())
+            .await
+            .unwrap();
 
         let calls = generator.calls.lock().unwrap();
         let prompt = &calls[0].1;
@@ -522,5 +570,90 @@ mod tests {
     #[tokio::test]
     async fn does_not_run_on_start() {
         assert!(!PeriodicReportService.run_on_start());
+    }
+
+    #[tokio::test]
+    async fn a_report_missed_by_a_slow_cycle_is_delivered_once() {
+        // 8:00 の処理が 8:03 までかかった間の、8:01 の報告。
+        let (db, _dir) = seed(true, "1 8 * * *", ALL_ACTIVITY, None).await;
+        exec(
+            &db,
+            "UPDATE periodic_reports SET due_from = '2026-07-08 08:00:00'",
+        )
+        .await;
+        let notifier = Arc::new(RecordingNotifier::new(true));
+        let ctx = ctx_with(db, notifier.clone());
+
+        process_due_reports(&ctx, &at(8, 3)).await.unwrap();
+        assert_eq!(notifier.count(), 1);
+        // 次の分にも、翌日の予定の前にも、もう一度は送らない。
+        process_due_reports(&ctx, &at(8, 4)).await.unwrap();
+        process_due_reports(&ctx, &at(23, 0)).await.unwrap();
+        assert_eq!(notifier.count(), 1);
+    }
+
+    #[tokio::test]
+    async fn runs_missed_while_stopped_are_merged_and_bounded() {
+        // 15 分おきの報告を 30 分止まってから見ても、1 回だけ。
+        let (db, _dir) = seed(true, "*/15 * * * *", ALL_ACTIVITY, None).await;
+        exec(
+            &db,
+            "UPDATE periodic_reports SET due_from = '2026-07-08 08:00:00'",
+        )
+        .await;
+        let notifier = Arc::new(RecordingNotifier::new(true));
+        let ctx = ctx_with(db, notifier.clone());
+        process_due_reports(&ctx, &at(8, 32)).await.unwrap();
+        assert_eq!(notifier.count(), 1);
+
+        // 何時間も前の朝の報告は、今さら送らない。
+        let (db, _dir) = seed(true, "0 8 * * *", ALL_ACTIVITY, None).await;
+        exec(
+            &db,
+            "UPDATE periodic_reports SET due_from = '2026-07-07 08:00:00'",
+        )
+        .await;
+        let notifier = Arc::new(RecordingNotifier::new(true));
+        let ctx = ctx_with(db, notifier.clone());
+        process_due_reports(&ctx, &at(11, 0)).await.unwrap();
+        assert_eq!(notifier.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn reports_from_an_older_version_start_counting_at_the_first_cycle() {
+        // 起点の無い行。更新の前（8:00）に配信した報告を、更新の後にもう一度送らない。
+        let (db, _dir) = seed(true, "0,31 8 * * *", ALL_ACTIVITY, None).await;
+        let notifier = Arc::new(RecordingNotifier::new(true));
+        let ctx = ctx_with(db, notifier.clone());
+        process_due_reports(&ctx, &at(8, 30)).await.unwrap();
+        assert_eq!(notifier.count(), 0);
+        process_due_reports(&ctx, &at(8, 31)).await.unwrap();
+        assert_eq!(notifier.count(), 1);
+    }
+
+    /// 利用者 u の分だけ panic する通知先。
+    struct PanickingNotifier(RecordingNotifier);
+
+    #[async_trait]
+    impl Notifier for PanickingNotifier {
+        async fn send(&self, notification: Notification) -> bool {
+            assert_ne!(notification.user_id.as_str(), "u", "この人の分だけ失敗する");
+            self.0.send(notification).await
+        }
+    }
+
+    #[tokio::test]
+    async fn one_failing_report_does_not_stop_the_others() {
+        let (db, _dir) = seed(true, "* * * * *", ALL_ACTIVITY, None).await;
+        exec(
+            &db,
+            "INSERT INTO periodic_reports (user_id, bot_id, name, schedule_cron, sections) \
+             VALUES ('other', 'system_default', '日報', '* * * * *', '[\"tasks\"]')",
+        )
+        .await;
+        let notifier = Arc::new(PanickingNotifier(RecordingNotifier::new(true)));
+        let ctx = ctx_with(db, notifier.clone());
+        PeriodicReportService.tick(&ctx).await;
+        assert_eq!(notifier.0.count(), 1);
     }
 }

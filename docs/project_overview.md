@@ -30,7 +30,7 @@
 |---|---|
 | 言語 / 実行系 | **Rust**（バックエンド本体・`crates/`、edition 2021）/ **TypeScript + Svelte**（管理画面 SPA・`frontend/`）/ **TypeScript + Vue**（PWA・`clients/pwa/`）/ **Kotlin**（Android・Wear OS、`clients/android/`） |
 | パッケージ管理 | **cargo**（workspace、`Cargo.toml`）/ **pnpm 9**（管理画面のみ、`pnpm-workspace.yaml` は `.` のみ）/ **npm**（`clients/pwa/`。独立した `package-lock.json`・pnpm workspace の外） |
-| DB | **SQLite**（`rusqlite`、bundled）。read pool + 単一 writer actor（`crates/yuuka-db`）。スキーマは `refinery` の前方専用マイグレーション（`crates/yuuka-db/migrations/`、現在 V17 baseline〜V51） |
+| DB | **SQLite**（`rusqlite`、bundled）。read pool + 単一 writer actor（`crates/yuuka-db`）。スキーマは `refinery` の前方専用マイグレーション（`crates/yuuka-db/migrations/`、現在 V17 baseline〜V55） |
 | キャッシュ / セッション | **Redis**（`redis` crate、`crates/yuuka-auth::SessionStore`）。到達不能でも起動継続＝Cookie のみへ縮退 |
 | LLM | `crates/yuuka-gemini`（Gemini・`reqwest`/rustls 経由）。秘書=ユーザー鍵 / 汎用=Bot 鍵 |
 | Discord | `twilight-gateway` / `twilight-http` / `twilight-model`（`crates/yuuka-discord`） |
@@ -157,7 +157,7 @@ pnpm check              # typecheck:front + lint をまとめて実行
 | `yuuka-core` | 全 crate の土台: 層別エラー（`AppError`/`WebError`/`DbError` 等）・`Config`（`config.yaml`＋環境変数）・`UserId`/`BotId`/`GuildId`・`Tool`/`ToolProvider` 契約・`UserScope`/`CronScan`（データ分離）・secrets・telemetry。ツール引数の読み取り（`tool_args`）、文字列の切り詰め・桁区切り（`text`）、日時の変換（`datetime`）もここに共通化してある |
 | `yuuka-types` | フロント⇄Rust の wire DTO と `Envelope<T>`、ts-rs による型 export |
 | `yuuka-crypto` | 保存時暗号化（システム鍵 scrypt + AES-256-GCM / ユーザー鍵 Argon2id + AES-256-GCM）と鍵ローテーション（`rotate`・`ENCRYPTED_COLUMNS`） |
-| `yuuka-db` | SQLite: 単一 writer actor + read pool + `refinery` マイグレーション（`migrations/V17__baseline.sql` 〜 `V50__*.sql`）。各 repo の読み書きは共通の `query_all`/`query_opt`/`query_exists`/`execute_changed` を使う |
+| `yuuka-db` | SQLite: 単一 writer actor + read pool + `refinery` マイグレーション（`migrations/V17__baseline.sql` 〜 `V55__*.sql`）。各 repo の読み書きは共通の `query_all`/`query_opt`/`query_exists`/`execute_changed` を使う |
 | `yuuka-outbound` | 外向き URL / IP の共通 SSRF 検査（browser・MCP・briefing が使う） |
 | `yuuka-test-support` | テスト専用の共通ヘルパ（一時 DB・偽認証・ルータ呼び出し）。`dev-dependencies` からだけ使う |
 
@@ -204,14 +204,16 @@ pnpm check              # typecheck:front + lint をまとめて実行
 
 | サービス | スケジュール / 役割 |
 |---|---|
-| `reminder` | 既定は毎分（`REMINDER_CRON` で変更可）。期限リマインド・ToDo 期限・予定リマインドの配信 |
-| `periodic_report` | 毎分に設定を確認し、定期報告（天気・ニュース・タスク・予定・支払い・家計・会話の振り返りの組み合わせ）を配信。RSS は同時 4 本・1 本 2 MiB まで |
+| `reminder` | 既定は毎分（`REMINDER_CRON` で変更可）。期限リマインド・ToDo 期限・予定リマインドの配信。届かない期限リマインドと ToDo 期限は間隔を空けて送り直し、最後は Web の通知一覧に入れる |
+| `periodic_report` | 毎分に設定を確認し、定期報告（天気・ニュース・タスク・予定・支払い・家計・会話の振り返りの組み合わせ）を配信。1 時間以内の遅れなら 1 回だけ配信する。利用者 4 人まで並行。RSS は同時 4 本・1 本 2 MiB まで |
 | `payment_recurrence` / `todo_recurrence` | 毎日 0:05 / 0:10。繰り返し支払い・ルーチンタスクの次回生成 |
 | `birthday` / `clipboard` | 毎日 8:00 誕生日通知 / 毎時 期限切れクリップボード削除 |
-| `playbook_schedule` | 毎分。マクロの cron 定期実行 |
-| `backup` | 毎時 :15。Bot ごとにデータを抽出し、利用者の PIN から導いた鍵で暗号化して各自の Google Drive へ（世代も Bot ごと） |
+| `playbook_schedule` | 毎分。マクロの cron 定期実行（利用者 4 人まで並行） |
+| `backup` | 毎時 :15。Bot ごとにデータを抽出し、利用者の PIN から導いた鍵で暗号化して各自の Google Drive へ分割して送る（世代も Bot ごと）。結果は Bot ごとに記録し、失敗した Bot だけを 1〜24 時間あけて送り直す |
 | `calendar_sync` | 15 分ごと。Google アカウントを割り当てた Bot の予定を Google カレンダーから取り込む |
 | `metrics` | 定期的にメトリクスをログ出力 |
+| `record_retention` | 毎日 04:40 と起動直後。調査用の記録（`tool_outcomes`・`webhook_deliveries`・`playbook_runs`）を 90 日で消す |
+| `browser_idle`（`yuuka-supervisor/src/browser_idle.rs`） | 20 秒ごと。5 分使っていない対話ブラウザを閉じる。`YUUKA_RUST_CRON` に関係なく常に動く |
 | 会話記憶の維持（`SynapseMaintenanceService`、`yuuka-supervisor/src/memory.rs`） | 毎時。記憶の候補を LLM で評価し、日付が変わったら減衰と忘却を行う（[memory_retention.md](design/memory_retention.md)） |
 | `auto_tags` | ToDo のタグの自動付与。`YUUKA_RUST_CRON` に関係なく常に動く |
 
@@ -256,11 +258,11 @@ pnpm check              # typecheck:front + lint をまとめて実行
 
 ## 7. データモデルの要点
 
-- **正規の定義元は [`crates/yuuka-db/migrations/`](../crates/yuuka-db/migrations/)**（`V17__baseline.sql` ＋ `V18`〜`V51` の前方専用マイグレーション。`refinery` が適用し `refinery_schema_history` で追跡）。各ドメイン crate の repo はテーブルを再定義しない。テーブル一覧と列の概要は旧実装時点の [architecture_v2.md](architecture/architecture_v2.md) §2 にもあるが、v16 時点で古い（履歴資料）。
+- **正規の定義元は [`crates/yuuka-db/migrations/`](../crates/yuuka-db/migrations/)**（`V17__baseline.sql` ＋ `V18`〜`V55` の前方専用マイグレーション。`refinery` が適用し `refinery_schema_history` で追跡）。各ドメイン crate の repo はテーブルを再定義しない。テーブル一覧と列の概要は旧実装時点の [architecture_v2.md](architecture/architecture_v2.md) §2 にもあるが、v16 時点で古い（履歴資料）。
 - 日時は一貫して **`'YYYY-MM-DD HH:MM:SS'`（ローカル時刻テキスト、`datetime('now','localtime')`）**。
 - 暗号化列は `[encrypted, iv, auth_tag]` の 3 つ組。種類により鍵が異なる（§8）。
 - `message_logs` / `bot_context_notes` / `bot_members` は **`users` への FK を持たない**（Web 未登録の Discord ユーザーも記録するため）。これは意図的（汎用モードの分離キー仕様）。
-- スキーマ進化: `V17__baseline.sql` は旧 Node 実装の最終スキーマを冪等に作成する（既存 DB でも新規 DB でも適用でき、`schema_version='17'` を刻印）。以降の Rust 側の追加: V18 ギルド内チャンネル有効化（`bot_channels`）/ V19 `message_logs` のチャンネル ID / V20 発言禁止チャンネル / V21 PWA クライアント API（`message_logs.source`）/ V22 PWA チャットのリッチ返信永続化（`rich_content`）/ V23 sk-account との紐付け（`users.sk_account_id`）/ V24 システムデフォルト Bot に残っていた MCP・認証情報の利用許可を削除 / V25 sk-account に紐付いていない旧アカウントを削除し、`users.password_hash` と `invite_codes` を撤去 / V26 Webhook エンドポイントを Bot ごとにする（`webhook_endpoints.bot_id`）/ V27 暗黙の `bot_id` 既定値を撤去 / V28 ToDo の自動タグの来歴（`todo_tagging`）/ V29 会話から保存したタイムラインの添付本体を DB に保存（`timeline_media_assets`）/ V30 Bot ごとの LLM プロバイダ・モデル / V31 Bot 名の Discord 連動 / V32〜V33 利用申請の DM の所在と表示名 / V34〜V35 朝報・日報・週報を「定期報告」（`periodic_reports`）へ統合 / V36 読み上げの声（V47 で置き換え）/ V37 会話記憶の評価と忘却（`synapses` の列）/ V38 MCP の OAuth 資格情報 / V39 `users` の主キーを内部 ID（`id`）にし、`discord_id` を任意の列に分離 / V40 招待コード（`invite_codes`。V25 で落とした旧表とは別物）/ V41 Web の通知一覧（`web_notifications`）/ V42 バックアップの PIN から導いた鍵（`user_backup_keys`）/ V43 連携アカウントの表示名とアイコン / V44 端末トークンのクライアント種別 / V45 チャットに残す「お知らせ」（`message_logs.is_notification`）/ V46 FCM の宛先と端末の機能 / V47 声を Bot ごとに（`bot_voices`。旧 `client_voices` は削除）/ V48 案内役に残っていた定期報告を利用者自身の Bot へ付け替え / V49 PWA のプッシュ通知（`web_push_vapid`・`web_push_subscriptions`・`users.web_push_*`）/ V50 メールの要約（`mail_*`）/ V51 Google の連携が切れたアカウント（`google_account_reauth`）。
+- スキーマ進化: `V17__baseline.sql` は旧 Node 実装の最終スキーマを冪等に作成する（既存 DB でも新規 DB でも適用でき、`schema_version='17'` を刻印）。以降の Rust 側の追加: V18 ギルド内チャンネル有効化（`bot_channels`）/ V19 `message_logs` のチャンネル ID / V20 発言禁止チャンネル / V21 PWA クライアント API（`message_logs.source`）/ V22 PWA チャットのリッチ返信永続化（`rich_content`）/ V23 sk-account との紐付け（`users.sk_account_id`）/ V24 システムデフォルト Bot に残っていた MCP・認証情報の利用許可を削除 / V25 sk-account に紐付いていない旧アカウントを削除し、`users.password_hash` と `invite_codes` を撤去 / V26 Webhook エンドポイントを Bot ごとにする（`webhook_endpoints.bot_id`）/ V27 暗黙の `bot_id` 既定値を撤去 / V28 ToDo の自動タグの来歴（`todo_tagging`）/ V29 会話から保存したタイムラインの添付本体を DB に保存（`timeline_media_assets`）/ V30 Bot ごとの LLM プロバイダ・モデル / V31 Bot 名の Discord 連動 / V32〜V33 利用申請の DM の所在と表示名 / V34〜V35 朝報・日報・週報を「定期報告」（`periodic_reports`）へ統合 / V36 読み上げの声（V47 で置き換え）/ V37 会話記憶の評価と忘却（`synapses` の列）/ V38 MCP の OAuth 資格情報 / V39 `users` の主キーを内部 ID（`id`）にし、`discord_id` を任意の列に分離 / V40 招待コード（`invite_codes`。V25 で落とした旧表とは別物）/ V41 Web の通知一覧（`web_notifications`）/ V42 バックアップの PIN から導いた鍵（`user_backup_keys`）/ V43 連携アカウントの表示名とアイコン / V44 端末トークンのクライアント種別 / V45 チャットに残す「お知らせ」（`message_logs.is_notification`）/ V46 FCM の宛先と端末の機能 / V47 声を Bot ごとに（`bot_voices`。旧 `client_voices` は削除）/ V48 案内役に残っていた定期報告を利用者自身の Bot へ付け替え / V49 PWA のプッシュ通知（`web_push_vapid`・`web_push_subscriptions`・`users.web_push_*`）/ V50 メールの要約（`mail_*`）/ V51 Google の連携が切れたアカウント（`google_account_reauth`）/ V52 定期報告とマクロの予定を数え始める時刻（`periodic_reports`・`playbook_schedules` の `due_from`）/ V53 保存期間を過ぎたメールを探す索引 / V54 届かないリマインドの送り直し（`reminders`・`todos` の列）/ V55 Bot ごとのバックアップの状態（`bot_backup_state`）。
 
 ---
 

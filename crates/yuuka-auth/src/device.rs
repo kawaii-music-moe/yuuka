@@ -7,14 +7,14 @@
 //! レスポンス形は Node `sendJson` にバイト単位で合わせる。
 
 use axum::extract::State;
-use axum::http::{header, HeaderMap};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use yuuka_web::error::{bad_request, not_found, server_error};
 use yuuka_web::response::json_ok;
-use yuuka_web::{AppState, AuthenticatedUser, Db};
+use yuuka_web::{bearer_token, AppState, AuthenticatedUser, Db};
 
 use crate::{desktop, sha256_hex};
 use yuuka_core::text::parse_int_prefix;
@@ -33,7 +33,7 @@ async fn list_devices(
 ) -> Response {
     let user_id = user.0.user_id;
     // Bearer 認証時のみ「現在の端末」を判定できる（Cookie 経路では None）。
-    let current_hash = bearer_token(&headers).map(|t| sha256_hex(&t));
+    let current_hash = bearer_token(&headers).map(sha256_hex);
     let tokens = match desktop::list_for_user(&db, &user_id).await {
         Ok(list) => list,
         Err(_) => return server_error(),
@@ -80,16 +80,6 @@ async fn revoke_device(
     )
     .await;
     json_ok(json!({ "success": true }))
-}
-
-/// `Authorization: Bearer <token>` から生トークンを取り出す（Node `getBearerToken`）。
-fn bearer_token(headers: &HeaderMap) -> Option<String> {
-    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let rest = raw
-        .strip_prefix("Bearer ")
-        .or_else(|| raw.strip_prefix("bearer "))?;
-    let tok = rest.trim();
-    (!tok.is_empty()).then(|| tok.to_owned())
 }
 
 /// 端末ID を解決する（Node `typeof id === "number" ? id : parseInt(String(id ?? ""), 10)` +
@@ -186,6 +176,18 @@ mod tests {
         assert_eq!(devices[1]["current"], false);
         // トークン本体は返さない。
         assert!(devices[0].get("token_hash").is_none());
+
+        // 認証が受け付ける書き方なら、どれでも「現在の端末」が分かる。
+        let (st, j) = send(
+            &app,
+            "GET",
+            "/api/devices",
+            ("authorization", "BEARER\ttok-a"),
+            "",
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(j["devices"][0]["current"], true);
 
         // Cookie 経路（good）: current は常に false。
         let (st, j) = send(

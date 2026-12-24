@@ -241,9 +241,13 @@ impl<'a> PlaybookRepo<'a> {
                 }
                 tx.execute(
                     "INSERT INTO playbook_schedules \
-                       (user_id, bot_id, playbook_name, cron_expression, description, enabled) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                       (user_id, bot_id, playbook_name, cron_expression, description, enabled, due_from) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, datetime('now', 'localtime')) \
                      ON CONFLICT(user_id, playbook_name) DO UPDATE SET \
+                       due_from = CASE \
+                         WHEN cron_expression <> excluded.cron_expression \
+                           OR (enabled = 0 AND excluded.enabled = 1) \
+                         THEN excluded.due_from ELSE due_from END, \
                        bot_id = excluded.bot_id, \
                        cron_expression = excluded.cron_expression, \
                        description = excluded.description, \
@@ -293,7 +297,9 @@ impl<'a> PlaybookRepo<'a> {
                 execute_changed(
                     tx,
                     "UPDATE playbook_schedules \
-                         SET enabled = ?1, updated_at = datetime('now', 'localtime') \
+                         SET due_from = CASE WHEN enabled = 0 AND ?1 = 1 \
+                               THEN datetime('now', 'localtime') ELSE due_from END, \
+                             enabled = ?1, updated_at = datetime('now', 'localtime') \
                          WHERE id = ?2 AND user_id = ?3",
                     params![i64::from(enabled), id, uid],
                 )

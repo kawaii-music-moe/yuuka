@@ -18,10 +18,7 @@ pub async fn build_calendar_section(
     let Some(account) = calendar.account_for(user_id, bot_id).await else {
         return String::new();
     };
-    let calendars = calendar
-        .calendars(account.account_id)
-        .await
-        .unwrap_or_default();
+    let calendars = calendar.known_calendars(account.account_id).await;
     if calendars.is_empty() {
         return String::new();
     }

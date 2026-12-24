@@ -401,6 +401,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn enabling_or_retiming_counts_from_now() {
+        let app = app().await;
+        let (_, j) = post(&app, "/api/periodic-reports/create", morning()).await;
+        let id = j["report"]["id"].as_i64().unwrap();
+        for (changes, counts_from_now) in [
+            // 時刻も有効・無効も変えなければ、過ぎた予定を失わない。
+            (json!({"id": id, "name": "朝のお知らせ"}), false),
+            (json!({"id": id, "schedule_cron": "30 7 * * *"}), true),
+            (json!({"id": id, "enabled": false}), false),
+            (json!({"id": id, "enabled": true}), true),
+        ] {
+            app.db()
+                .exec("UPDATE periodic_reports SET due_from = '2020-01-01 00:00:00'");
+            let (st, j) = post(&app, "/api/periodic-reports/update", changes).await;
+            assert_eq!(st, StatusCode::OK, "{j}");
+            let due_from: String = app
+                .db()
+                .conn()
+                .query_row("SELECT due_from FROM periodic_reports", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(due_from.as_str() > "2026", counts_from_now, "{j}");
+        }
+    }
+
+    #[tokio::test]
     async fn invalid_requests_are_rejected() {
         let app = app().await;
         let (st, _) = post(

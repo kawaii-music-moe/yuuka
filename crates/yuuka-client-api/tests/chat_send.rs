@@ -819,6 +819,34 @@ async fn attachments_are_listed_and_served_only_to_their_owner() {
     assert_eq!(content_type.as_deref(), Some("application/octet-stream"));
     assert_eq!(bytes, vec![9, 8, 7]);
 
+    // 中身が変わらないので端末に残してよい。一部だけの取得にも答え、範囲外の応答は端末に残さない。
+    for (range, status, cached, body) in [
+        (
+            "bytes=1-3",
+            StatusCode::PARTIAL_CONTENT,
+            Some("private, max-age=31536000, immutable"),
+            &b"PNG"[..],
+        ),
+        (
+            "bytes=7-",
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            None,
+            &b""[..],
+        ),
+    ] {
+        let req = Request::get(&png_url)
+            .header("cookie", "__Host-yuuka-session=u1")
+            .header("range", range)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), status, "{range}");
+        let cache_control = resp.headers().get("cache-control");
+        assert_eq!(cache_control.map(|v| v.to_str().unwrap()), cached);
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&bytes[..], body, "{range}");
+    }
+
     // 他ユーザーは 404（存在の有無も漏らさない）・未認証は 401・不正な id は 404。
     let (status, _, _) = get_raw(&app, Some("u2"), &png_url).await;
     assert_eq!(status, StatusCode::NOT_FOUND);

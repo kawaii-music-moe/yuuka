@@ -4,22 +4,20 @@
 //! 本移植は同じ Google REST エンドポイントを [`reqwest`] で直接叩く。設定（client_id/secret）は
 //! システム共通、リフレッシュトークンは owner 単位の複数アカウント（`user_google_accounts`）から取り、
 //! **システム鍵**（[`SystemCrypto::decrypt_text`]）で復号する（Node `googleAccountRepo` はシステム鍵で
-//! 暗号化する）。カレンダー一覧は Node `getCachedCalendars` と同じく accountId をまたぐ user 単位の
-//! in-memory キャッシュ（TTL 5 分）を持つ。
+//! 暗号化する）。アクセストークンとカレンダー一覧はアカウントごとに覚える（[`crate::account_cache`]）。
 //!
 //! ## 実 HTTP は本番環境検証待ち（live-deferred）
 //!
 //! `exchange_code` / トークンリフレッシュ / `calendarList` の**実 Google 通信**は本番の OAuth 設定が
 //! 無いと走らせられないため、単体テストでは検証していない（`yuuka-browser` の CDP live 未検証注記と
 //! 同方針）。単体テストは**純ロジックのみ**——`auth_url` 生成（スコープ/パラメータ厳密一致）、
-//! token/userinfo/calendarList の JSON パース（固定文字列フィクスチャ）、キャッシュ TTL 挙動——を
-//! 検証する。実通信は実環境検証で担保する。
+//! token/userinfo/calendarList の JSON パース（固定文字列フィクスチャ）——を検証する。
+//! 実通信は実環境検証で担保する。
 //!
 //! [`SystemCrypto::decrypt_text`]: yuuka_crypto::SystemCrypto::decrypt_text
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use jiff::tz::TimeZone;
@@ -28,16 +26,17 @@ use yuuka_core::text::{encode_component, truncate_chars};
 use yuuka_crypto::SystemCrypto;
 use yuuka_web::Db;
 
+use crate::account_cache::AccountCache;
 use crate::ports::{
     CalendarEventsPort, CalendarPort, CalendarSummary, GoogleError, GoogleEvent, GoogleEventInput,
     GoogleOAuthPort, GoogleProfile, GoogleTokens, LinkedGoogleAccount,
 };
 use crate::{reauth, repo};
 
-/// カレンダーキャッシュの TTL（Node `CACHE_TTL = 5 * 60 * 1000`）。
-const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// HTTP タイムアウト（`yuuka-browser` の 15s に合わせる）。
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+/// 一度も取れていないカレンダー一覧を、返答や画面の表示の前に待つ上限。
+const FIRST_CALENDARS_WAIT: Duration = Duration::from_secs(2);
 
 /// Google の認可エンドポイント（同意画面 URL の基点）。
 const AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -49,8 +48,6 @@ const USERINFO_ENDPOINT: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
 const CALENDAR_LIST_ENDPOINT: &str = "https://www.googleapis.com/calendar/v3/users/me/calendarList";
 /// カレンダー API の基点（`{base}/{calendarId}/events`）。
 const CALENDARS_ENDPOINT: &str = "https://www.googleapis.com/calendar/v3/calendars";
-/// アクセストークンの使い回し期間（Google の有効期限 1 時間より短く取る）。
-const ACCESS_TOKEN_TTL: Duration = Duration::from_secs(50 * 60);
 /// 予定一覧のページ数の上限（1 ページ 250 件・取り込み範囲は 1 か月程度なので十分）。
 const MAX_EVENT_PAGES: usize = 8;
 /// アカウントに既定カレンダーが無いときの登録先（Google の主カレンダーの別名）。
@@ -76,19 +73,15 @@ fn requested_scopes(gmail: bool) -> String {
 
 /// Google の実 HTTP クライアント（OAuth + Calendar）。
 ///
-/// `Db` は `Clone`・`Arc<SystemCrypto>` / `reqwest::Client` は共有安価。カレンダーキャッシュは
-/// user_id をキーに `(一覧, 取得時刻)` を保持する。
+/// 複製は安価で、キャッシュは複製どうしで共有する（裏の取り直しは複製を持って動く）。
+#[derive(Clone)]
 pub struct GoogleHttpClient {
     client_id: String,
     client_secret: String,
     crypto: Arc<SystemCrypto>,
     db: Db,
     http: reqwest::Client,
-    cache: Mutex<HashMap<String, (Vec<CalendarSummary>, Instant)>>,
-    /// アカウント別のアクセストークン（[`ACCESS_TOKEN_TTL`] の間は使い回す）。
-    access_tokens: Mutex<HashMap<i64, (String, Instant)>>,
-    /// アカウント別の書き込み可能カレンダー一覧（[`CACHE_TTL`]）。
-    account_calendars: Mutex<HashMap<i64, (Vec<CalendarSummary>, Instant)>>,
+    accounts: Arc<AccountCache>,
 }
 
 impl std::fmt::Debug for GoogleHttpClient {
@@ -115,9 +108,7 @@ impl GoogleHttpClient {
             crypto,
             db,
             http,
-            cache: Mutex::new(HashMap::new()),
-            access_tokens: Mutex::new(HashMap::new()),
-            account_calendars: Mutex::new(HashMap::new()),
+            accounts: Arc::new(AccountCache::new()),
         }
     }
 
@@ -129,14 +120,10 @@ impl GoogleHttpClient {
         &self,
         account_id: i64,
     ) -> Result<String, GoogleError> {
-        {
-            let guard = self.access_tokens.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((token, fetched)) = guard.get(&account_id) {
-                if fetched.elapsed() < ACCESS_TOKEN_TTL {
-                    return Ok(token.clone());
-                }
-            }
+        if let Some(token) = self.accounts.access_token(account_id) {
+            return Ok(token);
         }
+        let generation = self.accounts.generation(account_id);
         let (_owner, enc, iv, tag) = repo::get_account_tokens(&self.db, account_id)
             .await
             .map_err(|e| GoogleError::Upstream(e.to_string()))?
@@ -145,15 +132,14 @@ impl GoogleHttpClient {
             .refresher()
             .access_token(account_id, &enc, &iv, &tag)
             .await?;
-        let mut guard = self.access_tokens.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(account_id, (access.clone(), Instant::now()));
+        self.accounts
+            .store_access_token(account_id, generation, &access);
         Ok(access)
     }
 
-    /// アカウントのアクセストークンのキャッシュを捨てる（連携し直した・401 が返ったとき）。
+    /// アカウントのアクセストークンのキャッシュを捨てる（401 が返ったとき）。
     pub(crate) fn forget_access_token(&self, account_id: i64) {
-        let mut guard = self.access_tokens.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(&account_id);
+        self.accounts.forget_access_token(account_id);
     }
 
     /// 共有の HTTP クライアント（Gmail の呼び出しで使う）。
@@ -201,20 +187,12 @@ impl GoogleHttpClient {
         Ok(parse_calendar_list(&body))
     }
 
-    /// primary アカウントの復号済みリフレッシュトークン経由でカレンダー一覧を取得する（キャッシュ非経由）。
+    /// アカウントで書き込めるカレンダーの一覧を取りに行く（覚えている一覧は見ない）。
     ///
     /// # Errors
     /// アカウント不在 / 復号失敗 / 上流失敗時 [`GoogleError`]。
-    async fn list_primary(&self, user_id: &str) -> Result<Vec<CalendarSummary>, GoogleError> {
-        let tokens = repo::get_primary_account_tokens(&self.db, user_id)
-            .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?
-            .ok_or(GoogleError::NotConfigured)?;
-        let (account_id, enc, iv, tag) = tokens;
-        let access = self
-            .refresher()
-            .access_token(account_id, &enc, &iv, &tag)
-            .await?;
+    async fn fetch_calendars(&self, account_id: i64) -> Result<Vec<CalendarSummary>, GoogleError> {
+        let access = self.access_token_for_account(account_id).await?;
         self.fetch_calendar_list(&access).await
     }
 }
@@ -371,11 +349,6 @@ fn parse_profile(body: &str) -> GoogleProfile {
     }
 }
 
-/// キャッシュエントリを採用できるか（Node `getCachedCalendars`: 非空 + TTL 内のみヒット）。
-fn cache_entry_is_fresh(calendars: &[CalendarSummary], age: Duration) -> bool {
-    !calendars.is_empty() && age < CACHE_TTL
-}
-
 /// calendarList 応答 JSON を `CalendarSummary` へ写像する（`id` と `summary` の両方があるものだけ）。
 fn parse_calendar_list(body: &str) -> Vec<CalendarSummary> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
@@ -463,20 +436,14 @@ impl GoogleOAuthPort for GoogleHttpClient {
 #[async_trait]
 impl CalendarPort for GoogleHttpClient {
     async fn cached_calendars(&self, user_id: &str) -> Vec<CalendarSummary> {
-        // キャッシュヒット（Node `getCachedCalendars`: 非空 + TTL 内のみ採用）。
-        {
-            let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((calendars, fetched)) = guard.get(user_id) {
-                if cache_entry_is_fresh(calendars, fetched.elapsed()) {
-                    return calendars.clone();
-                }
+        match repo::get_primary_account(&self.db, user_id).await {
+            Ok(Some(account)) => self.known_calendars(account.id).await,
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                tracing::warn!(error = %e, "Google アカウントを読み取れませんでした（カレンダーの一覧は空にします）");
+                Vec::new()
             }
         }
-        // ミス時は取得。あらゆる失敗は空一覧へ縮退（Null と同じ非致命挙動）。
-        let calendars = self.list_primary(user_id).await.unwrap_or_default();
-        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(user_id.to_owned(), (calendars.clone(), Instant::now()));
-        calendars
     }
 
     async fn list_for_account(
@@ -500,18 +467,8 @@ impl CalendarPort for GoogleHttpClient {
         self.fetch_calendar_list(&access).await
     }
 
-    fn invalidate_user(&self, user_id: &str) {
-        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(user_id);
-    }
-
     fn invalidate_account(&self, account_id: i64) {
-        // 連携し直すと許可の範囲が変わりうるので、古いアクセストークンは使い回さない。
-        self.forget_access_token(account_id);
-        // キャッシュは user 単位（Node は accountId 単位だが本移植は primary 一覧のみキャッシュする）。
-        // accountId → user の逆引きは持たないため、安全側で全キャッシュを掃く。
-        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.clear();
+        self.accounts.invalidate(account_id);
     }
 }
 
@@ -617,25 +574,23 @@ impl CalendarEventsPort for GoogleHttpClient {
     }
 
     async fn calendars(&self, account_id: i64) -> Result<Vec<CalendarSummary>, GoogleError> {
-        {
-            let guard = self
-                .account_calendars
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some((calendars, fetched)) = guard.get(&account_id) {
-                if cache_entry_is_fresh(calendars, fetched.elapsed()) {
-                    return Ok(calendars.clone());
-                }
-            }
+        if let Some(calendars) = self.accounts.fresh_calendars(account_id) {
+            return Ok(calendars);
         }
-        let access = self.access_token_for_account(account_id).await?;
-        let calendars = self.fetch_calendar_list(&access).await?;
-        let mut guard = self
-            .account_calendars
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        guard.insert(account_id, (calendars.clone(), Instant::now()));
+        let generation = self.accounts.generation(account_id);
+        let calendars = self.fetch_calendars(account_id).await?;
+        self.accounts
+            .store_calendars(account_id, generation, &calendars);
         Ok(calendars)
+    }
+
+    async fn known_calendars(&self, account_id: i64) -> Vec<CalendarSummary> {
+        let client = self.clone();
+        self.accounts
+            .calendars_now(account_id, FIRST_CALENDARS_WAIT, async move {
+                client.fetch_calendars(account_id).await
+            })
+            .await
     }
 
     async fn insert_event(
@@ -772,17 +727,15 @@ impl CalendarEventsPort for GoogleHttpClient {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use jiff::tz::{Offset, TimeZone};
     use yuuka_crypto::SystemCrypto;
     use yuuka_test_support::TestDb;
 
     use super::{
-        cache_entry_is_fresh, encode_component, google_time_to_local, is_invalid_grant,
-        local_to_rfc3339, one_hour_after, parse_access_token, parse_calendar_list, parse_events,
-        parse_profile, parse_tokens, requested_scopes, CalendarSummary, GoogleError, GoogleProfile,
-        TokenRefresher, CACHE_TTL, OAUTH_SCOPES,
+        encode_component, google_time_to_local, is_invalid_grant, local_to_rfc3339, one_hour_after,
+        parse_access_token, parse_calendar_list, parse_events, parse_profile, parse_tokens,
+        requested_scopes, CalendarSummary, GoogleError, GoogleProfile, TokenRefresher,
+        OAUTH_SCOPES,
     };
 
     fn hours(h: i8) -> TimeZone {
@@ -1030,29 +983,6 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn cache_hit_requires_nonempty_and_within_ttl() {
-        let one = vec![CalendarSummary {
-            id: "c".to_owned(),
-            summary: "s".to_owned(),
-        }];
-        // 非空 + TTL 内 → 採用。
-        assert!(cache_entry_is_fresh(&one, Duration::from_secs(10)));
-        // 非空 + TTL 直前 → 採用。
-        assert!(cache_entry_is_fresh(
-            &one,
-            CACHE_TTL - Duration::from_secs(1)
-        ));
-        // 非空 + TTL 経過 → 破棄（再取得）。
-        assert!(!cache_entry_is_fresh(&one, CACHE_TTL));
-        assert!(!cache_entry_is_fresh(
-            &one,
-            CACHE_TTL + Duration::from_secs(1)
-        ));
-        // 空一覧は TTL 内でも採用しない（Node と一致・空をキャッシュ固着させない）。
-        assert!(!cache_entry_is_fresh(&[], Duration::from_secs(0)));
     }
 
     #[test]

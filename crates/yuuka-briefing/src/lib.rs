@@ -23,6 +23,6 @@ mod tools;
 
 pub use compose::{build_report_embed, REPORT_COLOR};
 pub use model::{PeriodicReport, ReportSection, ReportSettings, TargetType};
-pub use repo::{find_report, list_enabled_reports, list_reports};
+pub use repo::{find_report, init_due_from, list_enabled_reports, list_reports, start_report};
 pub use routes::{routes, routes_with, DeliveryRunner, LateDeliveryRunner, NullDeliveryRunner};
 pub use tools::{tools, tools_with, tools_with_aux_text};

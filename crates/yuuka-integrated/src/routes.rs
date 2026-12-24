@@ -413,7 +413,6 @@ pub(crate) async fn google_accounts_delete(
 
 pub(crate) async fn google_accounts_calendars(
     user: AuthenticatedUser,
-    Extension(rt): Extension<Arc<IntegratedRuntime>>,
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
@@ -439,7 +438,6 @@ pub(crate) async fn google_accounts_calendars(
         return Ok((StatusCode::FORBIDDEN, Json(json!({ "success": false }))).into_response());
     };
     yuuka_google::repo::update_account_calendars(db, acct.id, &calendars).await?;
-    rt.calendar.invalidate_account(acct.id);
     Ok(json_ok(json!({ "success": true })))
 }
 

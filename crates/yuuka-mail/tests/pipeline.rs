@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -105,6 +106,8 @@ impl GmailPort for FakeGmail {
 
 struct FakeLlm {
     reply: Mutex<LlmReply>,
+    /// 応答しない（いつまでも返らない）。
+    hangs: Mutex<bool>,
     prompts: Mutex<Vec<String>>,
 }
 
@@ -112,6 +115,10 @@ struct FakeLlm {
 impl MailLlm for FakeLlm {
     async fn generate(&self, _user: &str, _system: &str, prompt: &str, _schema: Value) -> LlmReply {
         self.prompts.lock().unwrap().push(prompt.to_owned());
+        let hangs = *self.hangs.lock().unwrap();
+        if hangs {
+            std::future::pending::<()>().await;
+        }
         self.reply.lock().unwrap().clone()
     }
 }
@@ -159,6 +166,8 @@ struct World {
     notifier: Arc<FakeNotifier>,
     pipeline: MailPipeline,
     start: ZonedDateTime,
+    /// 1 人にかける時間の上限。
+    limit: Duration,
 }
 
 fn scope() -> UserScope {
@@ -198,6 +207,7 @@ impl World {
         let gmail = Arc::new(FakeGmail::default());
         let llm = Arc::new(FakeLlm {
             reply: Mutex::new(analysis(false)),
+            hangs: Mutex::new(false),
             prompts: Mutex::new(Vec::new()),
         });
         let notifier = Arc::new(FakeNotifier {
@@ -212,6 +222,7 @@ impl World {
             notifier,
             pipeline,
             start,
+            limit: Duration::from_secs(60),
         }
     }
 
@@ -221,9 +232,10 @@ impl World {
             .start
             .checked_add(SignedDuration::from_mins(mins))
             .unwrap();
-        self.pipeline
-            .tick(&now, CrossUserAccess::for_scheduled_task())
-            .await;
+        let cross = CrossUserAccess::for_scheduled_task();
+        for target in self.pipeline.begin(&now, cross).await {
+            self.pipeline.run(&target, &now, self.limit).await;
+        }
     }
 
     fn mail(&self, id: &str, from: &str, body: &str) -> GmailMessage {
@@ -347,6 +359,52 @@ async fn receiving_goes_on_while_the_llm_is_down() {
     *w.llm.reply.lock().unwrap() = analysis(false);
     w.tick(20).await;
     assert!(w.mails().await.iter().all(|m| m.status == "done"));
+}
+
+#[tokio::test]
+async fn an_llm_that_never_answers_does_not_hold_up_the_rest() {
+    let mut w = World::new().await;
+    w.limit = Duration::from_secs(1);
+    w.tick(0).await;
+    *w.llm.hangs.lock().unwrap() = true;
+    w.gmail
+        .arrive("110", vec![w.mail("m1", "a@example.com", "1")]);
+    // 打ち切って戻り、応答が無かったときと同じように休む。
+    w.tick(5).await;
+    w.tick(6).await;
+    assert_eq!(w.llm_calls(), 1);
+    assert_eq!(w.mails().await[0].status, "pending");
+
+    *w.llm.hangs.lock().unwrap() = false;
+    w.limit = Duration::from_secs(60);
+    w.tick(20).await;
+    assert_eq!(w.mails().await[0].status, "done");
+}
+
+#[tokio::test]
+async fn work_beyond_the_time_limit_moves_to_the_next_cycle() {
+    let mut w = World::new().await;
+    w.tick(0).await;
+    w.gmail
+        .arrive("110", vec![w.mail("m1", "a@example.com", "1")]);
+    w.limit = Duration::ZERO;
+    w.tick(5).await;
+    assert_eq!(w.mails().await[0].status, "new", "届いたことは記録する");
+    assert_eq!(w.llm_calls(), 0);
+    w.limit = Duration::from_secs(60);
+    w.tick(6).await;
+    assert_eq!(w.mails().await[0].status, "done");
+
+    // 時間が残っていなければ送り始めない。次の周期に 1 回だけ届く。
+    w.limit = Duration::ZERO;
+    w.tick(91).await;
+    let deliveries = repo::recent_deliveries(&w.db, &scope()).await.unwrap();
+    assert_eq!(deliveries[0].status, "pending");
+    assert!(w.sent_titles().is_empty());
+    w.limit = Duration::from_secs(60);
+    w.tick(92).await;
+    w.tick(93).await;
+    assert_eq!(w.sent_titles().len(), 1);
 }
 
 #[tokio::test]

@@ -56,6 +56,7 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::{Peer, RoleClient, ServiceExt};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
+use yuuka_core::refresh::RefreshGate;
 use yuuka_crypto::SystemCrypto;
 use yuuka_outbound::{
     assert_safe_outbound_url, assert_safe_outbound_url_without_dns, resolve_public_addrs,
@@ -67,7 +68,7 @@ use crate::provider::tools_to_cache_json;
 use crate::repo::{self, McpServerRecord};
 use crate::{
     ui_meta_from_meta, AuthorizationCallback, AuthorizationStart, McpClient, McpTool,
-    ToolsRefreshState, UI_EXTENSION_ID, UI_RESOURCE_MIME_TYPE,
+    UI_EXTENSION_ID, UI_RESOURCE_MIME_TYPE,
 };
 
 /// 1 リクエストのタイムアウト。`tools/call` では、進捗通知が途切れてからの待ち時間の上限。
@@ -360,7 +361,7 @@ pub struct RmcpClient {
     /// 認可 URL を発行してコールバックを待っているセッション。
     pending: PendingAuthorizations,
     /// ツール一覧の再取得の状態（チャットのターンをまたいで共有する。issue #331 項目 1）。
-    tools_refresh: Arc<ToolsRefreshState>,
+    tools_refresh: Arc<RefreshGate<i64>>,
 }
 
 impl RmcpClient {
@@ -809,7 +810,7 @@ impl McpClient for RmcpClient {
         self.challenges().contains_key(&server_id)
     }
 
-    fn tools_refresh_state(&self) -> Option<Arc<ToolsRefreshState>> {
+    fn tools_refresh_state(&self) -> Option<Arc<RefreshGate<i64>>> {
         Some(Arc::clone(&self.tools_refresh))
     }
 
@@ -817,7 +818,7 @@ impl McpClient for RmcpClient {
         self.drop_connection(server_id).await;
         self.challenges().remove(&server_id);
         self.pending.forget_server(server_id).await;
-        // 認証情報の変更などで直っているかもしれないので、次のターンで取り直せるようにする。
+        // 認証情報の変更などで直っているかもしれないので、次のターンで取り直せるようにする（動いている取得は捨てる）。
         self.tools_refresh.forget(server_id);
     }
 }

@@ -23,15 +23,18 @@ pub struct DueReminder {
     pub target_type: Option<String>,
     pub target_id: Option<String>,
     pub source: Option<String>,
+    /// 続けて送信に失敗した回数。
+    pub send_failures: i64,
 }
 
-const DUE_COLUMNS: &str =
-    "id, user_id, bot_id, message, trigger_at, repeat_rule, target_type, target_id, source";
+const DUE_COLUMNS: &str = "id, user_id, bot_id, message, trigger_at, repeat_rule, target_type, \
+     target_id, source, send_failures";
 
 impl ReminderRepo<'_> {
     /// 送信期限に達した pending リマインドを**全ユーザー横断**で返す（現行 `listDuePending`）。
     ///
-    /// `status='pending' AND trigger_at <= datetime('now','localtime')` を `trigger_at` 昇順。
+    /// `status='pending' AND trigger_at <= datetime('now','localtime')` を `trigger_at` 昇順。送信に失敗した分は、
+    /// 送り直す時刻（[`ReminderRepo::retry_later`]）まで返さない。
     ///
     /// # Errors
     /// クエリ失敗時 [`DbError`]。
@@ -44,6 +47,7 @@ impl ReminderRepo<'_> {
                 let sql = format!(
                     "SELECT {DUE_COLUMNS} FROM reminders \
                      WHERE status = 'pending' AND trigger_at <= datetime('now', 'localtime') \
+                       AND (send_next_at IS NULL OR send_next_at <= datetime('now', 'localtime')) \
                      ORDER BY trigger_at ASC"
                 );
                 query_all(conn, &sql, [], row_to_due)
@@ -68,6 +72,29 @@ impl ReminderRepo<'_> {
             .await
     }
 
+    /// 送信の失敗を数え、`at`（DB 形式）まで送り直さない。
+    ///
+    /// # Errors
+    /// 更新失敗時 [`DbError`]。
+    pub async fn retry_later(
+        &self,
+        _cron: CrossUserAccess,
+        id: i64,
+        at: String,
+    ) -> Result<(), DbError> {
+        self.writer
+            .execute(move |conn| {
+                conn.execute(
+                    "UPDATE reminders SET send_failures = send_failures + 1, send_next_at = ?2 \
+                     WHERE id = ?1",
+                    params![id, at],
+                )
+                .map_err(map_sqlite)?;
+                Ok(())
+            })
+            .await
+    }
+
     /// 繰り返しリマインドを次回時刻へ再スケジュール（`status='pending'` へ戻す・現行 `rescheduleRepeat`）。
     ///
     /// `next_trigger_at` は DB 形式 `'YYYY-MM-DD HH:MM:SS'`（呼び出し側で cron 式から算出済み）。
@@ -83,7 +110,8 @@ impl ReminderRepo<'_> {
         self.writer
             .execute(move |conn| {
                 conn.execute(
-                    "UPDATE reminders SET trigger_at = ?1, status = 'pending' WHERE id = ?2",
+                    "UPDATE reminders SET trigger_at = ?1, status = 'pending', \
+                       send_failures = 0, send_next_at = NULL WHERE id = ?2",
                     params![next_trigger_at, id],
                 )
                 .map_err(map_sqlite)?;
@@ -104,5 +132,6 @@ fn row_to_due(row: &Row) -> rusqlite::Result<DueReminder> {
         target_type: row.get("target_type")?,
         target_id: row.get("target_id")?,
         source: row.get("source")?,
+        send_failures: row.get("send_failures")?,
     })
 }

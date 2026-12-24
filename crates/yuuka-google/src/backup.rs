@@ -1,47 +1,42 @@
 //! ユーザー単位バックアップの live 実装（`BackupPort` の実 Drive アップロード・Node `backupService.ts`）。
 //!
-//! Node は当該ユーザーの行だけを抽出した一時 SQLite を `archiver` で ZIP 化し、ユーザー個人の Google Drive
-//! へタイムスタンプ付き新規ファイルとしてアップロードし、`backup_generations` を超える古い世代を削除する。
-//! 本移植は同じ手順を [`rusqlite`]（一時 DB エクスポート）+ [`zip`]（deflate）+ [`reqwest`]（Drive
-//! multipart アップロード）で行う。リフレッシュトークンは owner の primary アカウント（`user_google_accounts`）
-//! から取り、**システム鍵**（[`SystemCrypto::decrypt_text`]）で復号する（[`crate::http::GoogleHttpClient`]
-//! と同一のトークン経路）。
+//! 所有 Bot ごとに、その Bot の行だけを抽出した一時 SQLite を作り、ZIP と暗号化（[`crate::bot_package`]）を
+//! してから、ユーザー個人の Google Drive へタイムスタンプ付きの新規ファイルとして置き、
+//! `backup_generations` を超える古い世代を消す。Drive との通信は [`crate::drive`] が持つ。
+//! リフレッシュトークンは owner の primary アカウント（`user_google_accounts`）から取り、**システム鍵**
+//! （[`SystemCrypto::decrypt_text`]）で復号する（[`crate::http::GoogleHttpClient`] と同一のトークン経路）。
 //!
-//! ## 実 HTTP は本番環境検証待ち（live-deferred）
-//!
-//! Drive の `files.create`（multipart アップロード）/ `files.list` / `files.delete` の**実 Google 通信**は
-//! 本番の OAuth 設定が無いと走らせられないため、単体テストでは検証していない（[`crate::http`] の
-//! `GoogleHttpClient` と同方針）。単体テストは**純ロジックのみ**——ユーザースコープ行/スキーマのコピー
-//! （in-memory/temp SQLite）、バックアップファイル名の書式、世代プルーニングの選択、multipart ボディの
-//! 組み立て形状——を検証する。実通信は実環境検証で担保する。
+//! 結果は Bot ごとに `bot_backup_state` へ記録する。失敗した Bot だけを、間隔を空けて送り直すため
+//! （いつ送るかを決めるのは `yuuka-services` の定期処理）。
 //!
 //! [`SystemCrypto::decrypt_text`]: yuuka_crypto::SystemCrypto::decrypt_text
 
+use std::collections::HashSet;
 use std::io::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use rusqlite::Connection;
+use jiff::ZonedDateTime;
+use rusqlite::{params, Connection};
+use yuuka_core::datetime::{local_to_db, local_to_db_after};
 use yuuka_core::DbError;
 use yuuka_crypto::SystemCrypto;
 use yuuka_db::{map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
 
-use crate::bot_package;
-use crate::ports::{BackupPort, GoogleError};
+use crate::bot_package::{self, BackupKey};
+use crate::drive::DriveFolder;
+use crate::ports::{BackupOutcome, BackupPort, BackupReport, GoogleError};
 use crate::repo;
 
 /// バックアップファイル名のプレフィックス（Node `BACKUP_PREFIX`）。
 const BACKUP_PREFIX: &str = "yuuka_backup_";
-/// バックアップファイルの MIME。Bot 単位の暗号化パッケージ（JSON の封筒）をそのまま置く。
-const BACKUP_MIME: &str = "application/octet-stream";
-/// HTTP タイムアウト（`GoogleHttpClient` と揃える）。
-const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-/// Drive multipart アップロードエンドポイント（`drive.files.create`・`uploadType=multipart`）。
-const UPLOAD_ENDPOINT: &str =
-    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id%2CwebViewLink";
-/// Drive ファイル一覧エンドポイント（`drive.files.list`）。
-const FILES_ENDPOINT: &str = "https://www.googleapis.com/drive/v3/files";
+/// 失敗したあと、次に試すまでの時間。使い切ったら、最後の値を繰り返す。
+const RETRY_HOURS: [i64; 4] = [1, 3, 8, 24];
+/// 手動のバックアップの終わりを、画面の要求を待たせたまま待つ時間。手前のプロキシの上限（nginx の既定は
+/// 60 秒）より短くする。
+const MANUAL_WAIT: Duration = Duration::from_secs(45);
 
 /// ユーザーデータが分離されているテーブル群（Node `USER_SCOPED_TABLES`・backupService.ts:29-49）。
 ///
@@ -129,13 +124,6 @@ const BOT_SCOPED_TABLES: &[&str] = &[
     "timeline_records",
 ];
 
-/// Drive ファイルの最小ビュー（Node `listBackupFiles` の返り値要素）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DriveFile {
-    id: String,
-    name: String,
-}
-
 /// ユーザーのバックアップ設定（Node `getUserBackupConfig`・`users` 行）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupConfig {
@@ -150,6 +138,7 @@ pub struct BackupConfig {
 ///
 /// [`crate::http::GoogleHttpClient`] とトークン経路（primary アカウントの復号リフレッシュトークン →
 /// アクセストークン）を共有する。共有 `reqwest::Client` / `Arc<SystemCrypto>` / `Db` を注入する。
+#[derive(Clone)]
 pub struct GoogleBackupClient {
     client_id: String,
     client_secret: String,
@@ -157,6 +146,8 @@ pub struct GoogleBackupClient {
     db: Db,
     http: reqwest::Client,
     media_dir: std::path::PathBuf,
+    /// バックアップを動かしている利用者（手動と定期が重ならないようにする）。
+    running: Arc<Mutex<HashSet<String>>>,
 }
 
 impl std::fmt::Debug for GoogleBackupClient {
@@ -184,6 +175,7 @@ impl GoogleBackupClient {
             db,
             http,
             media_dir: std::path::PathBuf::from("data/media"),
+            running: Arc::default(),
         }
     }
 
@@ -216,163 +208,151 @@ impl GoogleBackupClient {
         .await
     }
 
-    /// ZIP バイト列を Drive へ multipart アップロードする（Node `uploadToGoogleDrive`＝`drive.files.create`）。
-    /// 返り値は `webViewLink`（無ければ空文字・Node と同じ）。
+    /// 所有 Bot をバックアップする。`only` があれば、その Bot だけ。
+    ///
+    /// 1 つの Bot が失敗しても、残りは続ける。`at` はこの回の時刻で、Bot ごとの結果と一緒に記録する。
     ///
     /// # Errors
-    /// 上流 HTTP 失敗 / 非 2xx 時 [`GoogleError::Upstream`]。
-    async fn upload_zip(
+    /// どの Bot も送れない理由（無効・PIN 未設定・連携切れ）があるとき [`GoogleError`]。
+    pub async fn back_up(
         &self,
-        access_token: &str,
-        file_name: &str,
-        folder_id: Option<&str>,
-        zip_bytes: Vec<u8>,
-    ) -> Result<String, GoogleError> {
-        let (content_type, body) = build_multipart_body(file_name, folder_id, &zip_bytes);
-        let resp = self
-            .http
-            .post(UPLOAD_ENDPOINT)
-            .bearer_auth(access_token)
-            .header(reqwest::header::CONTENT_TYPE, content_type)
-            .body(body)
-            .timeout(HTTP_TIMEOUT)
-            .send()
+        user_id: &str,
+        only: Option<&[String]>,
+        at: &ZonedDateTime,
+    ) -> Result<BackupOutcome, GoogleError> {
+        let Some(_running) = Running::start(&self.running, user_id) else {
+            return Ok(BackupOutcome::AlreadyRunning);
+        };
+        let config = read_backup_config(&self.db, user_id)
             .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-        let text = crate::http::success_text(resp, "drive upload").await?;
-        Ok(parse_web_view_link(&text))
-    }
+            .map_err(upstream)?
+            .filter(|config| config.enabled)
+            .ok_or(GoogleError::NotConfigured)?;
+        let key = bot_package::load_backup_key(&self.db, &self.crypto, user_id)
+            .await
+            .map_err(upstream)?
+            .ok_or_else(|| upstream("backup PIN is not set"))?;
+        let bots = bot_package::list_owned_bots(&self.db, user_id)
+            .await
+            .map_err(upstream)?;
 
-    /// プレフィックスでバックアップファイル一覧を取得する（Node `listBackupFiles`・createdTime desc）。
-    /// 失敗は空一覧へ縮退する（Node は catch → `[]`）。
-    async fn list_backup_files(
-        &self,
-        access_token: &str,
-        folder_id: Option<&str>,
-        prefix: &str,
-    ) -> Vec<DriveFile> {
-        let mut query = format!("name contains '{prefix}' and trashed=false");
-        if let Some(fid) = folder_id.filter(|f| !f.is_empty()) {
-            query.push_str(&format!(" and '{fid}' in parents"));
-        }
-        let params = [
-            ("q", query.as_str()),
-            ("fields", "files(id,name,createdTime)"),
-            ("orderBy", "createdTime desc"),
-            ("pageSize", "100"),
-            ("spaces", "drive"),
-        ];
-        let resp = self
-            .http
-            .get(FILES_ENDPOINT)
-            .query(&params)
-            .bearer_auth(access_token)
-            .timeout(HTTP_TIMEOUT)
-            .send()
-            .await;
-        let Ok(resp) = resp else {
-            return Vec::new();
-        };
-        if !resp.status().is_success() {
-            return Vec::new();
-        }
-        let Ok(text) = resp.text().await else {
-            return Vec::new();
-        };
-        parse_backup_files(&text, prefix)
-    }
-
-    /// Drive ファイルを削除する（Node `deleteDriveFile`）。成功は `true`（失敗は false へ縮退）。
-    async fn delete_file(&self, access_token: &str, file_id: &str) -> bool {
-        let url = format!("{FILES_ENDPOINT}/{file_id}");
-        let resp = self
-            .http
-            .delete(&url)
-            .bearer_auth(access_token)
-            .timeout(HTTP_TIMEOUT)
-            .send()
-            .await;
-        matches!(resp, Ok(r) if r.status().is_success())
-    }
-
-    /// 世代管理: 保持世代数を超える古いバックアップを削除する（Node `runBackup` の §8.2）。
-    /// 個々の失敗は握り潰す（Node の per-file try 相当・全体は非致命）。
-    async fn prune_generations(
-        &self,
-        access_token: &str,
-        folder_id: Option<&str>,
-        prefix: &str,
-        generations: i64,
-    ) {
-        let gens = generations.max(1);
-        let files = self
-            .list_backup_files(access_token, folder_id, prefix)
-            .await;
-        for file in stale_files(&files, gens) {
-            if self.delete_file(access_token, &file.id).await {
-                tracing::info!(name = %file.name, "🗑️ [Backup] 古い世代を削除しました");
+        let mut report = BackupReport::default();
+        for (bot_id, name) in bots {
+            if only.is_some_and(|only| !only.contains(&bot_id)) {
+                continue;
+            }
+            let uploaded = match self.back_up_bot(user_id, &bot_id, &key, &config).await {
+                Ok(Some(url)) => {
+                    report.url = url;
+                    report.uploaded += 1;
+                    true
+                }
+                // 作る前に消された Bot。
+                Ok(None) => continue,
+                // 連携し直すまで、どの Bot も送れない。
+                Err(e @ (GoogleError::InvalidGrant | GoogleError::NotConfigured)) => return Err(e),
+                Err(e) => {
+                    tracing::warn!(user = %user_id, bot = %bot_id, error = ?e, "⚠️ [Backup] Bot のバックアップに失敗");
+                    report.failed.push(name);
+                    false
+                }
+            };
+            if let Err(e) = record_result(&self.db, &bot_id, uploaded, at).await {
+                tracing::warn!(bot = %bot_id, error = %e, "⚠️ [Backup] Bot ごとの結果を記録できませんでした");
             }
         }
+        if let Err(e) = touch_backup_last_run(&self.db, user_id, at).await {
+            tracing::warn!(user = %user_id, error = %e, "⚠️ [Backup] last_run 更新に失敗");
+        }
+        Ok(BackupOutcome::Finished(report))
     }
+
+    /// Bot 1 つ分を作って置き、古い世代を消す。返り値は置いたファイルの URL（Bot が無ければ `None`）。
+    async fn back_up_bot(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        key: &BackupKey,
+        config: &BackupConfig,
+    ) -> Result<Option<String>, GoogleError> {
+        // アクセストークンは 1 時間で切れるので、Bot ごとに取り直す。
+        let access_token = self.access_token_for(user_id).await?;
+        let Some(export) =
+            bot_package::export_bot_database(&self.db, user_id, bot_id, &self.media_dir)
+                .await
+                .map_err(upstream)?
+        else {
+            return Ok(None);
+        };
+        let package = bot_package::seal_bot_package(export, key.clone())
+            .await
+            .map_err(upstream)?;
+        let folder = DriveFolder {
+            http: &self.http,
+            access_token: &access_token,
+            folder_id: config.folder_id.as_deref().filter(|f| !f.is_empty()),
+        };
+        let file_name = backup_file_name(bot_id, ZonedDateTime::now().datetime());
+        let url = folder.upload(&file_name, &package).await?;
+        folder
+            .prune(&bot_backup_prefix(bot_id), config.generations)
+            .await;
+        Ok(Some(url))
+    }
+}
+
+/// 利用者 1 人につき 1 つだけ動かすための印。落とすと外れる。
+struct Running {
+    users: Arc<Mutex<HashSet<String>>>,
+    user_id: String,
+}
+
+impl Running {
+    /// すでに動いていれば `None`。
+    fn start(users: &Arc<Mutex<HashSet<String>>>, user_id: &str) -> Option<Self> {
+        let added = users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(user_id.to_owned());
+        added.then(|| Self {
+            users: Arc::clone(users),
+            user_id: user_id.to_owned(),
+        })
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.user_id);
+    }
+}
+
+fn upstream(e: impl std::fmt::Display) -> GoogleError {
+    GoogleError::Upstream(e.to_string())
 }
 
 #[async_trait]
 impl BackupPort for GoogleBackupClient {
-    /// 所有 Bot ごとに暗号化パッケージ（[`crate::bot_package`]）を作り、Drive へ置く。
+    /// 所有 Bot をすべてバックアップする。[`MANUAL_WAIT`] で終わらなければ、続けたまま先に返る。
     ///
-    /// 暗号鍵はあらかじめ設定した PIN から導いたもの（`user_backup_keys`）。PIN 未設定なら作らない。
-    /// 世代管理は Bot ごと（ファイル名の `yuuka_backup_<botId>_` で区別）に行う。
-    async fn run_backup(&self, user_id: &str) -> Result<String, GoogleError> {
-        // 1) バックアップ設定を検証（Node `runBackup`: ユーザー不在/無効は失敗）。
-        let config = read_backup_config(&self.db, user_id)
-            .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?
-            .ok_or(GoogleError::NotConfigured)?;
-        if !config.enabled {
-            return Err(GoogleError::NotConfigured);
+    /// 別のタスクで動かすので、呼び出し側の要求が切れても、送信は途中で止まらない。
+    async fn run_backup(&self, user_id: &str) -> Result<BackupOutcome, GoogleError> {
+        let client = self.clone();
+        let user_id = user_id.to_owned();
+        let mut run = tokio::spawn(async move {
+            let result = client.back_up(&user_id, None, &ZonedDateTime::now()).await;
+            if let Err(e) = &result {
+                tracing::warn!(user = %user_id, error = ?e, "⚠️ [Backup] 手動バックアップに失敗");
+            }
+            result
+        });
+        match tokio::time::timeout(MANUAL_WAIT, &mut run).await {
+            Ok(finished) => finished.map_err(upstream)?,
+            Err(_) => Ok(BackupOutcome::Continuing),
         }
-
-        // 2) 暗号鍵（PIN 由来）と対象 Bot を解決する。
-        let key = bot_package::load_backup_key(&self.db, &self.crypto, user_id)
-            .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?
-            .ok_or_else(|| GoogleError::Upstream("backup PIN is not set".to_owned()))?;
-        let bots = bot_package::list_owned_bots(&self.db, user_id)
-            .await
-            .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-
-        // 3) Bot ごとにエクスポート → 暗号化 → アップロード → 世代管理。
-        let access = self.access_token_for(user_id).await?;
-        let mut last_url = String::new();
-        for (bot_id, _name) in &bots {
-            let Some(export) =
-                bot_package::export_bot_database(&self.db, user_id, bot_id, &self.media_dir)
-                    .await
-                    .map_err(|e| GoogleError::Upstream(e.to_string()))?
-            else {
-                continue;
-            };
-            let package = bot_package::seal_bot_package(&export, &key)
-                .map_err(|e| GoogleError::Upstream(e.to_string()))?;
-            let file_name = backup_file_name(bot_id, jiff::ZonedDateTime::now().datetime());
-            last_url = self
-                .upload_zip(&access, &file_name, config.folder_id.as_deref(), package)
-                .await?;
-            // 失敗しても本体成功は返す（Node は prune を try で握り潰す）。
-            self.prune_generations(
-                &access,
-                config.folder_id.as_deref(),
-                &bot_backup_prefix(bot_id),
-                config.generations,
-            )
-            .await;
-        }
-
-        // 4) 最終実行時刻を更新（Node `touchBackupLastRun`）。失敗は握り潰す（本体成功を優先）。
-        if let Err(e) = touch_backup_last_run(&self.db, user_id).await {
-            tracing::warn!(user = %user_id, error = %e, "⚠️ [Backup] last_run 更新に失敗");
-        }
-        Ok(last_url)
     }
 }
 
@@ -698,13 +678,6 @@ fn backup_file_name(bot_id: &str, now: jiff::civil::DateTime) -> String {
     )
 }
 
-/// 保持世代数を超える古いバックアップ（createdTime desc 前提の `generations` 件目以降）を返す
-/// （Node `files.slice(generations)`）。`generations` は 1 以上にクランプ済み前提。
-fn stale_files(files: &[DriveFile], generations: i64) -> Vec<DriveFile> {
-    let keep = usize::try_from(generations.max(1)).unwrap_or(usize::MAX);
-    files.iter().skip(keep).cloned().collect()
-}
-
 /// 単一ファイルを deflate ZIP にして返す（Node `archiver` の `archive.file(..., { name })` 相当）。
 ///
 /// # Errors
@@ -720,91 +693,6 @@ pub(crate) fn zip_single_file(name: &str, bytes: &[u8]) -> Result<Vec<u8>, zip::
         writer.finish()?;
     }
     Ok(buf.into_inner())
-}
-
-/// multipart/related ボディを組み立てる（Node `drive.files.create` の `uploadType=multipart`）。
-/// 返り値は `(Content-Type ヘッダ値, ボディバイト列)`。metadata パートは JSON、media パートは ZIP。
-fn build_multipart_body(
-    file_name: &str,
-    folder_id: Option<&str>,
-    zip_bytes: &[u8],
-) -> (String, Vec<u8>) {
-    const BOUNDARY: &str = "yuuka_backup_boundary_v1";
-    let metadata = drive_metadata_json(file_name, folder_id);
-
-    let mut body = Vec::new();
-    // metadata パート（application/json）。
-    body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
-    body.extend_from_slice(b"Content-Type: application/json; charset=UTF-8\r\n\r\n");
-    body.extend_from_slice(metadata.as_bytes());
-    body.extend_from_slice(b"\r\n");
-    // media パート（application/zip）。
-    body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
-    body.extend_from_slice(format!("Content-Type: {BACKUP_MIME}\r\n\r\n").as_bytes());
-    body.extend_from_slice(zip_bytes);
-    body.extend_from_slice(b"\r\n");
-    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
-
-    let content_type = format!("multipart/related; boundary={BOUNDARY}");
-    (content_type, body)
-}
-
-/// Drive ファイルメタデータ JSON（`{name, mimeType, parents?}`・Node `fileMetadata`）。
-fn drive_metadata_json(file_name: &str, folder_id: Option<&str>) -> String {
-    let mut meta = serde_json::Map::new();
-    meta.insert(
-        "name".to_owned(),
-        serde_json::Value::String(file_name.to_owned()),
-    );
-    meta.insert(
-        "mimeType".to_owned(),
-        serde_json::Value::String(BACKUP_MIME.to_owned()),
-    );
-    if let Some(fid) = folder_id.filter(|f| !f.is_empty()) {
-        // folderId 有り（空文字は除外）のときのみ parents を付ける（Node `folderId || undefined`）。
-        meta.insert(
-            "parents".to_owned(),
-            serde_json::Value::Array(vec![serde_json::Value::String(fid.to_owned())]),
-        );
-    }
-    serde_json::Value::Object(meta).to_string()
-}
-
-/// `files.create` 応答 JSON から `webViewLink` を抜く（不在は空文字・Node `data.webViewLink || ""`）。
-fn parse_web_view_link(body: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| {
-            v.get("webViewLink")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default()
-}
-
-/// `files.list` 応答 JSON を [`DriveFile`] へ写像する（`id` と `name` の両方があり、かつ名前が
-/// プレフィックスで始まるものだけ・Node の `filter`）。順序は応答（createdTime desc）を保つ。
-fn parse_backup_files(body: &str, prefix: &str) -> Vec<DriveFile> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
-        return Vec::new();
-    };
-    let Some(files) = value.get("files").and_then(serde_json::Value::as_array) else {
-        return Vec::new();
-    };
-    files
-        .iter()
-        .filter_map(|f| {
-            let id = f.get("id").and_then(serde_json::Value::as_str)?;
-            let name = f.get("name").and_then(serde_json::Value::as_str)?;
-            if !name.starts_with(prefix) {
-                return None;
-            }
-            Some(DriveFile {
-                id: id.to_owned(),
-                name: name.to_owned(),
-            })
-        })
-        .collect()
 }
 
 // ─── バックアップ設定の read/write（Node `getUserBackupConfig` / `touchBackupLastRun`） ──────────
@@ -837,18 +725,76 @@ pub async fn read_backup_config(db: &Db, user_id: &str) -> Result<Option<BackupC
         .await
 }
 
-/// バックアップ最終実行時刻を現在ローカル時刻で更新する（Node `touchBackupLastRun`）。
+/// Bot 1 つ分の結果を記録する。送れたら `at` を前回の実行にし、失敗したら次に試す時刻を延ばす。
 ///
 /// # Errors
 /// 書き込み失敗時 [`DbError`]。
-pub async fn touch_backup_last_run(db: &Db, user_id: &str) -> Result<(), DbError> {
+async fn record_result(
+    db: &Db,
+    bot_id: &str,
+    uploaded: bool,
+    at: &ZonedDateTime,
+) -> Result<(), DbError> {
+    let bot_id = bot_id.to_owned();
+    let at = at.clone();
+    db.writer
+        .transaction(move |tx| {
+            if uploaded {
+                tx.execute(
+                    "INSERT INTO bot_backup_state (bot_id, last_run_at) VALUES (?1, ?2) \
+                     ON CONFLICT(bot_id) DO UPDATE SET last_run_at = excluded.last_run_at, \
+                       failures = 0, retry_at = NULL",
+                    params![bot_id, local_to_db(&at)],
+                )
+                .map_err(map_sqlite)?;
+                return Ok(());
+            }
+            let failures: i64 = query_opt(
+                tx,
+                "SELECT failures FROM bot_backup_state WHERE bot_id = ?1",
+                params![bot_id],
+                |r| r.get(0),
+            )?
+            .unwrap_or(0);
+            let retry_at = local_to_db_after(&at, retry_hours(failures) * 60);
+            tx.execute(
+                "INSERT INTO bot_backup_state (bot_id, failures, retry_at) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(bot_id) DO UPDATE SET failures = excluded.failures, \
+                   retry_at = excluded.retry_at",
+                params![bot_id, failures + 1, retry_at],
+            )
+            .map_err(map_sqlite)?;
+            Ok(())
+        })
+        .await
+}
+
+/// これまでに続けて `failures` 回失敗した Bot が、今回も失敗したときに待つ時間。
+fn retry_hours(failures: i64) -> i64 {
+    usize::try_from(failures)
+        .ok()
+        .and_then(|n| RETRY_HOURS.get(n))
+        .or(RETRY_HOURS.last())
+        .copied()
+        .unwrap_or(24)
+}
+
+/// 利用者の最終実行の時刻（管理画面に出る）を `at` にする。失敗したままの Bot があるうちは変えない。
+///
+/// # Errors
+/// 書き込み失敗時 [`DbError`]。
+async fn touch_backup_last_run(db: &Db, user_id: &str, at: &ZonedDateTime) -> Result<(), DbError> {
     let user_id = user_id.to_owned();
+    let at = local_to_db(at);
     db.writer
         .execute(move |conn| {
             conn.execute(
-                "UPDATE users SET backup_last_run_at = datetime('now','localtime'), \
-                        updated_at = datetime('now','localtime') WHERE id = ?1",
-                [user_id],
+                "UPDATE users SET backup_last_run_at = ?2, \
+                        updated_at = datetime('now','localtime') \
+                 WHERE id = ?1 AND NOT EXISTS (\
+                   SELECT 1 FROM bot_backup_state s JOIN bots b ON b.id = s.bot_id \
+                    WHERE b.user_id = ?1 AND s.failures > 0)",
+                params![user_id, at],
             )
             .map_err(map_sqlite)?;
             Ok(())
@@ -858,12 +804,15 @@ pub async fn touch_backup_last_run(db: &Db, user_id: &str) -> Result<(), DbError
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
     use rusqlite::Connection;
+    use yuuka_test_support::TestDb;
 
     use super::{
-        backup_file_name, bot_backup_prefix, build_multipart_body, copy_rows, drive_metadata_json,
-        export_user_data, is_missing_table, parse_backup_files, parse_web_view_link, stale_files,
-        zip_single_file, DriveFile, BACKUP_PREFIX,
+        backup_file_name, bot_backup_prefix, copy_rows, export_user_data, is_missing_table,
+        record_result, retry_hours, touch_backup_last_run, zip_single_file, Running, BACKUP_PREFIX,
     };
 
     /// 最小スキーマ（users / todos / message_logs / message_logs_fts / bots / personas）を持つソース DB を作る。
@@ -1118,43 +1067,6 @@ mod tests {
         assert_eq!(name.len(), 36);
     }
 
-    fn files(names: &[&str]) -> Vec<DriveFile> {
-        names
-            .iter()
-            .enumerate()
-            .map(|(i, n)| DriveFile {
-                id: format!("id{i}"),
-                name: (*n).to_owned(),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn stale_files_selects_beyond_generations() {
-        // createdTime desc 前提。5 世代あり generations=3 → 4,5 件目（index 3,4）が古い＝削除対象。
-        let list = files(&["f5", "f4", "f3", "f2", "f1"]);
-        let stale = stale_files(&list, 3);
-        assert_eq!(stale.len(), 2);
-        assert_eq!(stale[0].name, "f2");
-        assert_eq!(stale[1].name, "f1");
-    }
-
-    #[test]
-    fn stale_files_keeps_all_when_within_generations() {
-        let list = files(&["f3", "f2", "f1"]);
-        assert!(stale_files(&list, 3).is_empty());
-        assert!(stale_files(&list, 7).is_empty());
-    }
-
-    #[test]
-    fn stale_files_clamps_generations_to_min_one() {
-        // generations=0 は 1 にクランプ → 先頭 1 件を残し残りを削除。
-        let list = files(&["f3", "f2", "f1"]);
-        let stale = stale_files(&list, 0);
-        assert_eq!(stale.len(), 2);
-        assert_eq!(stale[0].name, "f2");
-    }
-
     #[test]
     fn zip_single_file_roundtrips() {
         let payload = b"hello sqlite bytes";
@@ -1174,73 +1086,81 @@ mod tests {
     }
 
     #[test]
-    fn drive_metadata_includes_parents_only_when_folder_present() {
-        let with = drive_metadata_json("yuuka_backup_x.zip", Some("FOLDER1"));
-        let v: serde_json::Value = serde_json::from_str(&with).unwrap();
-        assert_eq!(v["name"], "yuuka_backup_x.zip");
-        assert_eq!(v["mimeType"], "application/octet-stream");
-        assert_eq!(v["parents"], serde_json::json!(["FOLDER1"]));
-
-        let without = drive_metadata_json("yuuka_backup_x.zip", None);
-        let v2: serde_json::Value = serde_json::from_str(&without).unwrap();
-        assert!(v2.get("parents").is_none());
-        // 空文字フォルダも parents 無し（Node の `folderId || undefined`）。
-        let empty = drive_metadata_json("yuuka_backup_x.zip", Some(""));
-        let v3: serde_json::Value = serde_json::from_str(&empty).unwrap();
-        assert!(v3.get("parents").is_none());
+    fn retry_waits_grow_and_then_stay_at_a_day() {
+        let waits: Vec<i64> = (0..6).map(retry_hours).collect();
+        assert_eq!(waits, [1, 3, 8, 24, 24, 24]);
     }
 
     #[test]
-    fn multipart_body_has_two_parts_and_boundary() {
-        let (content_type, body) =
-            build_multipart_body("yuuka_backup_x.zip", Some("F1"), b"ZIPDATA");
-        assert!(content_type.starts_with("multipart/related; boundary="));
-        let text = String::from_utf8_lossy(&body);
-        // metadata パート（JSON）と media パート（zip）の 2 パート + 終端。
-        assert!(text.contains("Content-Type: application/json"));
-        assert!(text.contains("Content-Type: application/octet-stream"));
-        assert!(text.contains("\"name\":\"yuuka_backup_x.zip\""));
-        assert!(text.contains("\"parents\":[\"F1\"]"));
-        assert!(text.contains("ZIPDATA"));
-        // 終端境界。
-        let boundary = content_type.trim_start_matches("multipart/related; boundary=");
-        assert!(text.contains(&format!("--{boundary}--")));
+    fn one_backup_per_user_at_a_time() {
+        let users = Arc::new(Mutex::new(HashSet::new()));
+        let first = Running::start(&users, "u");
+        assert!(first.is_some());
+        assert!(Running::start(&users, "u").is_none());
+        assert!(Running::start(&users, "other").is_some());
+        drop(first);
+        assert!(Running::start(&users, "u").is_some());
     }
 
-    #[test]
-    fn parse_web_view_link_extracts_or_empty() {
-        assert_eq!(
-            parse_web_view_link(r#"{"id":"abc","webViewLink":"https://drive/x"}"#),
-            "https://drive/x"
+    /// 失敗は Bot ごとに記録し、そろうまで利用者の最終実行の時刻は変わらない。
+    #[tokio::test]
+    async fn results_are_recorded_per_bot() {
+        let test_db = TestDb::migrated();
+        test_db.exec(
+            "INSERT INTO users (id, username, salt, backup_last_run_at) \
+               VALUES ('u', 'U', 'x', '2026-07-01 00:15:00'); \
+             INSERT INTO bots (id, user_id, name) VALUES ('a', 'u', 'A'), ('b', 'u', 'B');",
         );
-        // webViewLink 不在 → 空文字（Node `|| ""`）。
-        assert_eq!(parse_web_view_link(r#"{"id":"abc"}"#), "");
-        assert_eq!(parse_web_view_link("garbage"), "");
-    }
+        let db = test_db.db();
+        let state = |bot: &str| -> (Option<String>, i64, Option<String>) {
+            test_db
+                .conn()
+                .query_row(
+                    "SELECT last_run_at, failures, retry_at FROM bot_backup_state WHERE bot_id = ?1",
+                    [bot],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap()
+        };
+        let last_run = || -> String {
+            test_db
+                .conn()
+                .query_row("SELECT backup_last_run_at FROM users", [], |r| r.get(0))
+                .unwrap()
+        };
+        let at = |hour: i8| {
+            jiff::civil::date(2026, 7, 2)
+                .at(hour, 15, 0, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
+                .unwrap()
+        };
 
-    #[test]
-    fn parse_backup_files_filters_prefix_and_maps() {
-        let body = r#"{
-            "files":[
-                {"id":"1","name":"yuuka_backup_20260612_010000.zip","createdTime":"2026-06-12T01:00:00Z"},
-                {"id":"2","name":"other_file.zip","createdTime":"2026-06-11T01:00:00Z"},
-                {"id":"3","name":"yuuka_backup_20260611_010000.zip"},
-                {"name":"yuuka_backup_no_id.zip"},
-                {"id":"5"}
-            ]
-        }"#;
-        let out = parse_backup_files(body, BACKUP_PREFIX);
-        // プレフィックス一致 + id/name 両方あるものだけ（順序保持）。
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0].id, "1");
-        assert_eq!(out[1].id, "3");
-    }
+        record_result(&db, "a", true, &at(0)).await.unwrap();
+        record_result(&db, "b", false, &at(0)).await.unwrap();
+        touch_backup_last_run(&db, "u", &at(0)).await.unwrap();
+        assert_eq!(
+            state("a"),
+            (Some("2026-07-02 00:15:00".to_owned()), 0, None)
+        );
+        assert_eq!(
+            state("b"),
+            (None, 1, Some("2026-07-02 01:15:00".to_owned()))
+        );
+        assert_eq!(last_run(), "2026-07-01 00:15:00", "B が送れていない");
 
-    #[test]
-    fn parse_backup_files_empty_on_missing_or_garbage() {
-        assert!(parse_backup_files(r#"{"kind":"x"}"#, BACKUP_PREFIX).is_empty());
-        assert!(parse_backup_files("nope", BACKUP_PREFIX).is_empty());
-        assert!(parse_backup_files(r#"{"files":[]}"#, BACKUP_PREFIX).is_empty());
+        record_result(&db, "b", false, &at(1)).await.unwrap();
+        assert_eq!(
+            state("b"),
+            (None, 2, Some("2026-07-02 04:15:00".to_owned()))
+        );
+
+        record_result(&db, "b", true, &at(4)).await.unwrap();
+        touch_backup_last_run(&db, "u", &at(4)).await.unwrap();
+        assert_eq!(
+            state("b"),
+            (Some("2026-07-02 04:15:00".to_owned()), 0, None)
+        );
+        assert_eq!(last_run(), "2026-07-02 04:15:00");
     }
 
     #[tokio::test]

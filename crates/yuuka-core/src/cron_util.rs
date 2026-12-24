@@ -126,26 +126,24 @@ pub fn min_interval(expr: &str) -> Option<SignedDuration> {
     shortest
 }
 
-/// cron 式が「この 1 分」にマッチするか（Node `reportService.cronMatchesNow` パリティ）。
+/// `since` より後の予定が `now` までに来ていれば、そのうち最も新しい予定時刻を返す。来ていなければ `None`。
 ///
-/// Node と同一アルゴリズム: 60 秒前を起点に**厳密に後**の次回発火を求め、その分（年月日時分）が
-/// `now` の分と一致すれば true。壊れた式は `next_after` が `None`＝false（Node の `catch → false`）。
-/// これにより「分境界で発火する EveryMinute tick」が現在分の設定を **1 回だけ**配信できる
-/// （last_run 列を持たない定期報告の冪等判定・croner が `*`/範囲/リストを解釈）。
+/// 毎分の処理が遅れたり、サーバーが止まっていたりしても、過ぎた予定を失わない。過ぎた予定がいくつあっても
+/// 1 回にまとまる（呼び出し側は、実行したら `since` を `now` へ進める）。`max_late` を指定すると、それより
+/// 前の予定は、もう意味が無いものとして数えない。壊れた式は `None`。
 #[must_use]
-pub fn cron_matches_now(expr: &str, now: &ZonedDateTime) -> bool {
-    let Ok(base) = now.checked_sub(SignedDuration::from_secs(60)) else {
-        return false;
-    };
-    let Some(next) = next_after(expr, &base) else {
-        return false;
-    };
-    // 分単位で一致判定（秒以下は無視・Node は getMinutes までを比較）。
-    next.year() == now.year()
-        && next.month() == now.month()
-        && next.day() == now.day()
-        && next.hour() == now.hour()
-        && next.minute() == now.minute()
+pub fn latest_due(
+    expr: &str,
+    since: &ZonedDateTime,
+    now: &ZonedDateTime,
+    max_late: Option<SignedDuration>,
+) -> Option<ZonedDateTime> {
+    let oldest = max_late.and_then(|late| now.checked_sub(late).ok());
+    let from = oldest.as_ref().filter(|at| *at > since).unwrap_or(since);
+    let first = next_after(expr, from).filter(|at| at <= now)?;
+    // `previous_before` は基準ちょうどの予定を含まないので、直後を基準にする。
+    let just_after = now.checked_add(SignedDuration::from_nanos(1)).ok()?;
+    previous_before(expr, &just_after).or(Some(first))
 }
 
 /// リマインド `repeat_rule` の次回 `trigger_at`（`now` 起点・DB 文字列）。
@@ -354,25 +352,50 @@ mod tests {
     }
 
     #[test]
-    fn cron_matches_now_matches_only_the_firing_minute() {
-        // 2026-07-06 は月曜、07-08 は水曜。式の解釈そのものは croner に任せ、ここでは分単位の一致判定を見る。
-        for (expr, now, want) in [
-            ("0 7 * * *", at(2026, 7, 8, 7, 0), true),
-            ("0 7 * * *", at(2026, 7, 8, 7, 1), false),
-            ("0 7 * * *", at(2026, 7, 8, 6, 59), false),
-            ("* * * * *", at(2026, 7, 8, 23, 59), true),
-            ("0,30 9-17 * * *", at(2026, 7, 8, 17, 30), true),
-            ("0,30 9-17 * * *", at(2026, 7, 8, 9, 15), false),
-            ("0 9 * * 1", at(2026, 7, 6, 9, 0), true),
-            ("0 9 * * 1", at(2026, 7, 8, 9, 0), false),
+    fn latest_due_picks_up_missed_runs_once() {
+        let day = |h, mi| at(2026, 7, 8, h, mi);
+        for (expr, since, now, want) in [
+            // 予定の分ちょうど・予定の前。
+            ("0 8 * * *", day(7, 59), day(8, 0), Some(day(8, 0))),
+            ("0 8 * * *", day(7, 58), day(7, 59), None),
+            // 前の処理が長引き、予定の分を過ぎてから見たとき。
+            ("1 8 * * *", day(8, 0), day(8, 3), Some(day(8, 1))),
+            // もう済ませた予定は数えない。
+            ("0 8 * * *", day(8, 0), day(8, 1), None),
+            // 過ぎた予定がいくつあっても、最も新しい 1 回だけ。
+            ("* * * * *", day(8, 0), day(8, 3), Some(day(8, 3))),
+            (
+                "0 8 * * *",
+                at(2026, 7, 1, 8, 0),
+                day(9, 0),
+                Some(day(8, 0)),
+            ),
+            ("not a cron", day(7, 59), day(8, 0), None),
         ] {
-            assert_eq!(cron_matches_now(expr, &now), want, "{expr} @ {now:?}");
+            assert_eq!(latest_due(expr, &since, &now, None), want, "{expr} @ {now}");
         }
     }
 
     #[test]
-    fn cron_matches_now_broken_expr_is_false() {
-        assert!(!cron_matches_now("not a cron", &at(2026, 7, 8, 7, 0)));
-        assert!(!cron_matches_now("99 99 * * *", &at(2026, 7, 8, 7, 0)));
+    fn latest_due_ignores_runs_older_than_the_limit() {
+        let hour = Some(SignedDuration::from_hours(1));
+        let since = at(2026, 7, 1, 8, 0);
+        for (now, want) in [
+            (at(2026, 7, 8, 8, 59), Some(at(2026, 7, 8, 8, 0))),
+            (at(2026, 7, 8, 9, 0), None),
+            (at(2026, 7, 8, 11, 0), None),
+        ] {
+            assert_eq!(latest_due("0 8 * * *", &since, &now, hour), want, "{now}");
+        }
+        // 起点のほうが新しければ、起点から数える。
+        assert_eq!(
+            latest_due(
+                "0 8 * * *",
+                &at(2026, 7, 8, 8, 10),
+                &at(2026, 7, 8, 8, 30),
+                hour
+            ),
+            None
+        );
     }
 }

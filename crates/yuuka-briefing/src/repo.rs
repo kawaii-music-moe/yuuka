@@ -1,7 +1,8 @@
 //! 定期報告（`periodic_reports`）のデータアクセス。
 //!
 //! 行は登録したユーザー・Bot（`user_id` + `bot_id`）に属し、Web-API・ツールは本人分だけを読み書きする。
-//! 全ユーザー横断の走査は定時配信（[`list_enabled_reports`]・[`CrossUserAccess`] 証憑必須）だけ。
+//! 全ユーザー横断で触るのは定時配信（[`init_due_from`]・[`list_enabled_reports`]・[`start_report`]。
+//! [`CrossUserAccess`] 証憑必須）だけ。
 //! 名前の重複と登録上限は、書き込みと同じトランザクションの中で確かめる。
 
 use rusqlite::{params, Row};
@@ -79,7 +80,27 @@ pub async fn find_report(
         .await
 }
 
-/// 有効な定期報告を**全ユーザー横断**で返す（定時配信の走査用・cron の判定は呼び出し側）。
+/// 予定を数え始める時刻がまだ無い行に `from` を入れる（**全ユーザー横断**）。
+///
+/// 無いのは、列が無かった版で登録した行だけ。
+///
+/// # Errors
+/// 書き込み失敗時 [`DbError`]。
+pub async fn init_due_from(db: &Db, _cross: CrossUserAccess, from: String) -> Result<(), DbError> {
+    db.writer
+        .execute(move |conn| {
+            conn.execute(
+                "UPDATE periodic_reports SET due_from = ?1 WHERE due_from IS NULL",
+                params![from],
+            )
+            .map_err(map_sqlite)?;
+            Ok(())
+        })
+        .await
+}
+
+/// 有効な定期報告を、予定を数え始める時刻（`due_from`・DB 形式）と一緒に**全ユーザー横断**で返す
+/// （定時配信の走査用・cron の判定は呼び出し側）。
 ///
 /// 横断アクセスは cron/バッチ起点でしか作れない（[`CrossUserAccess`] 証憑必須・§7.3）。
 ///
@@ -88,17 +109,42 @@ pub async fn find_report(
 pub async fn list_enabled_reports(
     db: &Db,
     _cross: CrossUserAccess,
-) -> Result<Vec<PeriodicReport>, DbError> {
+) -> Result<Vec<(PeriodicReport, String)>, DbError> {
     db.read
         .read(move |conn| {
             query_all(
                 conn,
                 &format!(
-                    "SELECT {COLUMNS} FROM periodic_reports WHERE enabled = 1 \
+                    "SELECT {COLUMNS}, due_from FROM periodic_reports \
+                     WHERE enabled = 1 AND due_from IS NOT NULL \
                      ORDER BY user_id ASC, bot_id ASC, id ASC"
                 ),
                 [],
-                report_from_row,
+                |row| Ok((report_from_row(row)?, row.get("due_from")?)),
+            )
+        })
+        .await
+}
+
+/// 定時配信を始める。予定を数え始める時刻を `now` へ進め、始めてよければ `true`（走査の後で本人が
+/// 止めたか消していれば `false`）。
+///
+/// 送り終えてからではなく始める前に進めるのは、途中で止まった報告を毎分やり直さないため。
+///
+/// # Errors
+/// 書き込み失敗時 [`DbError`]。
+pub async fn start_report(
+    db: &Db,
+    _cross: CrossUserAccess,
+    id: i64,
+    now: String,
+) -> Result<bool, DbError> {
+    db.writer
+        .execute(move |conn| {
+            execute_changed(
+                conn,
+                "UPDATE periodic_reports SET due_from = ?2 WHERE id = ?1 AND enabled = 1",
+                params![id, now],
             )
         })
         .await
@@ -130,8 +176,9 @@ pub(crate) async fn insert_report(
             tx.execute(
                 "INSERT INTO periodic_reports \
                    (user_id, bot_id, name, enabled, schedule_cron, target_type, target_id, sections, \
-                    location_name, weather_lat, weather_lng, news_feeds, news_keywords) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    location_name, weather_lat, weather_lng, news_feeds, news_keywords, due_from) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, \
+                         datetime('now', 'localtime'))",
                 params![
                     u,
                     b,
@@ -154,7 +201,7 @@ pub(crate) async fn insert_report(
         .await
 }
 
-/// 本人の定期報告を検証済みの内容で置き換える。
+/// 本人の定期報告を検証済みの内容で置き換える。時刻を変えたときと有効にしたときは、今から予定を数え直す。
 pub(crate) async fn update_report(
     db: &Db,
     user_id: &str,
@@ -174,6 +221,8 @@ pub(crate) async fn update_report(
                        name = ?4, enabled = ?5, schedule_cron = ?6, target_type = ?7, \
                        target_id = ?8, sections = ?9, location_name = ?10, weather_lat = ?11, \
                        weather_lng = ?12, news_feeds = ?13, news_keywords = ?14, \
+                       due_from = CASE WHEN schedule_cron <> ?6 OR (enabled = 0 AND ?5 = 1) \
+                         THEN datetime('now', 'localtime') ELSE due_from END, \
                        updated_at = datetime('now', 'localtime') \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
                     params![

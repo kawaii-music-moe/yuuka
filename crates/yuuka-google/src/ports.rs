@@ -100,7 +100,8 @@ impl GoogleOAuthPort for NullGoogleOAuth {
 /// Google Calendar のポート（キャッシュ済み一覧の取得 + アカウント別一覧 + キャッシュ無効化）。
 #[async_trait]
 pub trait CalendarPort: Send + Sync {
-    /// ユーザーの primary アカウント基準のキャッシュ済みカレンダー一覧（`/api/status`）。
+    /// ユーザーの primary アカウントのカレンダー一覧（`/api/status`）。Google の応答を待たない
+    /// （[`CalendarEventsPort::known_calendars`] と同じ取り方）。
     async fn cached_calendars(&self, user_id: &str) -> Vec<CalendarSummary>;
     /// 特定アカウントのカレンダー一覧を取得する（integrated `GET :id/calendars`）。
     async fn list_for_account(
@@ -108,9 +109,7 @@ pub trait CalendarPort: Send + Sync {
         user_id: &str,
         account_id: i64,
     ) -> Result<Vec<CalendarSummary>, GoogleError>;
-    /// ユーザー単位のカレンダーキャッシュを無効化する。
-    fn invalidate_user(&self, user_id: &str);
-    /// アカウント単位のキャッシュ（カレンダー一覧・アクセストークン）を無効化する。連携し直したときに呼ぶ。
+    /// アカウント単位のキャッシュ（カレンダー一覧・アクセストークン）を無効化する。連携し直した・解除したときに呼ぶ。
     fn invalidate_account(&self, account_id: i64);
 }
 
@@ -129,7 +128,6 @@ impl CalendarPort for NullCalendar {
     ) -> Result<Vec<CalendarSummary>, GoogleError> {
         Ok(Vec::new())
     }
-    fn invalidate_user(&self, _user_id: &str) {}
     fn invalidate_account(&self, _account_id: i64) {}
 }
 
@@ -168,8 +166,13 @@ pub trait CalendarEventsPort: Send + Sync {
     async fn account_for(&self, user_id: &str, bot_id: &str) -> Option<LinkedGoogleAccount>;
     /// Google → Yuuka の取り込み対象か。アカウントを明示的に割り当てたエージェントだけが対象。
     async fn import_account_for(&self, user_id: &str, bot_id: &str) -> Option<i64>;
-    /// アカウントで書き込めるカレンダー一覧（キャッシュ付き）。
+    /// アカウントで書き込めるカレンダー一覧。覚えている一覧の期限が切れていれば、取り直すのを待つ（予定の取り込み用）。
     async fn calendars(&self, account_id: i64) -> Result<Vec<CalendarSummary>, GoogleError>;
+    /// アカウントで書き込めるカレンダー一覧を、Google の応答を待たずに返す（返答の前に使う）。期限が切れていても前の
+    /// 一覧を返して裏で取り直す。取れていなければ空。既定は、覚えておく仕組みの無い実装のため [`Self::calendars`]。
+    async fn known_calendars(&self, account_id: i64) -> Vec<CalendarSummary> {
+        self.calendars(account_id).await.unwrap_or_default()
+    }
     /// 予定を登録し、Google のイベント ID を返す。
     async fn insert_event(
         &self,
@@ -235,11 +238,33 @@ impl CalendarEventsPort for NullCalendarEvents {
     }
 }
 
-/// 手動バックアップ（Google Drive アップロード）のポート。成功時は Drive のファイル URL を返す。
+/// 最後まで動いたバックアップの結果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupReport {
+    /// 最後に置いたファイルの URL（1 つも置かなければ空）。
+    pub url: String,
+    /// 置けた Bot の数。
+    pub uploaded: usize,
+    /// 置けなかった Bot の名前。
+    pub failed: Vec<String>,
+}
+
+/// バックアップを頼んだ結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackupOutcome {
+    /// 最後まで動いた（置けなかった Bot があることもある）。
+    Finished(BackupReport),
+    /// 始めたが、まだ続いている。
+    Continuing,
+    /// 同じ利用者のバックアップがすでに動いているので、始めなかった。
+    AlreadyRunning,
+}
+
+/// 手動バックアップ（Google Drive アップロード）のポート。
 #[async_trait]
 pub trait BackupPort: Send + Sync {
-    /// ユーザーのデータを Drive へバックアップし、ファイル URL を返す（Node `runBackup`）。
-    async fn run_backup(&self, user_id: &str) -> Result<String, GoogleError>;
+    /// 利用者の所有 Bot をすべて Drive へバックアップする（Node `runBackup`）。
+    async fn run_backup(&self, user_id: &str) -> Result<BackupOutcome, GoogleError>;
 }
 
 /// gateway 未配線時のバックアップ縮退（常に失敗＝Node の Google 未連携時 500 と一致）。
@@ -247,7 +272,7 @@ pub struct NullBackup;
 
 #[async_trait]
 impl BackupPort for NullBackup {
-    async fn run_backup(&self, _user_id: &str) -> Result<String, GoogleError> {
+    async fn run_backup(&self, _user_id: &str) -> Result<BackupOutcome, GoogleError> {
         Err(GoogleError::NotConfigured)
     }
 }
