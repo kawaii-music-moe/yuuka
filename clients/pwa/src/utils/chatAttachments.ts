@@ -1,6 +1,6 @@
 // チャットの添付ファイル（画像・音声・動画・PDF・テキスト）の検証と送信用の変換。
 import type { ChatAttachment } from "../api/contracts";
-import { encodeForUpload } from "./media";
+import { readAsBase64, shrinkForUpload } from "./media";
 
 /** 1 回に添付できる数（サーバーの MAX_CHAT_ATTACHMENTS と同じ）。 */
 export const MAX_CHAT_ATTACHMENTS = 4;
@@ -27,37 +27,54 @@ export const mediaKind = (mimeType: string): MediaKind =>
 				: "file";
 
 /**
- * 添付に追加できるかを確かめる。問題があれば案内文、なければ `null`。
- * `current` は既に添付済みのファイル、`adding` は今回選ばれたファイル。
+ * 選んだファイル。`original` は画面に出す元のファイル、`prepared` は送信用に縮小したもの。縮小は選んだときに
+ * 1 回だけ行い、大きさの確認（{@link chatAttachmentSizeError}）と送信（{@link encodeChatAttachment}）で使う。
+ */
+export type PickedFile = { original: File; prepared: Promise<File> };
+
+/** 静止画は縮小する（GIF はアニメーションを保つためそのまま）。 */
+export function pickFile(original: File): PickedFile {
+	const still =
+		original.type.startsWith("image/") && original.type !== "image/gif";
+	return {
+		original,
+		prepared: still ? shrinkForUpload(original) : Promise.resolve(original),
+	};
+}
+
+/**
+ * 添付に追加できる種類と件数かを確かめる。問題があれば案内文、なければ `null`。
+ * `current` は既に添付済みの件数、`adding` は今回選ばれたファイル。
  */
 export function chatAttachmentError(
-	current: Pick<File, "size">[],
-	adding: Pick<File, "type" | "size">[],
+	current: number,
+	adding: Pick<File, "type">[],
 ): string | null {
 	if (adding.some((file) => !isSupportedChatAttachment(file.type)))
 		return "画像・音声・動画・PDF・テキストのファイルを選んでください。";
-	if (current.length + adding.length > MAX_CHAT_ATTACHMENTS)
+	if (current + adding.length > MAX_CHAT_ATTACHMENTS)
 		return `添付は ${MAX_CHAT_ATTACHMENTS} 件までです。`;
-	const total = [...current, ...adding].reduce(
-		(sum, file) => sum + file.size,
-		0,
-	);
-	if (total > MAX_CHAT_ATTACHMENT_BYTES)
-		return "添付ファイルが大きすぎます（合計 7MB まで）。";
 	return null;
 }
 
-/** 送信用に変換する。静止画は長辺 2000px の JPEG に縮小する（GIF はアニメーションを保つためそのまま）。 */
-export async function prepareChatAttachment(
-	file: File,
+/** 添付の合計の大きさを確かめる。`files` は実際に送るもの（{@link PickedFile} の `prepared`）。 */
+export function chatAttachmentSizeError(
+	files: Pick<File, "size">[],
+): string | null {
+	const total = files.reduce((sum, file) => sum + file.size, 0);
+	return total > MAX_CHAT_ATTACHMENT_BYTES
+		? "添付ファイルが大きすぎます（合計 7MB まで）。"
+		: null;
+}
+
+/** 送信する形にする。 */
+export async function encodeChatAttachment(
+	picked: PickedFile,
 ): Promise<ChatAttachment> {
-	const { base64, mimeType, resized } = await encodeForUpload(
-		file,
-		file.type.startsWith("image/") && file.type !== "image/gif",
-	);
+	const file = await picked.prepared;
 	return {
-		name: resized ? `${file.name.replace(/\.[^.]+$/, "")}.jpg` : file.name,
-		mimeType,
-		dataBase64: base64,
+		name: file.name,
+		mimeType: file.type,
+		dataBase64: await readAsBase64(file),
 	};
 }
