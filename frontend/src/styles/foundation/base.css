@@ -40,12 +40,8 @@ body {
 /* ==============================================================================
    GOOGLE MATERIAL SYMBOLS FORMATTING (Ultra-Sleek shadcn Outline Style)
    ============================================================================== */
+/* 太さと大きさはフォント側で固定している（vite.config.ts の ICON_FONT_CSS）。塗りつぶしは Icon.svelte の fill。 */
 .material-symbols-outlined {
-	font-variation-settings:
-		"FILL" 0,
-		"wght" 300, /* Lightweight outlines matching shadcn aesthetic */
-		"GRAD" 0,
-		"opsz" 24;
 	vertical-align: middle;
 	line-height: 1;
 	user-select: none;

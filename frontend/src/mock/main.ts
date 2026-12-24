@@ -3,11 +3,13 @@
 // ページ内タブ（応答する場所／応答する相手／ギルドノート）の中にある。
 import { mount } from "svelte";
 import { activeBot } from "$lib/stores/activeBot";
+import { applyTextFonts } from "$lib/textFonts";
 import BotDiscord from "../routes/BotDiscord.svelte";
 import { installMockApi } from "./mockApi";
 import "../styles.css";
 
 installMockApi();
+applyTextFonts();
 
 // mcp_assistant プリセットの非デフォルトBotを選択状態にして owner ビューを表示させる
 activeBot.set({

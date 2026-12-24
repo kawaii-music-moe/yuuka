@@ -122,7 +122,7 @@
 }
 
 /* ハードコードされた白系ホバーはライト背景では見えないため置き換え */
-[data-theme="light"] .expense-table tr:hover td {
+[data-theme="light"] .data-table tr:hover td {
 	background-color: rgba(0, 0, 0, 0.03);
 }
 [data-theme="light"] .sidebar-back-button:hover {

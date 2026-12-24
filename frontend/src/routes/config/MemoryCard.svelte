@@ -8,6 +8,7 @@ import { onMount } from "svelte";
 import { botApi, memoryApi } from "$lib/api/services";
 import type { MemoryItem } from "$lib/api/services/memoryApi";
 import type { BotView } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { Button, confirmDialog, EmptyState, Icon } from "$lib/components/ui";
 import { activeBot } from "$lib/stores/activeBot";
 import { pushToast, toastError } from "$lib/stores/toast";
@@ -77,24 +78,33 @@ async function loadBots() {
 	}
 }
 
+const request = componentAsyncState((value) => {
+	loading = value;
+});
+
 async function load() {
 	if (!botId) {
+		request.cancel();
 		memories = [];
 		pendingCount = 0;
 		loaded = true;
 		return;
 	}
-	loading = true;
-	try {
-		const res = await memoryApi.list(botId);
-		memories = res.memories ?? [];
-		pendingCount = res.pendingCount ?? 0;
-		loaded = true;
-	} catch (err) {
-		toastError(err, "記憶を読み込めませんでした。");
-	} finally {
-		loading = false;
-	}
+	await request.run(
+		() => memoryApi.list(botId),
+		(res) => {
+			memories = res.memories ?? [];
+			pendingCount = res.pendingCount ?? 0;
+			loaded = true;
+		},
+		(err) => toastError(err, "記憶を読み込めませんでした。"),
+	);
+}
+
+// 前の Bot の記憶を、選び直した Bot のものとして見せない（読み込めなかったときも含む）。
+function switchBot() {
+	loaded = false;
+	void load();
 }
 
 onMount(async () => {
@@ -140,7 +150,7 @@ async function remove(item: MemoryItem) {
 					bots={botItems}
 					bind:value={botId}
 					label="記憶を見る Bot を選ぶ"
-					onchange={() => void load()}
+					onchange={switchBot}
 				/>
 			</div>
 		{:else}

@@ -3,6 +3,7 @@
 // system_default は管理者のみ表示（親のガードで制御）。
 
 import { settingsApi } from "$lib/api/services";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { SecretInput, SecretSetMark } from "$lib/components/ui";
 import { pushToast, toastError } from "$lib/stores/toast";
 import type { DiscordTokenResponse } from "./configTypes";
@@ -23,6 +24,8 @@ let loadedToken = $state("");
 let saving = $state(false);
 const canSave = $derived(!saving && token.trim() !== loadedToken);
 
+const request = componentAsyncState();
+
 // botId 変更でマスク済みトークンを再取得（/api/settings/discord は user-scoped）。
 $effect(() => {
 	void botId;
@@ -30,15 +33,19 @@ $effect(() => {
 });
 
 async function load() {
-	try {
-		const data = (await settingsApi.getDiscord()) as DiscordTokenResponse;
-		token = data.tokenMasked ?? "";
-		hasToken = data.hasToken ?? token !== "";
-	} catch {
-		token = "";
-		hasToken = false;
-	}
-	loadedToken = token;
+	await request.run(
+		async () => (await settingsApi.getDiscord()) as DiscordTokenResponse,
+		(data) => {
+			token = data.tokenMasked ?? "";
+			hasToken = data.hasToken ?? token !== "";
+			loadedToken = token;
+		},
+		() => {
+			token = "";
+			hasToken = false;
+			loadedToken = "";
+		},
+	);
 }
 
 async function submit(e: SubmitEvent) {

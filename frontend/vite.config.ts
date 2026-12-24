@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type HtmlTagDescriptor, type Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 
 // API の proxy 先。既定は systemd の dev API（yuuka-dev.service・3403）。VITE_API_TARGET で切り替える
@@ -85,6 +85,41 @@ function adminTrailingSlashPlugin(): Plugin {
 	};
 }
 
+// アイコン。太さ（300）と大きさ（24）は 1 通りに固定し、塗りつぶし（FILL）だけを変えられるようにする。
+// 可変の範囲を広げると、フォントが約 0.5MB から約 4MB になる。
+const ICON_FONT_CSS =
+	"https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,300,0..1,0";
+// 文字。日本語の書体は太さを 1 つ足すごとに @font-face が 121 個増えるので、CSS で使う太さだけを挙げる。
+const TEXT_FONT_CSS =
+	"https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Zen+Kaku+Gothic+New:wght@400;500;700;900&family=Roboto:wght@400;500;600;700;800&display=swap";
+
+// index.html と mock.html に、同じフォントの指定を差し込む。
+// - order: "pre" … Google のアイコンの CSS を、アプリの CSS より前に置く（後ろだと大きさの指定が負ける）。
+// - アイコンの CSS は小さく、届く前に描くとアイコン名の文字が出てしまうので、そのまま待つ。
+// - 文字の CSS は大きいので取り始めるだけにして描画を止めず、src/lib/textFonts.ts で後から付ける。
+function googleFontsPlugin(): Plugin {
+	const links: Record<string, string | boolean>[] = [
+		{ rel: "preconnect", href: "https://fonts.googleapis.com" },
+		{ rel: "preconnect", href: "https://fonts.gstatic.com", crossorigin: true },
+		{ rel: "stylesheet", href: ICON_FONT_CSS },
+		{ rel: "preload", as: "style", href: TEXT_FONT_CSS, id: "text-fonts" },
+	];
+	return {
+		name: "yuuka-google-fonts",
+		transformIndexHtml: {
+			order: "pre",
+			handler: () =>
+				links.map(
+					(attrs): HtmlTagDescriptor => ({
+						tag: "link",
+						attrs,
+						injectTo: "head",
+					}),
+				),
+		},
+	};
+}
+
 export default defineConfig({
 	root: __dirname,
 	// #34: 管理画面 SPA は Rust 側で /manage 配下に nest される
@@ -105,6 +140,7 @@ export default defineConfig({
 	plugins: [
 		adminTrailingSlashPlugin(),
 		pwaDevelopmentRedirectPlugin(),
+		googleFontsPlugin(),
 		svelte(),
 		// Service Worker は **無効化**（selfDestroying）。
 		// 経緯: autoUpdate + precache + StaleWhileRevalidate の構成では、アプリを開いたまま

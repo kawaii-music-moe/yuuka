@@ -18,8 +18,7 @@ import {
 	NO_GUILD_MESSAGE,
 	submitListChange,
 } from "./discordUtils";
-import { loadGuildOptions } from "./guildOptionsCache";
-import OptionCombobox from "./OptionCombobox.svelte";
+import GuildOptionInput from "./GuildOptionInput.svelte";
 
 interface Props {
 	botId: string;
@@ -32,37 +31,16 @@ let { botId, guilds, roles, onchanged }: Props = $props();
 let selectedGuild = $state("");
 let selectedRole = $state("");
 let roleOptions = $state<GuildOptionItem[]>([]);
-let available = $state(true);
 
 $effect(() => {
 	selectedGuild = ensureGuildSelected(guilds, selectedGuild);
 });
 
+// ロールはギルドごとに別なので、ギルドを切り替えたら選び直す。
 $effect(() => {
-	const gid = selectedGuild;
-	if (!gid) {
-		roleOptions = [];
-		return;
-	}
-	void loadOptions(gid);
+	void selectedGuild;
+	selectedRole = "";
 });
-
-async function loadOptions(guildId: string) {
-	try {
-		const res = await loadGuildOptions(botId, guildId);
-		if (!res.success) {
-			roleOptions = [];
-			available = false;
-			return;
-		}
-		available = res.available ?? true;
-		roleOptions = res.roles ?? [];
-		selectedRole = "";
-	} catch {
-		roleOptions = [];
-		available = false;
-	}
-}
 
 async function add() {
 	const guildId = selectedGuild;
@@ -131,12 +109,13 @@ async function remove(r: AssistantRole, shift: boolean) {
 					bind:value={selectedGuild}
 				/>
 				<span class="divider" aria-hidden="true"></span>
-				<OptionCombobox
-					options={roleOptions.filter(
-						(o) => !roles.some((r) => r.guild_id === selectedGuild && r.role_id === o.id),
-					)}
+				<GuildOptionInput
+					kind="roles"
+					{botId}
+					guildId={selectedGuild}
 					bind:value={selectedRole}
-					placeholder={available ? "ロール名 または ID" : "Bot未起動/未参加のため取得できません"}
+					bind:options={roleOptions}
+					exclude={roles.filter((r) => r.guild_id === selectedGuild).map((r) => r.role_id)}
 				/>
 			</div>
 			<AddButton onclick={add} disabled={!selectedRole.trim()} icon="group_add" title="ロールを追加" />

@@ -9,6 +9,7 @@ import {
 	type RuntimeAction,
 	runtimeChip,
 } from "$lib/botRuntime";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { Button, StatusChip } from "$lib/components/ui";
 import { activeBot } from "$lib/stores/activeBot";
 import { currentUser } from "$lib/stores/session";
@@ -17,25 +18,30 @@ import { toastError } from "$lib/stores/toast";
 let bot = $state<BotView | null>(null);
 let busy = $state(false);
 
+const botId = $derived($activeBot?.id ?? "");
 const chip = $derived(bot ? runtimeChip(bot) : null);
 const canControl = $derived(
 	!!bot && canControlRuntime(bot, $currentUser?.discordId),
 );
 
+const request = componentAsyncState();
+
 async function load(id: string) {
-	try {
-		const res = await botApi.list();
-		if (id !== ($activeBot?.id ?? "")) return;
-		bot = (res.bots ?? []).find((b) => b.id === id) ?? null;
-	} catch {
-		bot = null;
-	}
+	await request.run(
+		() => botApi.find(id),
+		(res) => {
+			bot = res.bots[0] ?? null;
+		},
+		() => {
+			bot = null;
+		},
+	);
 }
 
 $effect(() => {
-	const id = $activeBot?.id ?? "";
 	bot = null;
-	if (id) void load(id);
+	if (botId) void load(botId);
+	else request.cancel();
 });
 
 async function run(action: RuntimeAction) {
@@ -46,7 +52,8 @@ async function run(action: RuntimeAction) {
 		const wait = await controlRuntime(action, id);
 		setTimeout(() => {
 			busy = false;
-			void load(id);
+			// 待つ間に Bot を切り替えていたら、前の Bot の状態は取り直さない。
+			if (id === botId) void load(id);
 		}, wait);
 	} catch (e) {
 		busy = false;

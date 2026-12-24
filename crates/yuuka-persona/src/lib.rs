@@ -347,7 +347,7 @@ mod tests {
         assert!(listed.iter().all(|p| p.owner_username == "Alice"));
         assert!(listed
             .iter()
-            .any(|p| p.name == "Public One" && p.prompt == "pub-prompt"));
+            .any(|p| p.name == "Public One" && p.prompt_preview == "pub-prompt"));
 
         // get_public: 公開は取れる・非公開/不在は None（非公開を決して返さない）。
         let got = repo.get_public(p_pub).await.unwrap().expect("public");
@@ -355,6 +355,25 @@ mod tests {
         assert_eq!(got.prompt, "pub-prompt");
         assert!(repo.get_public(p_priv).await.unwrap().is_none());
         assert!(repo.get_public(9999).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn marketplace_list_returns_only_the_head_of_long_prompts() {
+        let (db, path) = seed_db_at();
+        // 120 文字目が絵文字（UTF-8 で 4 バイト・UTF-16 で 2 単位）になる本文。
+        let head = format!("{}🌸", "あ".repeat(119));
+        let prompt = format!("{head}{}", "い".repeat(500));
+        let id = insert_persona(&path, "alice", "Long", &prompt, 1);
+        let repo = PersonaRepo::new(&db);
+
+        let listed = repo.list_public().await.unwrap();
+        let item = listed.first().expect("listed");
+        assert_eq!(item.prompt_preview, head);
+        assert_eq!(item.prompt_length, 119 + 2 + 500);
+
+        // 全文は 1 件の取得で読める。
+        let full = repo.get_public(id).await.unwrap().expect("public");
+        assert_eq!(full.prompt, prompt);
     }
 
     #[tokio::test]
@@ -377,6 +396,13 @@ mod tests {
             serde_json::json!("Alice")
         );
         assert!(j["personas"][0]["owner_id"].is_null());
+        // 本文は先頭と長さだけで、全文の項目は載せない。
+        assert_eq!(
+            j["personas"][0]["prompt_preview"],
+            serde_json::json!("shared-prompt")
+        );
+        assert_eq!(j["personas"][0]["prompt_length"], serde_json::json!(13));
+        assert!(j["personas"][0].get("prompt").is_none());
 
         // プレビュー: 公開 → 200 {persona:{id,name,prompt}}。
         let get = app.get(format!("/api/personas/marketplace/{pub_id}")).await;

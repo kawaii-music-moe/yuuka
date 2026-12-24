@@ -2,6 +2,7 @@
 // 利用申請（承認待ち）（旧 renderAssistantRequests + decideMemberRequest）。
 
 import { botAttributeApi } from "$lib/api/services";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { pushToast, toastError } from "$lib/stores/toast";
 import type { MemberRequest, MemberRequestsResp } from "../config/configTypes";
 import AddButton from "./AddButton.svelte";
@@ -18,6 +19,9 @@ let { botId, reloadKey, onchanged }: Props = $props();
 
 let requests = $state<MemberRequest[]>([]);
 let loading = $state(true);
+const request = componentAsyncState((value) => {
+	loading = value;
+});
 
 $effect(() => {
 	void botId;
@@ -26,18 +30,19 @@ $effect(() => {
 });
 
 async function load() {
-	loading = true;
-	try {
-		const res = (await botAttributeApi.memberRequests(
-			botId,
-			"pending",
-		)) as MemberRequestsResp;
-		requests = res.requests ?? [];
-	} catch {
-		requests = [];
-	} finally {
-		loading = false;
-	}
+	await request.run(
+		async () =>
+			(await botAttributeApi.memberRequests(
+				botId,
+				"pending",
+			)) as MemberRequestsResp,
+		(res) => {
+			requests = res.requests ?? [];
+		},
+		() => {
+			requests = [];
+		},
+	);
 }
 
 async function decide(id: number, decision: "approved" | "rejected") {

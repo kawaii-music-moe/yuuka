@@ -5,6 +5,7 @@
 import { untrack } from "svelte";
 import { adminApi } from "$lib/api/services";
 import type { AuditLogEntry } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { Button, Modal } from "$lib/components/ui";
 import { toastError } from "$lib/stores/toast";
 import AuditLogTable from "./AuditLogTable.svelte";
@@ -43,20 +44,26 @@ $effect(() => {
 	});
 });
 
+const request = componentAsyncState();
+
 async function load() {
-	try {
-		const res = await adminApi.auditLogs({
-			limit: PAGE_SIZE,
-			offset: page * PAGE_SIZE,
-			action: action || undefined,
-		});
-		logs = res.logs ?? [];
-		total = typeof res.total === "number" ? res.total : 0;
-	} catch (e) {
-		toastError(e, "監査ログの取得に失敗しました");
-		logs = [];
-		total = 0;
-	}
+	await request.run(
+		() =>
+			adminApi.auditLogs({
+				limit: PAGE_SIZE,
+				offset: page * PAGE_SIZE,
+				action: action || undefined,
+			}),
+		(res) => {
+			logs = res.logs ?? [];
+			total = typeof res.total === "number" ? res.total : 0;
+		},
+		(e) => {
+			toastError(e, "監査ログの取得に失敗しました");
+			logs = [];
+			total = 0;
+		},
+	);
 }
 
 function applyFilter(e: SubmitEvent) {
