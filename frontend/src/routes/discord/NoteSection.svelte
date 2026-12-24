@@ -27,6 +27,12 @@ $effect(() => {
 	selectedGuild = ensureGuildSelected(guilds, selectedGuild);
 });
 
+// Bot を切り替えたら、読み込み中だった前の Bot のノートは開かない。
+$effect(() => {
+	void botId;
+	request.cancel();
+});
+
 function openEditor(guildId: string, content: string) {
 	editingGuild = guildId;
 	noteContent = content;
