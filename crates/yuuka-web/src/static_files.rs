@@ -364,14 +364,17 @@ fn is_hashed_asset(path: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// PWA（`clients/pwa`）のクライアントサイドルート（Node `CLIENT_ROUTES`・`src/server.ts`）。
-const PWA_SHELL_ROUTES: [&str; 8] = [
+/// PWA のシェルを返すパス。`clients/pwa/src/routes.ts` の画面とすべて一致させる（漏れると、その画面を
+/// 直接開くか再読み込みしたときに 404 になる）。食い違いは PWA のテスト `routes.test.ts` が見つける。
+const PWA_SHELL_ROUTES: [&str; 10] = [
     "/",
     "/chat",
+    "/chat/archive",
     "/voice",
     "/todo",
     "/calendar",
     "/finance",
+    "/timeline",
     "/notes",
     "/settings",
 ];
@@ -937,7 +940,7 @@ mod tests {
 
 #[cfg(test)]
 mod pwa_tests {
-    use super::{mount_pwa, mount_static};
+    use super::{mount_pwa, mount_static, PWA_SHELL_ROUTES};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::get;
@@ -1001,16 +1004,7 @@ mod pwa_tests {
     async fn shell_routes_serve_pwa_index_no_cache() {
         let pwa = pwa_dist();
         let admin = admin_dist();
-        for uri in [
-            "/",
-            "/chat",
-            "/voice",
-            "/todo",
-            "/calendar",
-            "/finance",
-            "/notes",
-            "/settings",
-        ] {
+        for uri in PWA_SHELL_ROUTES {
             let resp = get_resp(pwa.path(), admin.path(), uri).await;
             assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
             assert_eq!(
@@ -1021,6 +1015,9 @@ mod pwa_tests {
             let text = body_text(resp).await;
             assert!(text.contains("PWA-SHELL"), "uri={uri} body={text}");
         }
+        // 一覧に無いパスは、画面の下の階層でも PWA が横取りしない。
+        let unlisted = get_resp(pwa.path(), admin.path(), "/chat/unknown").await;
+        assert_eq!(unlisted.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
