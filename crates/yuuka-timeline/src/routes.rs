@@ -23,7 +23,10 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use yuuka_core::WebError;
 use yuuka_types::{EmptyData, Envelope};
-use yuuka_web::{resolve_scope, ApiError, AppState, AuthenticatedUser, Db, ScopedJson};
+use yuuka_web::{
+    bytes_response, resolve_scope, ApiError, AppState, AuthenticatedUser, Db, RangeHeader,
+    ScopedJson,
+};
 
 use crate::dto::{
     DayPlanBlockData, NewDayPlanBlock, NewTimelineMedia, NewTimelineRecord, TimelineDayData,
@@ -267,9 +270,11 @@ async fn media_upload(
 /// `GET /api/timeline/media/{filename}` — 認証付きメディア配信（Node media 配信ハンドラ）。
 ///
 /// path traversal 対策（[`media::resolve_media_path`]）で不正名/未存在は **404 "Not Found"**。存在時は
-/// 記録の所有者とBotアクセス権を確認し、no-storeでバイト列を返す。
+/// 記録の所有者とBotアクセス権を確認し、バイト列を返す（動画の再生のため `Range` にも答える）。
+/// 写真と動画は端末に残さない（`no-store`）。
 async fn media_serve(
     user: AuthenticatedUser,
+    range: RangeHeader,
     State(state): State<AppState>,
     Path(filename): Path<String>,
 ) -> Response {
@@ -296,13 +301,15 @@ async fn media_serve(
             Err(_) => return not_found(),
         },
     };
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, media::content_type_for(&filename))
-        .header(header::CACHE_CONTROL, "private, no-store")
-        .header("X-Content-Type-Options", "nosniff")
-        .body(Body::from(bytes))
-        .unwrap_or_else(|_| not_found())
+    bytes_response(
+        &range,
+        [
+            (header::CONTENT_TYPE, media::content_type_for(&filename)),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
 }
 
 /// メディア未存在/不正名の 404（Node `ctx.res.writeHead(404); ctx.res.end("Not Found")`）。

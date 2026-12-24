@@ -26,7 +26,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
-use axum::body::Body;
 use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{header, StatusCode};
@@ -57,7 +56,10 @@ use yuuka_schedule::service::{AddOptions, ScheduleService};
 use yuuka_todo::dto::{NewTodo, Todo};
 use yuuka_todo::repo::TodoRepo;
 use yuuka_todo::service::TodoService;
-use yuuka_web::{resolve_scope, AppState, AuthenticatedUser, Db, DomainError, ScopeError};
+use yuuka_web::{
+    bytes_response, resolve_scope, AppState, AuthenticatedUser, Db, DomainError, RangeHeader,
+    ScopeError,
+};
 
 use crate::date_util::{day_start, next_day_start, parse_local_date, parse_local_month};
 use crate::dto::{
@@ -75,6 +77,9 @@ use crate::users;
 /// ここでは HTTP 層を通さず message_log / [`InFlightTurns`] を直接検証するため任意の id でよい。
 #[cfg(test)]
 const BOT_ID: &str = "system_default";
+/// 添付の応答のキャッシュの指定。`message_attachments` は id を使い回さず（`AUTOINCREMENT`）、保存した後に
+/// 書き換えることも無いので、端末は一度取ったものを使い続けてよい。
+const ATTACHMENT_CACHE_CONTROL: &str = "private, max-age=31536000, immutable";
 /// チャット履歴取得の上限（`message_log::list_pwa_messages` が内部で `[1,200]` にクランプする）。
 const CHAT_HISTORY_LIMIT: i64 = 200;
 /// チャット送信 1 ターン（バックグラウンド実行分）のタイムアウト。[`chat_send`] のドキュメント参照。
@@ -1573,8 +1578,10 @@ async fn finish_cancelled_turn(
 /// [`message_log::get_pwa_attachment_for_user`] が `message_logs.user_id` を発話者本人（かつ
 /// `source='pwa'`）に限定するため、他ユーザーの添付は 404 になる（認証済みかつ所有者スコープ）。
 /// 画像は `inline`（チャット内に直接表示）、それ以外は `attachment`（ダウンロード）として返す。
+/// 動画と音声の再生のため、`Range` の部分取得にも答える（[`bytes_response`]）。
 async fn chat_attachment(
     user: AuthenticatedUser,
+    range: RangeHeader,
     State(db): State<Db>,
     Path(id): Path<String>,
 ) -> Result<Response, ClientApiError> {
@@ -1598,15 +1605,15 @@ async fn chat_attachment(
         "{disposition_kind}; filename=\"{}\"",
         sanitize_filename(&att.name)
     );
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, att.mime_type)
-        .header(header::CONTENT_DISPOSITION, disposition)
-        .body(Body::from(att.bytes))
-        .map_err(|_| ClientApiError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: "internal".to_owned(),
-        })
+    Ok(bytes_response(
+        &range,
+        [
+            (header::CONTENT_TYPE, att.mime_type),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, ATTACHMENT_CACHE_CONTROL.to_owned()),
+        ],
+        att.bytes,
+    ))
 }
 
 /// `Content-Disposition` ヘッダへ埋め込む前に危険な文字（引用符・改行）を取り除く（添付ファイル名は
