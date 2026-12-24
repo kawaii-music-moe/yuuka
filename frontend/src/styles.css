@@ -28,6 +28,7 @@
 @import "./styles/views/dashboard.css";
 @import "./styles/views/tasks.css";
 @import "./styles/views/expenses.css";
+@import "./styles/components/table.css";
 @import "./styles/components/modal.css";
 @import "./styles/layout/responsive.css";
 @import "./styles/views/home.css";

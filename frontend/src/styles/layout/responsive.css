@@ -148,20 +148,6 @@
 		padding: 10px 0;
 	}
 
-	/* Table responsiveness and clean details */
-	.expense-table th:nth-child(3),
-	.expense-table td:nth-child(3),
-	.expense-table th:nth-child(4),
-	.expense-table td:nth-child(4) {
-		display: none; /* Hide Description & Source on small mobile devices to prevent overflow */
-	}
-
-	.expense-table th,
-	.expense-table td {
-		padding: 10px 8px;
-		font-size: 0.75rem;
-	}
-
 	/* Card paddings tightened (フラットデザインのため縦のみ詰める) */
 	.card {
 		padding: 16px 0;

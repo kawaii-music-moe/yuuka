@@ -42,7 +42,7 @@ function updatedOf(c: CredentialRow): string {
 	</div>
 
 	<div class="table-responsive">
-		<table class="expense-table">
+		<table class="data-table">
 			<thead>
 				<tr>
 					<th>対象サービス名</th>
@@ -65,7 +65,7 @@ function updatedOf(c: CredentialRow): string {
 					{/each}
 				{:else}
 					<tr>
-						<td colspan="5" class="td-empty">利用可能なAI認証情報はありません。</td>
+						<td colspan="5" class="table-empty">利用可能なAI認証情報はありません。</td>
 					</tr>
 				{/if}
 			</tbody>
@@ -82,22 +82,15 @@ function updatedOf(c: CredentialRow): string {
 	.table-responsive {
 		margin-top: 16px;
 	}
-	.expense-table {
-		width: 100%;
-		border-collapse: collapse;
-	}
-	.expense-table th {
+	.data-table th {
 		text-align: left;
 		padding: 10px;
 		font-weight: 500;
 		font-size: 0.85rem;
-		color: var(--color-zinc-muted);
-		border-bottom: 1px solid var(--border-matte);
 	}
-	.expense-table td {
+	.data-table td {
 		padding: 12px 10px;
 		font-size: 0.85rem;
-		border-bottom: 1px solid var(--border-matte);
 	}
 	.td-service {
 		font-weight: 700;
@@ -119,12 +112,6 @@ function updatedOf(c: CredentialRow): string {
 	.td-date {
 		font-size: 0.75rem;
 		color: var(--color-zinc-muted);
-	}
-	.td-empty {
-		text-align: center;
-		padding: 20px;
-		color: var(--color-zinc-muted);
-		font-size: 0.8rem;
 	}
 	.cred-footer {
 		margin-top: 18px;

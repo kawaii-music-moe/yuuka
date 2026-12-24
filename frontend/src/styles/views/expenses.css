@@ -1,4 +1,4 @@
-/* 2 カラムの並び・説明文・小さなバッジ・表（元は家計の画面用。リマインダー・Playbook・各設定ページで使う）。 */
+/* 2 カラムの並び・説明文・小さなバッジ（元は家計の画面用。リマインダー・Playbook・各設定ページで使う）。 */
 
 /* 2 カラムの並び */
 .expense-actions-columns {
@@ -36,39 +36,4 @@
 	background-color: transparent;
 	color: var(--color-white);
 	border: 1px solid var(--border-matte);
-}
-
-/* 表 */
-.table-responsive {
-	width: 100%;
-	overflow-x: auto;
-}
-
-.expense-table {
-	width: 100%;
-	border-collapse: collapse;
-	text-align: left;
-}
-
-.expense-table th {
-	padding: 12px 14px;
-	font-size: 0.75rem;
-	color: var(--color-zinc-muted);
-	font-weight: 700;
-	border-bottom: 1px solid var(--border-matte);
-}
-
-.expense-table td {
-	padding: 12px 14px;
-	font-size: 0.8rem;
-	border-bottom: 1px solid var(--border-matte);
-}
-
-.expense-table tr:hover td {
-	background-color: rgba(255, 255, 255, 0.02);
-}
-
-.expense-table th:last-child,
-.expense-table td:last-child {
-	text-align: right;
 }
