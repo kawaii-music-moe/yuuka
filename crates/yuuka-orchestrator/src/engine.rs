@@ -330,7 +330,8 @@ impl ChatEngine {
         sys: &mut String,
         heavy: Option<&PlanningSignal>,
     ) -> Option<TurnPlan> {
-        let plan = turn_plan::plan_turn(backend, snapshot, contents).await?;
+        let plan =
+            turn_plan::plan_turn(backend, snapshot, contents, self.metrics.as_deref()).await?;
         if let Some(m) = &self.metrics {
             m.incr("plan_attempts", 1);
         }
