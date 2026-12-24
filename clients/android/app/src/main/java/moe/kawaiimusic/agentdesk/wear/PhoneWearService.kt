@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.kawaiimusic.agentdesk.alarm.AlarmRingService
 import moe.kawaiimusic.agentdesk.appContainer
+import moe.kawaiimusic.agentdesk.util.ignoringFailure
 
 /**
  * 時計（clients/android/wear）からのメッセージを受ける。アプリが動いていなくても Google Play 開発者サービスが起こす。
@@ -50,13 +51,26 @@ class PhoneWearService : WearableListenerService() {
     private suspend fun currentStatus(): PhoneStatus {
         if (container.tokenStore.get() == null) return PhoneStatus(loggedIn = false)
         val store = container.agentStore
-        store.refreshIfUnknown(container.api)
-        return PhoneStatus(loggedIn = true, agentName = store.selected?.name)
+        return agentStatus({ store.selected?.name }) { store.refresh(container.api) }
     }
 
     private companion object {
         /** チャットの入力欄と同じくらいの上限（音声入力でこれを超えることはまず無い）。 */
         const val MAX_INPUT_CHARS = 4_000
+
+        /** 状態の問い合わせに使う時間（[AGENT_WAIT_MS] と、時計へ送る時間）。 */
         const val STATUS_BUDGET_MS = 8_000L
     }
+}
+
+/** 状態を返す前に、エージェントの一覧を待つ時間。 */
+private const val AGENT_WAIT_MS = 6_000L
+
+/**
+ * ログイン済みのときの状態。選択中のエージェントの名前がまだ分からなければ、一覧を取り直してから答える。
+ * 取り直しが失敗しても長引いても必ず答える（答えないと、時計は確認中の表示のままになる）。
+ */
+internal suspend fun agentStatus(selectedName: () -> String?, refresh: suspend () -> Unit): PhoneStatus {
+    val known = selectedName() != null || withTimeoutOrNull(AGENT_WAIT_MS) { ignoringFailure { refresh() } } != null
+    return PhoneStatus(loggedIn = true, agentName = selectedName(), agentUnknown = if (known) null else true)
 }

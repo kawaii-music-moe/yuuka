@@ -71,8 +71,12 @@ data class WatchChatStatus(val requestId: String, val state: String, val message
 @Serializable
 data class WatchChatReply(val requestId: String, val agentName: String, val text: String, val speech: String)
 
+/**
+ * `agentName` は選択中のエージェントの名前（選ばれていなければ null）。`agentUnknown` は、サーバーにつながらないなどで
+ * 選択を確かめられなかったときだけ true（それ以外は null のままにして送らない。前の版と同じ形になる）。
+ */
 @Serializable
-data class PhoneStatus(val loggedIn: Boolean, val agentName: String? = null)
+data class PhoneStatus(val loggedIn: Boolean, val agentName: String? = null, val agentUnknown: Boolean? = null)
 
 @Serializable
 data class WatchAlarm(val id: Long, val time: String, val label: String, val vibrate: Boolean, val snoozeMinutes: Int)
