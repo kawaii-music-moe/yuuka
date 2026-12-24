@@ -41,6 +41,7 @@ class ChatViewModelTest {
     @After
     fun tearDown() {
         opened.clear()
+        main.scheduler.runCurrent()
         Dispatchers.resetMain()
     }
 

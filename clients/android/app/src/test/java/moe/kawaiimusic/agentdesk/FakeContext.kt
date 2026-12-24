@@ -34,7 +34,10 @@ private class FakePreferences : SharedPreferences {
 
     /** 書いた値はすぐに反映する（`apply` を待つ使い方をしているコードは無い）。 */
     private inner class MemoryEditor : SharedPreferences.Editor {
-        private fun put(key: String, value: Any?): SharedPreferences.Editor = apply { values[key] = value }
+        private fun put(key: String, value: Any?): SharedPreferences.Editor {
+            values[key] = value
+            return this
+        }
 
         override fun putString(key: String, value: String?): SharedPreferences.Editor = put(key, value)
         override fun putStringSet(key: String, value: MutableSet<String>?): SharedPreferences.Editor = put(key, value)
@@ -42,8 +45,8 @@ private class FakePreferences : SharedPreferences {
         override fun putLong(key: String, value: Long): SharedPreferences.Editor = put(key, value)
         override fun putFloat(key: String, value: Float): SharedPreferences.Editor = put(key, value)
         override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor = put(key, value)
-        override fun remove(key: String): SharedPreferences.Editor = apply { values.remove(key) }
-        override fun clear(): SharedPreferences.Editor = apply { values.clear() }
+        override fun remove(key: String): SharedPreferences.Editor = also { values.remove(key) }
+        override fun clear(): SharedPreferences.Editor = also { values.clear() }
         override fun commit(): Boolean = true
         override fun apply() = Unit
     }
