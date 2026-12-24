@@ -183,7 +183,9 @@ async function deletePlaybook(p: PlaybookRecord) {
 	}
 }
 
-async function runSearch() {
+// 空で検索すると全件に戻る。
+async function runSearch(e: SubmitEvent) {
+	e.preventDefault();
 	await loadPlaybooks(searchQuery.trim() || undefined);
 }
 
@@ -336,21 +338,19 @@ const loadRunsRequest = componentAsyncState();
 		{:else}
 		<div class="action-column card">
 			<div class="pb-search-row">
-			<div class="input-wrap">
+			<form class="input-wrap" onsubmit={runSearch}>
 				<input
 					type="text"
 					placeholder="キーワード・タイトルで検索..."
 					bind:value={searchQuery}
 				/>
 				<button
-					type="button"
+					type="submit"
 					class="inline-button pb-search-button"
 					title="検索"
-					aria-label="検索"
-					disabled={!searchQuery.trim()}
-					onclick={runSearch}><Icon name="search" /></button
+					aria-label="検索"><Icon name="search" /></button
 				>
-			</div>
+			</form>
 				<Button
 					variant="primary"
 					onclick={() => {
@@ -561,11 +561,6 @@ const loadRunsRequest = componentAsyncState();
 	/* 検索ボタンは貼り付けボタンと違いアクセント色 */
 	.pb-search-button {
 		color: var(--color-primary);
-	}
-	.pb-search-button:disabled {
-		color: var(--text-secondary);
-		opacity: 0.4;
-		cursor: default;
 	}
 	.pb-name-badge {
 		font-size: 0.72rem;
