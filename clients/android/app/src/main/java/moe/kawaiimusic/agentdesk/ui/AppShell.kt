@@ -39,7 +39,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.launch
@@ -48,13 +47,19 @@ import moe.kawaiimusic.agentdesk.data.SessionUser
 import moe.kawaiimusic.agentdesk.ui.components.AgentAvatar
 import moe.kawaiimusic.agentdesk.ui.components.PageState
 import moe.kawaiimusic.agentdesk.ui.components.openInBrowser
+import moe.kawaiimusic.agentdesk.ui.screens.PageLoad
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
-import moe.kawaiimusic.agentdesk.util.attempt
 
 /** PWA の `AppShell`（サイドバー + ヘッダー + 本体）。スマホと同じく、サイドバーは ☰ で開くドロワー。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
+internal fun AppShell(
+    container: AppContainer,
+    user: SessionUser,
+    agentsLoad: PageLoad,
+    onLoadAgents: () -> Unit,
+    onLogout: () -> Unit,
+) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val current = Screen.fromRoute(entry?.destination?.route) ?: Screen.Chat
@@ -70,28 +75,6 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
     val scope = rememberCoroutineScope()
     // ヘッダーの＋でアラームの追加を開く合図（アラーム画面が受け取ったら false に戻す）。
     var alarmAddRequested by remember { mutableStateOf(false) }
-
-    // 画面はすべて選択中のエージェント（自分の Bot・共有された Bot）のデータを扱う。一覧を取るまでは、前回選んで
-    // いたエージェントがあればそのまま表示し、無ければ待つ。管理画面で Bot を作った・共有されたあとに戻ってきた
-    // ときも候補に出るよう、アプリに戻るたびに取り直す。
-    var agentsLoaded by remember { mutableStateOf(agents.agents.isNotEmpty()) }
-    var agentsError by remember { mutableStateOf("") }
-    fun loadAgents() {
-        scope.launch {
-            try {
-                attempt(onFailure = { agentsError = "エージェントの一覧を取得できませんでした。" }) {
-                    agents.refresh(container.api)
-                    agentsError = ""
-                }
-            } finally {
-                agentsLoaded = true
-            }
-        }
-    }
-    LifecycleResumeEffect(Unit) {
-        loadAgents()
-        onPauseOrDispose { }
-    }
 
     fun closeDrawer() {
         scope.launch { drawerState.close() }
@@ -163,15 +146,9 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
                 )
             },
         ) { padding ->
+            // 画面はすべて選択中のエージェント（自分の Bot・共有された Bot）のデータを扱う。
             if (agents.selectedId.isEmpty()) {
-                NoAgent(
-                    loaded = agentsLoaded,
-                    error = agentsError,
-                    empty = agents.agents.isEmpty(),
-                    onRetry = ::loadAgents,
-                    onAdmin = openAdmin,
-                    modifier = Modifier.padding(padding),
-                )
+                NoAgent(agentsLoad, onRetry = onLoadAgents, onAdmin = openAdmin, modifier = Modifier.padding(padding))
             } else {
                 AgentNavHost(
                     nav,
@@ -180,6 +157,7 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
                     resolveUrl,
                     alarmAddRequested = alarmAddRequested,
                     onAlarmAddHandled = { alarmAddRequested = false },
+                    onLoadAgents = onLoadAgents,
                     modifier = Modifier.padding(padding),
                 )
             }
@@ -189,12 +167,12 @@ fun AppShell(container: AppContainer, user: SessionUser, onLogout: () -> Unit) {
 
 /** 使えるエージェントが無い・一覧を取れないとき。 */
 @Composable
-private fun NoAgent(loaded: Boolean, error: String, empty: Boolean, onRetry: () -> Unit, onAdmin: () -> Unit, modifier: Modifier) {
+private fun NoAgent(load: PageLoad, onRetry: () -> Unit, onAdmin: () -> Unit, modifier: Modifier) {
     Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PageState(loading = !loaded, error = error)
-        if (error.isNotEmpty()) {
+        PageState(load.loading, load.error)
+        if (load.error.isNotEmpty()) {
             OutlinedButton(onClick = onRetry) { Text("再試行") }
-        } else if (loaded && empty) {
+        } else if (!load.loading) {
             Text("使えるエージェントがありません。管理画面で Bot を作成するか、共有してもらってください。", fontSize = 14.sp)
             TextButton(onClick = onAdmin) { Text("管理画面を開く") }
         }

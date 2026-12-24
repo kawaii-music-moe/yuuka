@@ -71,6 +71,10 @@ class ApiClient(
     /** `/api/...` のような同一オリジン相対パスを絶対 URL にする。 */
     fun resolve(path: String): HttpUrl = base.resolve(path) ?: throw IllegalArgumentException("invalid path: $path")
 
+    /**
+     * 要求を送り、応答を [deserialize] で変換して返す。添付を含む本文は 10MB 近くになるので、本文と応答の変換は
+     * 呼び出し元（画面の Main）ではなく Default で行う（[deserialize] も Default で呼ぶ）。
+     */
     suspend fun <T> request(
         path: String,
         deserialize: (String) -> T,
@@ -78,7 +82,7 @@ class ApiClient(
         body: String? = null,
         authenticated: Boolean = true,
         slow: Boolean = false,
-    ): T {
+    ): T = withContext(Dispatchers.Default) {
         val builder = Request.Builder()
             .url(resolve(path))
             .header("Accept", "application/json")
@@ -90,7 +94,7 @@ class ApiClient(
             if (!response.isSuccessful) throw failure(response.code, raw)
             raw
         }
-        return try {
+        try {
             deserialize(text)
         } catch (e: Exception) {
             throw ApiException("Invalid response: ${e.message}", cause = e)
@@ -105,8 +109,11 @@ class ApiClient(
 
     suspend inline fun <reified T> get(path: String): T = request(path, { AppJson.decodeFromString<T>(it) })
 
+    /** [payload] を JSON にして送る（JSON にするのも [request] と同じく Default で行う）。 */
     suspend inline fun <reified B, reified T> send(method: String, path: String, payload: B, slow: Boolean = false): T =
-        request(path, { AppJson.decodeFromString<T>(it) }, method, AppJson.encodeToString(payload), slow = slow)
+        withContext(Dispatchers.Default) {
+            request(path, { AppJson.decodeFromString<T>(it) }, method, AppJson.encodeToString(payload), slow = slow)
+        }
 
     /** 本文をそのまま受け取る GET（声の話者条件など）。 */
     suspend fun requestBytes(path: String): ByteArray {

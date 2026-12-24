@@ -29,7 +29,7 @@ fun toAgents(bots: List<Agent>): List<Agent> = bots.filter { it.id != SYSTEM_AGE
 /** 扱うエージェントの一覧を `/api/bots` から取る。 */
 suspend fun fetchAgents(api: ApiClient): List<Agent> = toAgents(api.get<BotsResponse>("/api/bots").bots)
 
-/** `/api/client/...` のパスに選択中エージェントの `botId` を付ける。 */
+/** `/api/client/...` のパスにエージェントの `botId` を付ける。 */
 fun withAgent(path: String, agentId: String): String =
     "$path${if ('?' in path) '&' else '?'}botId=${java.net.URLEncoder.encode(agentId, "UTF-8")}"
 
@@ -54,12 +54,25 @@ class AgentStore(context: Context) {
         prefs.edit().apply { if (id.isEmpty()) remove(KEY_ID) else putString(KEY_ID, id) }.apply()
     }
 
+    /** [clear] した回数。 */
+    @Volatile
+    private var cleared = 0
+
     /** 一覧を取り直す。失敗したときは直前の一覧と選択を残す（一時的な失敗で選択が消えないように）。 */
-    suspend fun refresh(api: ApiClient): List<Agent> {
+    suspend fun refresh(api: ApiClient) {
+        val before = cleared
         val list = fetchAgents(api)
+        // 待つ間にログアウトしていたら、前の人の一覧なので使わない（時計の中継など、画面の外からも呼ばれる）。
+        if (cleared != before) return
         agents = list
         if (list.none { it.id == selectedId }) select(list.firstOrNull()?.id.orEmpty())
-        return list
+    }
+
+    /** 一覧と選択を消す（ログアウト）。 */
+    fun clear() {
+        cleared++
+        agents = emptyList()
+        select("")
     }
 
     /**

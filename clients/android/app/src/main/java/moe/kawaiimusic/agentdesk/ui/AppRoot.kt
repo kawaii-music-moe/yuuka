@@ -6,91 +6,40 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import moe.kawaiimusic.agentdesk.AppAccount
 import moe.kawaiimusic.agentdesk.AppContainer
-import moe.kawaiimusic.agentdesk.data.SessionUser
-import moe.kawaiimusic.agentdesk.data.revokeCurrentDevice
-import moe.kawaiimusic.agentdesk.device.PushRegistration
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
-import moe.kawaiimusic.agentdesk.util.ignoringFailure
-
-private sealed interface Session {
-    data object Checking : Session
-    data object Error : Session
-    data object SignedOut : Session
-    data class SignedIn(val user: SessionUser) : Session
-}
 
 /** PWA の `App.vue`：セッション確認 → 未ログインならログイン、確認失敗なら再試行、ログイン済みならシェル。 */
 @Composable
 fun AppRoot(container: AppContainer) {
-    // 保存済みトークンの有無は、確認中（Session.Checking）の間に IO で読む（Keystore での復号をメインスレッドで行わない）。
-    var session by remember { mutableStateOf<Session>(Session.Checking) }
-    var attempt by remember { mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
-
-    LaunchedEffect(attempt) {
-        if (session != Session.Checking) return@LaunchedEffect
-        if (withContext(Dispatchers.IO) { container.tokenStore.get() } == null) {
-            session = Session.SignedOut
-            return@LaunchedEffect
-        }
-        session = try {
-            // `getCurrentUser` は 401 のみ null に丸める。それ以外の失敗は再試行を出す（PWA issue #47 と同じ扱い）。
-            val user = container.gateway.getCurrentUser()
-            if (user == null) {
-                container.tokenStore.clear()
-                Session.SignedOut
-            } else {
-                // 切り替えられるエージェントを取り直す（選択が一覧に無ければ先頭を選ぶ）。`/api/client/...` は botId 必須なので
-                // 画面を出す前に済ませる。失敗しても直前の選択で続ける。
-                ignoringFailure { container.agentStore.refresh(container.api) }
-                Session.SignedIn(user)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            Session.Error
-        }
+    val viewModel = viewModel { SessionViewModel(AppAccount(context.applicationContext, container)) }
+    LifecycleResumeEffect(viewModel) {
+        viewModel.loadAgents()
+        onPauseOrDispose { }
     }
 
-    when (val s = session) {
+    when (val session = viewModel.session) {
         Session.Checking -> Centered { Text("Loading…", color = AgentColors.TextMedium) }
         Session.Error -> Centered {
             Text("セッションを確認できませんでした。", color = AgentColors.TextMedium)
-            OutlinedButton(onClick = {
-                session = Session.Checking
-                attempt++
-            }) { Text("再試行") }
+            OutlinedButton(onClick = { viewModel.check() }) { Text("再試行") }
         }
-        Session.SignedOut -> LoginScreen(container.deviceAuth) { token ->
-            container.tokenStore.set(token)
-            session = Session.Checking
-            attempt++
-        }
-        is Session.SignedIn -> AppShell(container, s.user) {
-            scope.launch {
-                // FCM の登録はこの端末のトークンに付いているので、失効させる前に外す。
-                PushRegistration.unregister(context)
-                // サーバー側でこの端末のトークンを失効させる。既に切れていてもログイン画面へは戻す。
-                ignoringFailure { revokeCurrentDevice(container.api) }
-                container.tokenStore.clear()
-                session = Session.SignedOut
+        Session.SignedOut -> LoginScreen(container.deviceAuth, onToken = viewModel::signIn)
+        is Session.SignedIn -> CompositionLocalProvider(LocalViewModelStoreOwner provides session) {
+            // Activity が保存した画面の状態（開いていた画面・入力の途中）を、別の人でログインしたときに復元しない。
+            key(session.user.discordId) {
+                AppShell(container, session.user, viewModel.agentsLoad, onLoadAgents = viewModel::loadAgents, onLogout = viewModel::signOut)
             }
         }
     }

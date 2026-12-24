@@ -182,7 +182,7 @@ fun VoiceScreen(viewModel: VoiceViewModel, navigate: (Screen) -> Unit) {
             SectionTitle("読み上げの設定")
             SelectField(
                 "話す速さ",
-                SPEEDS.firstOrNull { it.first == viewModel.speed } ?: SPEEDS[2],
+                SPEEDS.first { it.first == viewModel.speed },
                 SPEEDS,
                 { viewModel.updateSpeed(it.first) },
                 Modifier.fillMaxWidth(),

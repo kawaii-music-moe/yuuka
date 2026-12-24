@@ -73,8 +73,7 @@ fun FinanceScreen(gateway: AgentGateway) {
     var month by rememberSaveable { mutableStateOf(YearMonth.now()) }
     var summary by remember { mutableStateOf<FinanceSummary?>(null) }
     var transactions by remember { mutableStateOf<List<Transaction>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf("") }
+    val page = remember { PageLoad() }
     var addError by remember { mutableStateOf("") }
     var validationError by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
@@ -89,19 +88,14 @@ fun FinanceScreen(gateway: AgentGateway) {
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(month, reload) {
-        loading = true
-        try {
-            attempt(onFailure = { error = "家計データを取得できません。" }) {
-                coroutineScope {
-                    val key = localMonthKey(month)
-                    val s = async { gateway.getFinanceSummary(key) }
-                    val t = async { gateway.listTransactions(key) }
-                    summary = s.await()
-                    transactions = t.await()
-                }
+        page.load("家計データを取得できません。") {
+            coroutineScope {
+                val key = localMonthKey(month)
+                val s = async { gateway.getFinanceSummary(key) }
+                val t = async { gateway.listTransactions(key) }
+                summary = s.await()
+                transactions = t.await()
             }
-        } finally {
-            loading = false
         }
     }
 
@@ -133,7 +127,7 @@ fun FinanceScreen(gateway: AgentGateway) {
                 IconButton(onClick = { month = month.plusMonths(1) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "次月") }
             }
         }
-        PageState(loading && summary == null, error)
+        PageState(page.loading && summary == null, page.error)
         val s = summary ?: return@ScreenColumn
 
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).border(1.dp, AgentColors.Line)) {

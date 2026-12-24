@@ -2,8 +2,11 @@ package moe.kawaiimusic.agentdesk.util
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private const val MB = 1024L * 1024
 
 class AttachmentsTest {
     @Test
@@ -14,6 +17,22 @@ class AttachmentsTest {
         listOf("application/zip", "text/html", "application/octet-stream", "x-image/png", "image", "").forEach {
             assertFalse(it, isSupportedChatAttachment(it))
         }
+    }
+
+    @Test
+    fun `添付の形式と件数を確かめる`() {
+        assertNull(chatAttachmentError(3, listOf("image/png")))
+        assertEquals("添付は 4 件までです。", chatAttachmentError(3, listOf("image/png", "image/png")))
+        assertEquals("画像・音声・動画・PDF・テキストのファイルを選んでください。", chatAttachmentError(0, listOf("image/png", "application/zip")))
+    }
+
+    @Test
+    fun `添付の大きさは、縮小する画像は縮小した後、それ以外は元の大きさで確かめる`() {
+        val photo = uploadSize(12 * MB, jpeg = ByteArray(MB.toInt()))
+        val video = uploadSize(6 * MB, jpeg = null)
+        assertNull(chatAttachmentSizeError(listOf(photo, video)))
+        assertEquals("添付ファイルが大きすぎます（合計 7MB まで）。", chatAttachmentSizeError(listOf(photo, video, 1L)))
+        assertEquals("添付ファイルが大きすぎます（合計 7MB まで）。", chatAttachmentSizeError(listOf(uploadSize(12 * MB, jpeg = null))))
     }
 
     @Test
