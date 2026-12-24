@@ -19,6 +19,10 @@ object WatchLink {
             true
         }
 
+    /** 時計からの指示を受け付けた・失敗したことを、その時計へ伝える。 */
+    suspend fun chatStatus(context: Context, nodeId: String, status: WatchChatStatus): Boolean =
+        send(context, nodeId, WearPaths.CHAT_STATUS, WearCodec.encode(WatchChatStatus.serializer(), status))
+
     /** つながっている時計（時計アプリが入っているもの）すべてへ、結果を待たずに送る。 */
     fun broadcast(context: Context, path: String, data: ByteArray) {
         val app = context.applicationContext
