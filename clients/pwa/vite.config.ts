@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import { defineConfig, type Plugin } from "vite";
+import { insertIconFontUrl } from "./src/icons";
 
 // `public/sw.js` のキャッシュ名に埋め込むビルド ID の置き場所。
 const SW_BUILD_ID_PLACEHOLDER = "__YUUKA_BUILD_ID__";
@@ -40,6 +41,14 @@ function serviceWorkerBuildIdPlugin(): Plugin {
 				source.replaceAll(SW_BUILD_ID_PLACEHOLDER, buildId),
 			);
 		},
+	};
+}
+
+/** index.html に、使うアイコンだけを並べたフォントの URL を埋める（一覧は src/icons.ts）。 */
+function iconFontPlugin(): Plugin {
+	return {
+		name: "yuuka-icon-font",
+		transformIndexHtml: { order: "pre", handler: insertIconFontUrl },
 	};
 }
 
@@ -92,7 +101,12 @@ function adminLoginRedirectPlugin(): Plugin {
 
 export default defineConfig({
 	base: "/",
-	plugins: [adminLoginRedirectPlugin(), vue(), serviceWorkerBuildIdPlugin()],
+	plugins: [
+		adminLoginRedirectPlugin(),
+		iconFontPlugin(),
+		vue(),
+		serviceWorkerBuildIdPlugin(),
+	],
 	resolve: {
 		alias: {
 			"@": fileURLToPath(new URL("./src", import.meta.url)),

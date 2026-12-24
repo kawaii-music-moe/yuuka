@@ -50,7 +50,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 /// リクエストボディ上限（Node `MAX_BODY_BYTES` = 10MB・超過は 413）。
 pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
-/// Content-Security-Policy（Node `server.ts` の `CSP` と一字一句一致・PLAN §6.6）。
+/// Content-Security-Policy（管理画面と PWA で共用・PLAN §6.6）。
 ///
 /// `script-src` から `'unsafe-inline'` を除外した実効的 XSS 多層防御。`style-src` の
 /// `'unsafe-inline'` はテンプレート内 `style=` のため維持（Node 踏襲）。インライン JS を
@@ -58,10 +58,14 @@ pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 ///
 /// `'wasm-unsafe-eval'` は PWA の音声チャット（端末内で Irodori-TTS を動かす onnxruntime-web）が
 /// WebAssembly をコンパイルするため。JS の `eval` は許可しない（`'unsafe-eval'` とは別物）。
+///
+/// `img-src`・`media-src` の `blob:` は、PWA が送る前と送信中の添付を端末のファイルのまま表示するため。
+/// 選んだファイルの中身を実行できないよう、`script-src`・`worker-src` には足さない。
 const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com; \
 style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.gstatic.com; \
 font-src 'self' https://fonts.gstatic.com https://fonts.googleapis.com; \
-img-src 'self' data: https://assets-global.website-files.com https://cdn.discordapp.com; \
+img-src 'self' data: blob: https://assets-global.website-files.com https://cdn.discordapp.com; \
+media-src 'self' blob:; \
 connect-src 'self' https://cloudflareinsights.com; worker-src 'self'; frame-src 'self'; \
 frame-ancestors 'self';";
 
@@ -184,6 +188,28 @@ mod tests {
             super::CSP,
             "置換対象の frame-src が CSP から消えていないこと"
         );
+    }
+
+    #[test]
+    fn csp_allows_blob_urls_only_for_images_and_media() {
+        let directive = |name: &str| {
+            super::CSP
+                .split(';')
+                .find_map(|part| part.trim().strip_prefix(name)?.strip_prefix(' '))
+                .unwrap_or_default()
+        };
+        for (name, allowed) in [
+            ("img-src", true),
+            ("media-src", true),
+            ("default-src", false),
+            ("script-src", false),
+            ("worker-src", false),
+            ("frame-src", false),
+        ] {
+            let value = directive(name);
+            assert!(!value.is_empty(), "{name} が無い");
+            assert_eq!(value.contains("blob:"), allowed, "{name}: {value}");
+        }
     }
 
     /// 一意な一時 DB パスを払い出す。

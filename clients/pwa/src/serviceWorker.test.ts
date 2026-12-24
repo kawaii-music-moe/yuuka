@@ -169,7 +169,7 @@ describe("sw.js strategyFor", () => {
 
 	it("leaves the onnxruntime wasm to the HTTP cache", () => {
 		assert.equal(
-			strategy("/assets/ort-wasm-simd-threaded.asyncify-Cx1y2z3W.wasm"),
+			strategy("/assets/ort-wasm-simd-threaded.asyncify-BJtBjfiH.wasm"),
 			"bypass",
 		);
 	});
@@ -285,7 +285,7 @@ describe("sw.js fetch handler", () => {
 	it("lets the browser handle wasm without touching Cache Storage", async () => {
 		const worker = loadWorker(async () => basicResponse("wasm"));
 		const response = await worker.dispatch(
-			"/assets/ort-wasm-simd-threaded.asyncify-Cx1y2z3W.wasm",
+			"/assets/ort-wasm-simd-threaded.asyncify-BJtBjfiH.wasm",
 		);
 		assert.equal(response, undefined);
 		assert.equal(worker.fetched.length, 0);

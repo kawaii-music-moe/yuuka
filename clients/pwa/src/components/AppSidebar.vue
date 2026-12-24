@@ -4,6 +4,7 @@ import { useRoute } from "vue-router";
 import { logout, type SessionUser } from "../api/auth";
 import { buildLoginUrl } from "../api/loginRedirect";
 import { disableOnThisDevice } from "../api/push";
+import type { IconName } from "../icons";
 import AgentSelect from "./AgentSelect.vue";
 import AppIcon from "./AppIcon.vue";
 
@@ -11,7 +12,7 @@ import AppIcon from "./AppIcon.vue";
 const open = defineModel<boolean>("open", { default: false });
 const props = defineProps<{ user: SessionUser | null }>();
 
-const items = [
+const items: { to: string; icon: IconName; label: string }[] = [
 	{ to: "/chat", icon: "chat", label: "チャット" },
 	{ to: "/todo", icon: "check_circle", label: "タスク" },
 	{ to: "/calendar", icon: "calendar_month", label: "予定" },

@@ -5,6 +5,7 @@ import AppIcon from "@/components/AppIcon.vue";
 import MarkdownContent from "@/components/MarkdownContent.vue";
 import UiButton from "@/components/UiButton.vue";
 import VoiceEngineNotice from "@/components/voice/VoiceEngineNotice.vue";
+import type { IconName } from "@/icons";
 import { describeChatError, SLOW_REPLY_HINT_MS } from "@/utils/chatReply";
 import { describeCurrentVoice, describeEngine } from "@/voice/engineStatus";
 import {
@@ -83,7 +84,7 @@ const phaseText = computed(
 			speaking: "話しています（押すと止めて、次を聞きます）",
 		})[phase.value],
 );
-const micIcon = computed(() =>
+const micIcon = computed<IconName>(() =>
 	phase.value === "speaking"
 		? "stop"
 		: phase.value === "thinking"
