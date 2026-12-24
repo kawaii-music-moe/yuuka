@@ -24,10 +24,10 @@ tracing.workspace = true
 jiff.workspace = true
 zip.workspace = true
 tempfile.workspace = true
+tokio.workspace = true               # カレンダー一覧の裏での取り直し
 
 [dev-dependencies]
 yuuka-test-support.workspace = true
-tokio.workspace = true
 
 [lints]
 workspace = true

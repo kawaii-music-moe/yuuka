@@ -24,6 +24,7 @@ use async_trait::async_trait;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use serde_json::{Map, Value};
+use yuuka_core::refresh::RefreshGate;
 use yuuka_crypto::SystemCrypto;
 use yuuka_web::AppState;
 
@@ -35,7 +36,7 @@ mod routes;
 mod sandbox;
 
 pub use provider::{
-    mcp_function_name, McpProvider, ToolsRefreshState, INITIAL_TOOLS_FETCH_WAIT, TOOLS_CACHE_TTL,
+    mcp_function_name, McpProvider, INITIAL_TOOLS_FETCH_WAIT, TOOLS_CACHE_TTL,
     TOOLS_REFRESH_FAILURE_BACKOFF,
 };
 pub use repo::McpServerRecord;
@@ -215,7 +216,7 @@ pub trait McpClient: Send + Sync {
     ///
     /// プロセスで共有される実装（[`RmcpClient`]）は自分が持つ状態を返し、全ターンで共有させる。
     /// `None`（既定）ならターンごとに新しい状態を使う（重複抑止とバックオフがターンをまたがない）。
-    fn tools_refresh_state(&self) -> Option<Arc<ToolsRefreshState>> {
+    fn tools_refresh_state(&self) -> Option<Arc<RefreshGate<i64>>> {
         None
     }
 

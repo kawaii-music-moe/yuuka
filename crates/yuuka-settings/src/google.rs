@@ -252,7 +252,6 @@ fn js_string(v: &Value) -> String {
 pub(crate) async fn calendars(
     user: AuthenticatedUser,
     State(state): State<AppState>,
-    Extension(rt): Extension<Arc<SettingsRuntime>>,
     Json(body): Json<CalendarsInput>,
 ) -> Result<Response, ApiError> {
     let Some(Value::Array(list)) = body.calendars else {
@@ -262,7 +261,6 @@ pub(crate) async fn calendars(
     };
     let calendars: Vec<String> = list.iter().map(js_string).collect();
     yuuka_google::repo::set_user_calendars(&state.db, &user.0.user_id, &calendars).await?;
-    rt.calendar.invalidate_user(&user.0.user_id);
     Ok(
         Json(json!({ "success": true, "message": "同期対象カレンダーを更新しました。" }))
             .into_response(),

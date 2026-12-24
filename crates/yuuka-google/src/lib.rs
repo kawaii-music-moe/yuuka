@@ -5,6 +5,7 @@
 //! が共有する。DB 効果は常に完全に働き、外部 HTTP はポート越しに [`NullGoogleOAuth`]/[`NullCalendar`]/
 //! [`NullBackup`] へ縮退する。DAG: `google → web, db, core`。
 
+mod account_cache;
 pub mod backup;
 pub mod bot_package;
 pub mod gmail;
