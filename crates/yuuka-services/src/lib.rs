@@ -12,6 +12,7 @@
 //!
 //! # 実装済み
 //! - metrics / clipboard / reminder / todo-recurrence / payment-recurrence / birthday /
+//!   **record-retention**（増え続ける記録の掃除）/
 //!   **playbook-schedule**（マクロ定期実行・[`turn::PlaybookRunner`] ポート経由で会話エンジンを起動）/
 //!   **periodic-report**（定期報告＝天気・ニュース・タスク等を組み合わせた報告の定時配信・
 //!   生成は `yuuka-briefing` の `build_report_embed` を再利用）/ **backup**（ユーザー別 Google Drive
@@ -42,6 +43,7 @@ mod periodic_report;
 mod planned_payment;
 mod playbook_schedule;
 mod reminder;
+mod retention;
 mod todo_recurrence;
 
 #[cfg(test)]
@@ -70,6 +72,7 @@ pub fn build_services(reminder_cron: &str) -> Vec<Arc<dyn CronService>> {
         Arc::new(payment_recurrence::PaymentRecurrenceService),
         Arc::new(birthday::BirthdayReminderService),
         Arc::new(clipboard::ClipboardCleanupService),
+        Arc::new(retention::RecordRetentionService),
         Arc::new(metrics::MetricsLogService),
         Arc::new(playbook_schedule::PlaybookScheduleService),
         Arc::new(periodic_report::PeriodicReportService),
