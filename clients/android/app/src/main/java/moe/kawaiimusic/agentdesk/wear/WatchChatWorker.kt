@@ -13,7 +13,6 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import kotlinx.coroutines.CancellationException
 import moe.kawaiimusic.agentdesk.R
 import moe.kawaiimusic.agentdesk.appContainer
 import moe.kawaiimusic.agentdesk.data.ApiException
@@ -21,6 +20,7 @@ import moe.kawaiimusic.agentdesk.data.ChatReplyTimeoutException
 import moe.kawaiimusic.agentdesk.data.HttpAgentGateway
 import moe.kawaiimusic.agentdesk.device.AppNotifications
 import moe.kawaiimusic.agentdesk.device.ChatSignals
+import moe.kawaiimusic.agentdesk.device.WatchReplies
 import moe.kawaiimusic.agentdesk.voice.speakableText
 import moe.kawaiimusic.agentdesk.voice.speechSentences
 
@@ -31,7 +31,9 @@ import moe.kawaiimusic.agentdesk.voice.speechSentences
  * - 通知モード: 返事が届いたらスマホに通知する（Wear OS がその通知を時計にも転送する）。
  * - 会話モード: 返事を時計へ返す（時計が表示して読み上げる）。
  *
- * 途中で止められて再実行されたときに同じ指示を二重に送らないよう、受け付けられた `sinceId` を覚えておき、
+ * 同じ返事はサーバーのイベントとしても届くので、二重に知らせないよう [WatchReplies] に受け持ちを伝える。
+ *
+ * 途中で止められて再実行されたときに同じ指示を二重に送らないよう、受け付けられた `sinceId` と送った相手を覚えておき、
  * 再実行では返事を待つところから続ける。
  */
 class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -43,63 +45,75 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val request = inputData.getString(KEY_REQUEST)
             ?.let { WearCodec.decodeText(WatchChatRequest.serializer(), it) }
             ?: return Result.failure()
-
-        suspend fun fail(message: String): Result {
-            prefs.edit().remove(request.requestId).apply()
-            WatchLink.chatStatus(applicationContext, nodeId, WatchChatStatus(request.requestId, WatchChatStatus.ERROR, message))
-            return Result.success()
+        val failure = relay(nodeId, request)
+        // 再実行のための記録は、返事を知らせ終えてから消す（先に消すと、その間に止められたときに指示をもう一度送ってしまう）。
+        prefs.edit().remove(request.requestId).remove(agentKey(request.requestId)).apply()
+        if (failure != null) {
+            WatchLink.chatStatus(applicationContext, nodeId, WatchChatStatus(request.requestId, WatchChatStatus.ERROR, failure))
         }
+        return Result.success()
+    }
 
-        if (container.tokenStore.get() == null) return fail("スマホの Yuuka アプリでログインしてください。")
+    /** 指示を送り、返事を待って知らせる。できなければ、時計に出す案内文を返す。 */
+    private suspend fun relay(nodeId: String, request: WatchChatRequest): String? {
+        if (container.tokenStore.get() == null) return "スマホの Yuuka アプリでログインしてください。"
         val store = container.agentStore
         // 一覧が取れなくても、覚えている選択で送ってみる。
         store.refreshIfUnknown(container.api)
-        val agentId = store.selectedId
-        if (agentId.isEmpty()) return fail("使えるエージェントがありません。スマホのアプリを確認してください。")
-        val agentName = store.selected?.name ?: "エージェント"
+        // 再実行では、その間に選択が変わっていても、送った相手の返事を待つ。
+        val agentId = prefs.getString(agentKey(request.requestId), null) ?: store.selectedId
+        if (agentId.isEmpty()) return "使えるエージェントがありません。スマホのアプリを確認してください。"
+        val agentName = store.agents.firstOrNull { it.id == agentId }?.name ?: "エージェント"
         val gateway = HttpAgentGateway(container.api) { agentId }
 
-        var sinceId = prefs.getString(request.requestId, null)
-        if (sinceId == null) {
-            val accepted = try {
-                gateway.postChatMessage(request.text)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ApiException) {
-                return fail(e.serverMessage ?: if (e.status == null) "サーバーにつながりません。" else "送れませんでした（${e.status}）。")
-            }
-            sinceId = accepted.sinceId
-            prefs.edit().putString(request.requestId, sinceId).apply()
-            WatchLink.chatStatus(applicationContext, nodeId, WatchChatStatus(request.requestId, WatchChatStatus.ACCEPTED))
-            // 開いているチャット画面に、時計から送った発言を出す。
-            ChatSignals.emitNotice(agentId)
-        }
-
-        val reply = try {
-            gateway.waitForChatReply(sinceId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: ChatReplyTimeoutException) {
-            return fail("時間内に返事が届きませんでした。スマホのチャットで確認してください。")
+        val resumedSinceId = prefs.getString(request.requestId, null)
+        val sinceId = resumedSinceId ?: try {
+            gateway.postChatMessage(request.text).sinceId
         } catch (e: ApiException) {
-            return fail(e.serverMessage ?: "返事を受け取れませんでした。スマホのチャットで確認してください。")
+            return e.serverMessage ?: if (e.status == null) "サーバーにつながりません。" else "送れませんでした（${e.status}）。"
         }
-        prefs.edit().remove(request.requestId).apply()
-        ChatSignals.emitNotice(agentId)
+        prefs.edit().putString(request.requestId, sinceId).putString(agentKey(request.requestId), agentId).apply()
 
+        // ここから先は、この作業が返事を知らせる。
+        WatchReplies.start(request.requestId, agentId)
+        var announced: String? = null
+        try {
+            if (resumedSinceId == null) {
+                WatchLink.chatStatus(applicationContext, nodeId, WatchChatStatus(request.requestId, WatchChatStatus.ACCEPTED))
+                // 開いているチャット画面に、時計から送った発言を出す。
+                ChatSignals.emitNotice(agentId)
+            }
+            val reply = gateway.waitForChatReply(sinceId).content
+            ChatSignals.emitNotice(agentId)
+            announce(nodeId, request, agentId, agentName, reply)
+            announced = reply
+            return null
+        } catch (_: ChatReplyTimeoutException) {
+            return "時間内に返事が届きませんでした。スマホのチャットで確認してください。"
+        } catch (e: ApiException) {
+            return e.serverMessage ?: "返事を受け取れませんでした。スマホのチャットで確認してください。"
+        } finally {
+            // 待ちきれなかった・途中で止められたときも、届いていた返事を知らせずに終わらない。
+            WatchReplies.finish(request.requestId, announced).forEach { AppNotifications.reply(applicationContext, agentId, agentName, it) }
+        }
+    }
+
+    /**
+     * 返事を知らせる。会話モードでは時計へ返し（時計が表示して読み上げる）、スマホには通知しない。
+     * 通知モードでは、利用者が時計から頼んだ返事なので、設定の「返信を通知」がオフでも、アプリを開いていてもスマホに通知する。
+     */
+    private suspend fun announce(nodeId: String, request: WatchChatRequest, agentId: String, agentName: String, content: String) {
         if (request.mode == WatchChatMode.CONVERSATION) {
             val payload = WatchChatReply(
                 requestId = request.requestId,
                 agentName = agentName,
-                text = reply.content.take(MAX_TEXT_CHARS),
-                speech = speechSentences(reply.content).joinToString("").take(MAX_SPEECH_CHARS),
+                text = content.take(MAX_TEXT_CHARS),
+                speech = speechSentences(content).joinToString("").take(MAX_SPEECH_CHARS),
             )
-            val delivered = WatchLink.send(applicationContext, nodeId, WearPaths.CHAT_REPLY, WearCodec.encode(WatchChatReply.serializer(), payload))
             // 時計に届けられなかった（離れた・電源が切れた）ときは、スマホの通知で読めるようにする。
-            if (delivered) return Result.success()
+            if (WatchLink.send(applicationContext, nodeId, WearPaths.CHAT_REPLY, WearCodec.encode(WatchChatReply.serializer(), payload))) return
         }
-        AppNotifications.reply(applicationContext, agentId, agentName, speakableText(reply.content).take(MAX_PREVIEW_CHARS))
-        return Result.success()
+        AppNotifications.reply(applicationContext, agentId, agentName, speakableText(content).take(MAX_PREVIEW_CHARS))
     }
 
     /** Android 11 以前で急ぎの作業を前景サービスとして動かすときの表示。 */
@@ -123,6 +137,9 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
         private const val MAX_TEXT_CHARS = 6_000
         private const val MAX_SPEECH_CHARS = 3_000
         private const val MAX_PREVIEW_CHARS = 400
+
+        /** 指示を送った相手を覚えておくキー（`sinceId` のキーは `requestId` そのもの）。 */
+        private fun agentKey(requestId: String) = "$requestId/agent"
 
         /** 時計からの指示を受け付ける（同じ `requestId` の二重送信は 1 回にまとめる）。長すぎて受け付けられなければ false。 */
         fun enqueue(context: Context, nodeId: String, request: WatchChatRequest): Boolean {

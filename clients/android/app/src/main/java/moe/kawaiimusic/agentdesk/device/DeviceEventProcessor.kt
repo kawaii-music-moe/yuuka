@@ -32,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * `GET /api/client/device/events` を待たずに（`wait=0`）一度だけ読み、届いたものを処理する:
  * - お知らせ（リマインド・予定・定期タスク）→ 通知し、開いているチャット画面にも知らせる
- * - チャットの返信 → アプリが前面にいなければ通知
+ * - チャットの返信 → アプリが前面にいなければ通知（時計から頼まれた返事は時計の作業に任せる。[WatchReplies]）
  * - コマンド（位置情報・アラーム）→ 端末で実行して結果を返す
  *
  * 同時に読むと同じイベントを二重に処理するので、プロセス内で 1 つずつ読む。途中で打ち切られても済んだものを
@@ -74,9 +74,12 @@ class DeviceEventProcessor(context: Context) {
                     AppNotifications.notice(app, event.botId.orEmpty(), event.title ?: "お知らせ", event.body.orEmpty())
                 }
             }
-            DeviceEvent.CHAT_REPLY -> if (settings.notifyReplies && !AppVisibility.inForeground) {
+            DeviceEvent.CHAT_REPLY -> {
                 val botId = event.botId.orEmpty()
-                AppNotifications.reply(app, botId, agentName(botId), event.preview.orEmpty())
+                val preview = event.preview.orEmpty()
+                if (!WatchReplies.take(botId, preview) && settings.notifyReplies && !AppVisibility.inForeground) {
+                    AppNotifications.reply(app, botId, agentName(botId), preview)
+                }
             }
             DeviceEvent.COMMAND -> if (event.id != null) {
                 return runCommand(event.name.orEmpty(), event.params ?: JsonObject(emptyMap()), deadline)
