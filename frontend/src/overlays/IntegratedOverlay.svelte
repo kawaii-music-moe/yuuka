@@ -21,6 +21,7 @@ import type {
 	IntegratedMcpServerView,
 	McpServerView,
 } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Button,
 	Checkbox,
@@ -47,7 +48,6 @@ let bots = $state<IntegratedBotView[]>([]);
 let mcpServers = $state<IntegratedMcpServerView[]>([]);
 let credentials = $state<IntegratedCredentialView[]>([]);
 let googleAccounts = $state<IntegratedGoogleAccountView[]>([]);
-let loading = $state(false);
 
 // MCP の詳細（認証の状態・画面付きツール）。overview には無いので mcpApi.list で引く（serverId → view）。
 let mcpDetails = $state<Record<number, McpServerView>>({});
@@ -83,32 +83,37 @@ const MCP_SCOPE_OPTIONS: { value: "user" | "system"; label: string }[] = [
 ];
 
 // ── オーバービュー取得（旧 fetchIntegratedOverview） ──
+// 許可を続けて切り替えると取り直しが重なるので、最後に取った結果だけを反映する。
+const overviewRequest = componentAsyncState();
+const mcpDetailsRequest = componentAsyncState();
+
 async function loadOverview() {
-	loading = true;
-	try {
-		const data = await integratedApi.overview();
-		bots = data.bots ?? [];
-		mcpServers = data.mcpServers ?? [];
-		credentials = data.credentials ?? [];
-		googleAccounts = data.googleAccounts ?? [];
-		void loadMcpDetails();
-	} catch (e) {
-		toastError(e);
-	} finally {
-		loading = false;
-	}
+	await overviewRequest.run(
+		() => integratedApi.overview(),
+		(data) => {
+			bots = data.bots ?? [];
+			mcpServers = data.mcpServers ?? [];
+			credentials = data.credentials ?? [];
+			googleAccounts = data.googleAccounts ?? [];
+			void loadMcpDetails();
+		},
+		(e) => toastError(e),
+	);
 }
 
 // MCP の詳細（認証の状態・画面付きツール）を取得する。失敗しても一覧は overview で出せる。
 async function loadMcpDetails() {
-	try {
-		const res = await mcpApi.list();
-		const next: Record<number, McpServerView> = {};
-		for (const s of res.servers ?? []) next[s.id] = s;
-		mcpDetails = next;
-	} catch {
-		mcpDetails = {};
-	}
+	await mcpDetailsRequest.run(
+		() => mcpApi.list(),
+		(res) => {
+			const next: Record<number, McpServerView> = {};
+			for (const s of res.servers ?? []) next[s.id] = s;
+			mcpDetails = next;
+		},
+		() => {
+			mcpDetails = {};
+		},
+	);
 }
 
 // OAuth の認可から戻ってきたとき（/integrated/mcp?mcp_oauth=...）に結果を知らせ、クエリを消す。

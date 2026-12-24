@@ -8,8 +8,15 @@ type ModuleLike = { settingsKey?: string | null; enabled: boolean };
 
 export const disabledTabs = writable<ReadonlySet<string>>(new Set());
 
-/** モジュール一覧から無効なタブ集合を作って反映する。 */
-export function syncDisabledTabs(modules: readonly ModuleLike[]): void {
+/** 選択中の Bot（refreshDisabledTabs を最後に呼んだときのもの）。 */
+let latestBotId = "";
+
+/** モジュール一覧から無効なタブ集合を作って反映する。選択中でない Bot の、遅れて届いた一覧は捨てる。 */
+export function syncDisabledTabs(
+	botId: string,
+	modules: readonly ModuleLike[],
+): void {
+	if (botId !== latestBotId) return;
 	disabledTabs.set(
 		new Set(
 			modules
@@ -18,8 +25,6 @@ export function syncDisabledTabs(modules: readonly ModuleLike[]): void {
 		),
 	);
 }
-
-let latestBotId = "";
 
 /** Bot を切り替えたときに取り直す（取得できなければ何も隠さない）。 */
 export async function refreshDisabledTabs(botId: string): Promise<void> {
@@ -31,8 +36,7 @@ export async function refreshDisabledTabs(botId: string): Promise<void> {
 			success: boolean;
 			modules?: ModuleLike[];
 		};
-		if (botId === latestBotId && res.success)
-			syncDisabledTabs(res.modules ?? []);
+		if (res.success) syncDisabledTabs(botId, res.modules ?? []);
 	} catch {
 		/* 取得失敗時はすべて表示のまま */
 	}

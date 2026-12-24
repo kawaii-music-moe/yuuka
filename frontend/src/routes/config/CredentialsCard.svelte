@@ -2,6 +2,7 @@
 // このBotが使える認証情報カード（読み取り専用。旧 fetchCredentialsSettings）。
 // 登録・Bot別の許可は「連携サービス › 認証情報」（IntegratedOverlay）へ誘導するのみ。
 import { credentialApi } from "$lib/api/services";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { withBasePath } from "$lib/router";
 import type { CredentialRow, CredentialsResp } from "./configTypes";
 
@@ -13,18 +14,23 @@ let { botId }: Props = $props();
 
 let rows = $state<CredentialRow[]>([]);
 
+const request = componentAsyncState();
+
 $effect(() => {
 	void botId;
 	void load();
 });
 
 async function load() {
-	try {
-		const res = (await credentialApi.list()) as CredentialsResp;
-		rows = res.success ? (res.credentials ?? []) : [];
-	} catch {
-		rows = [];
-	}
+	await request.run(
+		async () => (await credentialApi.list()) as CredentialsResp,
+		(res) => {
+			rows = res.success ? (res.credentials ?? []) : [];
+		},
+		() => {
+			rows = [];
+		},
+	);
 }
 
 function serviceOf(c: CredentialRow): string {

@@ -3,6 +3,7 @@
 // owner のみ表示（403 = 非オーナーなら親が描画しない or 自己判定で非表示）。
 
 import { botAttributeApi } from "$lib/api/services";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { Button, confirmDialog } from "$lib/components/ui";
 import { pushToast, toastError } from "$lib/stores/toast";
 import type { BotShare, BotSharesResp } from "./configTypes";
@@ -18,24 +19,29 @@ let inviteId = $state("");
 let inviting = $state(false);
 const canInvite = $derived(!inviting && !!inviteId.trim());
 
+const request = componentAsyncState();
+
 $effect(() => {
 	void botId;
 	void load();
 });
 
 async function load() {
-	try {
-		const res = (await botAttributeApi.shares(botId)) as BotSharesResp;
-		if (!res.success) {
+	await request.run(
+		async () => (await botAttributeApi.shares(botId)) as BotSharesResp,
+		(res) => {
+			if (!res.success) {
+				visible = false;
+				return;
+			}
+			shares = (res.shares ?? []).filter((s) => s.status !== "revoked");
+			visible = true;
+		},
+		() => {
+			// 403（非オーナー）→ 非表示
 			visible = false;
-			return;
-		}
-		shares = (res.shares ?? []).filter((s) => s.status !== "revoked");
-		visible = true;
-	} catch {
-		// 403（非オーナー）→ 非表示
-		visible = false;
-	}
+		},
+	);
 }
 
 async function invite(e: SubmitEvent) {
