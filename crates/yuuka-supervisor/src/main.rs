@@ -346,7 +346,7 @@ async fn run() -> Result<(), String> {
     // `http_client`（共有 reqwest）・`mcp_client`（共有 RmcpClient）は上（ChatEngine 構築前）で 1 度だけ
     // 生成済み。以降の Google クライアント・MCP ルートはそれを再利用する（接続プール/セッションキャッシュ統一）。
     let browser_profiles: Arc<dyn yuuka_admin::BrowserProfiles> =
-        Arc::new(ManagedBrowserProfiles(browser_manager));
+        Arc::new(ManagedBrowserProfiles(browser_manager.clone()));
     let admin_runtime = Arc::new(yuuka_admin::AdminRuntime::new(
         sessions.clone(),
         crypto.clone(),
@@ -607,7 +607,7 @@ async fn run() -> Result<(), String> {
     //    Messenger 構築（P1-3）が揃ったので、通知先を実 Discord Messenger に配線する。デフォルト Bot が
     //    未起動ならリマインド等は送信 false のまま保持され、Bot 起動後に配信可能になる。
     // R05: interactive ToDo tagging is always active, independent of the legacy cron gate.
-    let tag_ctx = ServiceContext::new(
+    let always_ctx = ServiceContext::new(
         db.clone(),
         messenger.clone(),
         metrics.clone(),
@@ -617,7 +617,14 @@ async fn run() -> Result<(), String> {
         Arc::new(yuuka_services::auto_tags::AutoTagService {
             generator: Arc::new(GeminiAuxText::new(db.clone(), crypto.clone())),
         }),
-        tag_ctx,
+        always_ctx.clone(),
+    )));
+    // ブラウザは、定期ジョブを受け持たないプロセスでも自分で開くので、上のゲートに関わらず片付ける。
+    supervisor = supervisor.service(Arc::new(yuuka_supervisor::CronSupervised::new(
+        Arc::new(yuuka_supervisor::browser_idle::IdleBrowserCloseService(
+            browser_manager,
+        )),
+        always_ctx,
     )));
 
     if rust_cron_enabled() {

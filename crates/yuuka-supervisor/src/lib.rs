@@ -14,6 +14,7 @@ use yuuka_web::{
 };
 
 pub mod backup;
+pub mod browser_idle;
 pub mod desktop_dist;
 pub mod discord;
 pub mod google_reauth;

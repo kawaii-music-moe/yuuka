@@ -13,6 +13,7 @@ mod limit;
 mod markdown;
 mod proxy;
 mod search;
+mod sessions;
 mod site_fill;
 mod tools;
 
