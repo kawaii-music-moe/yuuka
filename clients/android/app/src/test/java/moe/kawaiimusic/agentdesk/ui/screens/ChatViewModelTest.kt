@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.setMain
 import moe.kawaiimusic.agentdesk.FakeContext
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.ApiClient
+import moe.kawaiimusic.agentdesk.data.ApiException
 import moe.kawaiimusic.agentdesk.data.ChatActivityListener
 import moe.kawaiimusic.agentdesk.data.ChatMessage
 import moe.kawaiimusic.agentdesk.data.ChatPollTick
@@ -86,6 +87,20 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `履歴の取得に失敗しても、後で読み直せたら案内を消す`() {
+        val gateway = FakeGateway(message("1", ChatRole.Agent, "おはよう"))
+        gateway.offline = true
+        val chat = open("a", gateway)
+        assertEquals("チャット履歴を取得できません。", chat.error)
+
+        gateway.offline = false
+        ChatSignals.emitNotice("a")
+        main.scheduler.runCurrent()
+        assertEquals("", chat.error)
+        assertEquals(listOf("おはよう"), chat.contents())
+    }
+
+    @Test
     fun `応答を待つ間に別のエージェントを開いても、返事はそれぞれのチャットにだけ出る`() {
         // 直近が自分の発言なので、どちらも開くと応答待ちになる。
         val gatewayA = FakeGateway(message("1", ChatRole.User, "A への質問"))
@@ -116,8 +131,11 @@ private val unexpected = Proxy.newProxyInstance(AgentGateway::class.java.classLo
 /** 1 つの Bot のチャットの履歴（[today]）と、応答待ちの返事（[reply]）。 */
 private class FakeGateway(first: ChatMessage) : AgentGateway by unexpected {
     var today = listOf(first)
+    var offline = false
     val reply = CompletableDeferred<ChatMessage>()
 
-    override suspend fun listChatMessages(date: String?): List<ChatMessage> = today
+    override suspend fun listChatMessages(date: String?): List<ChatMessage> =
+        if (offline) throw ApiException("Network error") else today
+
     override suspend fun waitForChatReply(sinceId: String, onTick: ChatPollTick?, onActivity: ChatActivityListener?): ChatMessage = reply.await()
 }

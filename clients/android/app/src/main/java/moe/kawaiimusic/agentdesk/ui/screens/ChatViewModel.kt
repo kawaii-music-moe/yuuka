@@ -45,6 +45,8 @@ const val SLOW_HINT_AFTER_MS = 20_000L
 /** 送信が同期的に拒否された（サーバーに保存されていない）ので、発言を取り消して入力欄へ戻す状態。 */
 private val RESTORE_STATUSES = setOf(400, 409, 413, 429)
 
+private const val LOAD_FAILED_MESSAGE = "チャット履歴を取得できません。"
+
 /**
  * チャット画面（clients/pwa/src/pages/ChatPage.vue・ChatComposer.vue）のロジック。画面回転や画面遷移をまたいでも
  * 応答待ちを継続できるよう ViewModel に置く。本文か添付のどちらかがあれば送信できる。
@@ -173,6 +175,8 @@ class ChatViewModel(
                 }
                 messages.clear()
                 messages.addAll(today)
+                // 開いたときの読み込みに失敗していても、ここで取れた（送信の失敗の案内は残す）。
+                if (error == LOAD_FAILED_MESSAGE) error = ""
                 scrollSignal++
             } catch (e: CancellationException) {
                 throw e
@@ -213,7 +217,7 @@ class ChatViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                error = "チャット履歴を取得できません。"
+                error = LOAD_FAILED_MESSAGE
             } finally {
                 loading = false
                 syncIfNoticedWhileBusy()

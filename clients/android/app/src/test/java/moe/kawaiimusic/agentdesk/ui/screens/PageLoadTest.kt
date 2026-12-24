@@ -1,9 +1,12 @@
 package moe.kawaiimusic.agentdesk.ui.screens
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,5 +39,21 @@ class PageLoadTest {
         job.cancelAndJoin()
         assertFalse(page.loading)
         assertEquals("", page.error)
+    }
+
+    @Test
+    fun `取り消した読み込みが後から終わっても、次の読み込みの表示を消さない`() = runTest {
+        val page = PageLoad()
+        val release = CompletableDeferred<Unit>()
+        val old = launch { page.load("取得できません。") { withContext(NonCancellable) { release.await() } } }
+        yield()
+        old.cancel()
+        val next = launch { page.load("取得できません。") { awaitCancellation() } }
+        yield()
+        release.complete(Unit)
+        old.join()
+        assertTrue(page.loading)
+        next.cancelAndJoin()
+        assertFalse(page.loading)
     }
 }
