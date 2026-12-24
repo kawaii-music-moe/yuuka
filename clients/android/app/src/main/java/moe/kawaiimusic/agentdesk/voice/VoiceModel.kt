@@ -62,7 +62,7 @@ val DEFAULT_VOICE_SPEC: VoiceSpec = VoiceSpec.Design(DEFAULT_CAPTION, 0)
  * そのエージェントの声を `/api/client/voice` で読む。話者条件の本体はこの端末にキャッシュする（毎回取りに行かない）。
  */
 class VoiceStore(context: Context, private val gateway: AgentGateway) {
-    private val dir = File(context.filesDir, "voices")
+    private val dir = cacheDir(context)
 
     /**
      * キャッシュのファイル名。id だけだと、サーバーの DB を作り直したときなどに別の声の id と重なるので、
@@ -87,6 +87,11 @@ class VoiceStore(context: Context, private val gateway: AgentGateway) {
             }
         }
         return AgentVoice(voice, SpeakerCondition(state, voice.mask))
+    }
+
+    companion object {
+        /** 話者条件のキャッシュの置き場（ログアウトのときに消す）。 */
+        fun cacheDir(context: Context) = File(context.filesDir, "voices")
     }
 }
 

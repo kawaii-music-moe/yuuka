@@ -54,12 +54,25 @@ class AgentStore(context: Context) {
         prefs.edit().apply { if (id.isEmpty()) remove(KEY_ID) else putString(KEY_ID, id) }.apply()
     }
 
+    /** [clear] した回数。 */
+    @Volatile
+    private var cleared = 0
+
     /** 一覧を取り直す。失敗したときは直前の一覧と選択を残す（一時的な失敗で選択が消えないように）。 */
-    suspend fun refresh(api: ApiClient): List<Agent> {
+    suspend fun refresh(api: ApiClient) {
+        val before = cleared
         val list = fetchAgents(api)
+        // 待つ間にログアウトしていたら、前の人の一覧なので使わない（時計の中継など、画面の外からも呼ばれる）。
+        if (cleared != before) return
         agents = list
         if (list.none { it.id == selectedId }) select(list.firstOrNull()?.id.orEmpty())
-        return list
+    }
+
+    /** 一覧と選択を消す（ログアウト）。 */
+    fun clear() {
+        cleared++
+        agents = emptyList()
+        select("")
     }
 
     /**

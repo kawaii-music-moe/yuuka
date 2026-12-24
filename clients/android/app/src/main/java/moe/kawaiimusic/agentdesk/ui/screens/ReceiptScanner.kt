@@ -44,6 +44,7 @@ import moe.kawaiimusic.agentdesk.util.RECEIPT_MIME_TYPES
 import moe.kawaiimusic.agentdesk.util.attempt
 import moe.kawaiimusic.agentdesk.util.describeLocalFile
 import moe.kawaiimusic.agentdesk.util.prepareReceiptImage
+import moe.kawaiimusic.agentdesk.util.receiptPhotoDir
 
 /** レシート画像を選ぶ（撮る）と読み取り、下書きを返す（登録はしない）。`filled` の間は「入力しました」の案内を出す。 */
 @Composable
@@ -82,7 +83,7 @@ internal fun ReceiptScanner(gateway: AgentGateway, filled: Boolean, onScanned: (
     }
 
     fun takePhoto() {
-        val dir = File(context.cacheDir, "receipts").apply { mkdirs() }
+        val dir = receiptPhotoDir(context).apply { mkdirs() }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", File(dir, "receipt-${System.currentTimeMillis()}.jpg"))
         photoUri = uri.toString()
         capture.launch(uri)

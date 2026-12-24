@@ -67,11 +67,12 @@ internal fun AgentNavHost(
     resolveUrl: (String) -> String,
     alarmAddRequested: Boolean,
     onAlarmAddHandled: () -> Unit,
+    onLoadAgents: () -> Unit,
     modifier: Modifier,
 ) {
     val context = LocalContext.current
     val navigate: (Screen) -> Unit = { nav.go(it) }
-    DeviceLinkEffects(container, agents) { nav.go(it) }
+    DeviceLinkEffects(container, agents, onLoadAgents) { nav.go(it) }
     NavHost(nav, startDestination = Screen.Chat.pattern, modifier = modifier) {
         Screen.entries.forEach { screen ->
             composable(

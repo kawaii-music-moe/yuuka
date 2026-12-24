@@ -38,12 +38,19 @@ fun advanceReadId(current: Long?, seenIds: List<String>): Long? {
 
 /** エージェントごとの既読位置（この端末だけに覚える）。 */
 class ChatReadStore(context: Context, private val agentId: String) {
-    private val prefs = context.getSharedPreferences("chat_read", Context.MODE_PRIVATE)
+    private val prefs = preferences(context)
 
     /** このエージェントで最後に読んだ発言の id（記録が無ければ null）。 */
     fun load(): Long? = if (prefs.contains(agentId)) prefs.getLong(agentId, 0) else null
 
     fun save(id: Long) {
         prefs.edit().putLong(agentId, id).apply()
+    }
+
+    companion object {
+        private fun preferences(context: Context) = context.getSharedPreferences("chat_read", Context.MODE_PRIVATE)
+
+        /** 全エージェントの既読位置を消す（ログアウト）。 */
+        fun clearAll(context: Context) = preferences(context).edit().clear().apply()
     }
 }

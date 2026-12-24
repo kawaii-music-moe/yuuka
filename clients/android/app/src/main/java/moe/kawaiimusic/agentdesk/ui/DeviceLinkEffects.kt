@@ -23,7 +23,7 @@ import moe.kawaiimusic.agentdesk.device.DeviceSettings
  * NavHost と同じコンポーザブルの中で呼ぶ（画面の移動は NavHost のグラフができてから行う）。
  */
 @Composable
-fun DeviceLinkEffects(container: AppContainer, agents: AgentStore, go: (Screen) -> Unit) {
+fun DeviceLinkEffects(container: AppContainer, agents: AgentStore, onLoadAgents: () -> Unit, go: (Screen) -> Unit) {
     val context = LocalContext.current
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
@@ -39,6 +39,8 @@ fun DeviceLinkEffects(container: AppContainer, agents: AgentStore, go: (Screen) 
         request ?: return@LaunchedEffect
         container.openRequest = null
         request.agentId?.takeIf { it.isNotEmpty() && it != agents.selectedId }?.let(agents::select)
+        // 通知の後に消えた・共有が外れたエージェントかもしれない。取り直すと、一覧に無ければ先頭が選ばれる。
+        if (agents.selected == null) onLoadAgents()
         go(
             when (request.target) {
                 MainActivity.OPEN_ALARMS -> Screen.Alarm

@@ -1,6 +1,7 @@
 package moe.kawaiimusic.agentdesk.util
 
 import android.content.ContentResolver
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -11,6 +12,7 @@ import android.util.Base64
 import moe.kawaiimusic.agentdesk.data.ChatAttachment
 import moe.kawaiimusic.agentdesk.data.ReceiptImage
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -55,6 +57,9 @@ fun chatAttachmentError(current: List<LocalFile>, adding: List<LocalFile>): Stri
     if ((current + adding).sumOf { it.size } > MAX_CHAT_ATTACHMENT_BYTES) return "添付ファイルが大きすぎます（合計 7MB まで）。"
     return null
 }
+
+/** 撮影したレシートの置き場（ログアウトのときに消す）。`file_paths.xml` の `receipts/` と同じ場所。 */
+fun receiptPhotoDir(context: Context) = File(context.cacheDir, "receipts")
 
 /** 選んだファイルの名前・形式・大きさを調べる。 */
 fun describeLocalFile(resolver: ContentResolver, uri: Uri): LocalFile {
