@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
 import { agentGateway, type CalendarEvent } from "@/api";
 import CalendarAgenda from "@/components/calendar/CalendarAgenda.vue";
 import CalendarEventModal from "@/components/calendar/CalendarEventModal.vue";
@@ -20,7 +21,7 @@ import {
 	startOfMonth,
 	visibleDays,
 } from "@/utils/calendar";
-import { localDateKey } from "@/utils/format";
+import { dayFromQuery, localDateKey } from "@/utils/format";
 import { readStorage, writeStorage } from "@/utils/storage";
 
 const VIEW_STORAGE_KEY = "yuuka.pwa.calendarView";
@@ -33,7 +34,8 @@ function loadStoredView(): CalendarView {
 const today = new Date();
 const view = ref<CalendarView>(loadStoredView());
 // 表示の基準日。月表示はこの日を含む月、週表示はこの日を含む週（日曜始まり）、日表示はこの日。
-const anchor = ref(startOfDay(today));
+// チャットのカードから開いたときは、その予定の日に合わせる。
+const anchor = ref(dayFromQuery(useRoute().query.date) ?? startOfDay(today));
 const events = ref<CalendarEvent[]>([]);
 const { loading, error, run } = useAsyncState();
 

@@ -67,6 +67,14 @@ class ApiClientTest {
     }
 
     @Test
+    fun sendsTheReplyTargetAndReturnsTheStoredId() = runTest {
+        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"status":"pending","sinceId":"13","messageId":"13"}"""))
+        val accepted = HttpAgentGateway(client()).postChatMessage("hi", replyToId = "12")
+        assertEquals("13", accepted.messageId)
+        assertEquals("""{"content":"hi","attachments":[],"replyToId":"12"}""", server.takeRequest().body.readUtf8())
+    }
+
+    @Test
     fun readsTheSelectedAgentsVoice() = runTest {
         server.enqueue(MockResponse().setBody("null"))
         server.enqueue(

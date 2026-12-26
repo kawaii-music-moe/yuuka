@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -34,6 +35,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import moe.kawaiimusic.agentdesk.data.Agent
 import moe.kawaiimusic.agentdesk.data.ChatReference
 import moe.kawaiimusic.agentdesk.data.describeChatActivity
@@ -52,6 +54,7 @@ fun ChatScreen(
     token: () -> String?,
 ) {
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     // 一覧は下端（index 0 = 最新）に固定しているので、最新へ戻すのは先頭への移動。
     // 開いたとき未読があれば、その先頭を画面の上端に合わせる（応答待ちの再開で最新へ飛ばさない）。
     var anchoredSignal by remember { mutableIntStateOf(-1) }
@@ -107,13 +110,22 @@ fun ChatScreen(
             resolveUrl = resolveUrl,
             token = token,
             modifier = Modifier.weight(1f).fillMaxWidth(),
+            onReply = viewModel::startReply,
+            // 引用を押したら返信先の発言を見せる（前の日の発言は今日のチャット欄に無いので何もしない）。
+            onQuote = { id ->
+                val index = viewModel.messages.indexOfFirst { it.id == id }
+                if (index >= 0) {
+                    val typing = if (viewModel.sending) 1 else 0
+                    scope.launch { listState.scrollItemTopToViewportTop(typing + viewModel.messages.size - 1 - index) }
+                }
+            },
             bottom = if (!viewModel.loading && viewModel.sending) {
                 { Typing(describeChatActivity(agent?.name, viewModel.activity), viewModel.slow) }
             } else {
                 null
             },
         )
-        ChatComposer(viewModel)
+        ChatComposer(viewModel, agent?.name)
     }
     // 画面を離れたら聞き取りを止める。
     DisposableEffect(viewModel) { onDispose { viewModel.stopListening() } }

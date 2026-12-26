@@ -44,6 +44,7 @@ export const ICON_NAMES = [
 	"receipt_long",
 	"record_voice_over",
 	"refresh",
+	"reply",
 	"self_improvement",
 	"send",
 	"settings",

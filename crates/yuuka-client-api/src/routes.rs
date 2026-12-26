@@ -64,13 +64,13 @@ use yuuka_web::{
 use crate::date_util::{day_start, next_day_start, parse_local_date, parse_local_month};
 use crate::dto::{
     CalendarEventView, ChatActivityView, ChatAttachmentInput, ChatCancelView, ChatEmbedFieldView,
-    ChatEmbedView, ChatFileView, ChatMessageView, ChatSendAccepted, ChatSendInput,
+    ChatEmbedView, ChatFileView, ChatMessageView, ChatReplyToView, ChatSendAccepted, ChatSendInput,
     FinanceSummaryView, NewCalendarEventInput, NewTodoInput, NewTransactionInput, ReceiptScanInput,
     SettingsUpdate, SettingsView, SharedNoteUpdate, SharedNoteView, StatusView, TodoPatch,
     TodoView, TransactionView,
 };
 use crate::error::ClientApiError;
-use crate::references::infer_reference;
+use crate::references::{infer_reference, record_references};
 use crate::users;
 
 /// 単体テスト（in-flight・ターン本体）で使う Bot id。ルート経由では [`client_scope`] が拒否するが、
@@ -1075,7 +1075,8 @@ async fn chat_history(
     Query(q): Query<ChatHistoryQuery>,
 ) -> Result<Json<Vec<ChatMessageView>>, ClientApiError> {
     let (uid, bid) = (scope.user_id().as_str(), scope.bot_id().as_str());
-    let filter = chat_history_filter(&q, jiff::ZonedDateTime::now().date())?;
+    let today = jiff::ZonedDateTime::now().date();
+    let filter = chat_history_filter(&q, today)?;
     let rows =
         message_log::list_pwa_messages_filtered(&db, uid, bid, filter, CHAT_HISTORY_LIMIT).await?;
     let mut out = Vec::with_capacity(rows.len());
@@ -1083,11 +1084,24 @@ async fn chat_history(
         let is_assistant = row.role == "assistant";
         let role: &'static str = if is_assistant { "agent" } else { "user" };
         let created_at = db_to_utc_iso(&row.created_at).unwrap_or_else(|| row.created_at.clone());
-        let references = if is_assistant && !row.notification {
+        // 登録・変更した記録があればその内容を、無ければ本文から推定した画面へのカードを出す。
+        let recorded = record_references(row.record_refs.as_deref(), today);
+        let references = if !recorded.is_empty() {
+            Some(recorded)
+        } else if is_assistant && !row.notification {
             infer_reference(&row.content).map(|r| vec![r])
         } else {
             None
         };
+        let reply_to = row.reply_to.map(|target| ChatReplyToView {
+            id: target.id.to_string(),
+            role: if target.role == "assistant" {
+                "agent"
+            } else {
+                "user"
+            },
+            content: target.content,
+        });
         let embeds = parse_stored_embeds(row.rich_content.as_deref());
         let files = row
             .attachments
@@ -1117,6 +1131,7 @@ async fn chat_history(
             embeds,
             files,
             notification: row.notification,
+            reply_to,
         });
     }
     Ok(Json(out))
@@ -1320,6 +1335,18 @@ async fn chat_send(
     }
 
     let (uid, bid) = (scope.user_id().as_str(), scope.bot_id().as_str());
+    // 返信先は、この会話にある発言だけ。無ければ文脈を落としたまま答えず、送り直してもらう。
+    let reply_to = match body.reply_to_id.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(id) if message_log::pwa_message_exists(&db, uid, bid, id).await? => Some(id),
+            _ => {
+                return Err(ClientApiError::bad_request(
+                    "返信先のメッセージが見つかりません。",
+                ))
+            }
+        },
+    };
     // 事前チェック 1/3: Gemini キー未設定（WS `error/no_gemini_key` と同じ判定・Node には無かった）。
     if !engine.user_has_gemini_key(uid).await {
         return Err(ClientApiError {
@@ -1367,9 +1394,15 @@ async fn chat_send(
             bytes: a.bytes.clone(),
         })
         .collect();
-    let accepted =
-        message_log::accept_pwa_user_message_with_files(&db, uid, bid, &stored_content, &files)
-            .await?;
+    let accepted = message_log::accept_pwa_user_message_with_files(
+        &db,
+        uid,
+        bid,
+        &stored_content,
+        &files,
+        reply_to,
+    )
+    .await?;
     let since_id = accepted.since_id;
     // 枠へ `sinceId` を記録する。以後、`since_id` より後の終端行がコミットされた時点でこの枠は
     // 「完了済み」と判定され、ガードの drop を待たずに次の送信へ引き継げる（[`InFlightTurns`] の doc 参照）。
@@ -1389,6 +1422,7 @@ async fn chat_send(
         .collect();
     let incoming = IncomingChat {
         text: content,
+        reply_to_msg_id: reply_to.map(message_log::log_ref),
         timeline_attachments,
         attachments: attachments
             .into_iter()
@@ -1417,6 +1451,7 @@ async fn chat_send(
         Json(ChatSendAccepted {
             status: "pending",
             since_id: since_id.to_string(),
+            message_id: accepted.message_id.to_string(),
         }),
     ))
 }

@@ -24,10 +24,13 @@ use yuuka_core::tool::FunctionDeclaration;
 use yuuka_core::tool_args::{
     arg_i64_trunc as arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of,
 };
-use yuuka_core::{DbError, Tool, ToolContext, ToolError, ToolName, ToolOutcome, UserScope};
+use yuuka_core::{
+    DbError, RecordAction, RecordKind, RecordPart, Tool, ToolContext, ToolError, ToolName,
+    ToolOutcome, UserScope,
+};
 use yuuka_web::Db;
 
-use crate::dto::{ExpenseUpdate, NewExpense, NewPlannedPayment, PlannedPayment};
+use crate::dto::{Expense, ExpenseUpdate, NewExpense, NewPlannedPayment, PlannedPayment};
 use crate::repo::ExpenseRepo;
 use crate::service::FinanceService;
 
@@ -210,6 +213,26 @@ fn type_label(etype: &str) -> &'static str {
     }
 }
 
+/// チャットの参照カードに出す収支の内容（タイトルはメモ、無ければカテゴリ）。
+fn expense_record(expense: &Expense, action: RecordAction) -> RecordPart {
+    let title = expense
+        .memo
+        .clone()
+        .filter(|memo| !memo.trim().is_empty())
+        .unwrap_or_else(|| expense.category.clone());
+    let at = match &expense.time {
+        Some(time) => format!("{} {time}", expense.date),
+        None => expense.date.clone(),
+    };
+    RecordPart {
+        starts_at: Some(at),
+        category: Some(expense.category.clone()),
+        amount: Some(expense.amount),
+        income: expense.r#type == "income",
+        ..RecordPart::new(RecordKind::Finance, action, expense.id, title)
+    }
+}
+
 // ─── addExpense ──────────────────────────────────────────────────────────────
 
 struct AddExpenseTool {
@@ -385,10 +408,10 @@ impl Tool for AddExpenseTool {
             extra.insert("unavailable_supplements".to_owned(), json!(unavailable));
         }
 
-        Ok(ToolOutcome::from_payload(ok_payload(
-            message,
-            Value::Object(extra),
-        )))
+        Ok(
+            ToolOutcome::from_payload(ok_payload(message, Value::Object(extra)))
+                .with_record(expense_record(&expense, RecordAction::Added)),
+        )
     }
 }
 
@@ -474,10 +497,10 @@ impl Tool for UpdateExpenseTool {
             expense.amount,
             expense.category,
         );
-        Ok(ToolOutcome::from_payload(ok_payload(
-            message,
-            json!({ "expense": expense }),
-        )))
+        Ok(
+            ToolOutcome::from_payload(ok_payload(message, json!({ "expense": expense })))
+                .with_record(expense_record(&expense, RecordAction::Updated)),
+        )
     }
 }
 

@@ -66,7 +66,16 @@ export type ChatReference = {
 	title: string;
 	description: string;
 	href: string;
+	/** 何をした記録か（「予定を登録」等）。画面を開くだけのカードには無い。 */
 	meta?: string;
+	/** 記録の日付（YYYY-MM-DD）。開いた画面をその日に合わせる。 */
+	date?: string;
+};
+/** 返信先の発言の引用（`content` は先頭だけ）。 */
+export type ChatReplyTo = {
+	id: string;
+	role: "user" | "agent";
+	content: string;
 };
 /** リッチ返信の埋め込みフィールド（Discord Embed 相当）。 */
 export type ChatEmbedField = { name: string; value: string; inline: boolean };
@@ -107,13 +116,20 @@ export type ChatMessage = {
 	files?: ChatFile[];
 	/** リマインド・予定などの「お知らせ」をチャットにも残したもの（返信ではないので、応答待ちの完了とみなさない）。 */
 	notification?: boolean;
+	/** 返信先（返信でない・返信先がもう無いときは省略）。 */
+	replyTo?: ChatReplyTo;
 };
 /**
  * `POST /api/client/chat/messages` の `202 Accepted` 応答。応答はバックグラウンドで生成される。
  * `sinceId` より大きい `id` を持つ `role:'agent'` のメッセージが `GET /api/client/chat/messages`
  * に現れたら完了（失敗・タイムアウト時もサーバーが終端のエラー応答を保存するため必ず現れる）。
  */
-export type ChatSendAccepted = { status: "pending"; sinceId: string };
+export type ChatSendAccepted = {
+	status: "pending";
+	sinceId: string;
+	/** 保存した自分の発言の id。 */
+	messageId?: string;
+};
 /**
  * 応答待ちの進行状況（`GET /api/client/chat/activity`）。進行中のターンが無ければ `idle`。
  * `tool` はツール実行中（`state: 'tool'`）だけ付くツール名。

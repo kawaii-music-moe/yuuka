@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -57,6 +58,7 @@ import moe.kawaiimusic.agentdesk.data.ReferenceType
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 import moe.kawaiimusic.agentdesk.util.MediaKind
 import moe.kawaiimusic.agentdesk.util.mediaKind
+import java.time.LocalDate
 
 private val ReferenceType.icon
     get() = when (this) {
@@ -66,25 +68,54 @@ private val ReferenceType.icon
         ReferenceType.Note -> Icons.Outlined.Description
     }
 
-/** チャットから TODO・カレンダー・家計・共有ノートを開く参照カード（PWA の `ReferenceCard`）。 */
+private val ReferenceType.color
+    get() = when (this) {
+        ReferenceType.Todo -> AgentColors.Primary
+        ReferenceType.Calendar -> Color(0xFF8AB4F8)
+        ReferenceType.Finance -> Color(0xFF81C995)
+        ReferenceType.Note -> Color(0xFFFDD663)
+    }
+
+/**
+ * チャットから TODO・カレンダー・家計・共有ノートを開く参照カード（PWA の `ReferenceCard`）。登録・変更した記録なら、
+ * 何をしたか・タイトル・日時や金額が入っている。日付のある予定は、アイコンの代わりに日めくりを出す。
+ */
 @Composable
 fun ReferenceCard(reference: ChatReference, onOpen: (ChatReference) -> Unit) {
     Row(
         modifier = Modifier
             .padding(top = 8.dp)
             .fillMaxWidth()
-            .border(1.dp, AgentColors.PrimaryBorder, RoundedCornerShape(2.dp))
-            .background(AgentColors.Surface2, RoundedCornerShape(2.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, AgentColors.Line, RoundedCornerShape(12.dp))
+            .background(AgentColors.Surface1)
             .clickable { onOpen(reference) }
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(reference.type.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-        Column(Modifier.weight(1f)) {
-            if (!reference.meta.isNullOrEmpty()) Text(reference.meta, fontSize = 10.sp, color = AgentColors.TextMedium)
-            Text(reference.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(reference.description, fontSize = 11.sp, color = AgentColors.TextMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val color = reference.type.color
+        val day = reference.date
+            ?.takeIf { reference.type == ReferenceType.Calendar }
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        Column(
+            Modifier.size(42.dp).background(color.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            if (day != null) {
+                Text("${day.monthValue}月", fontSize = 10.sp, lineHeight = 12.sp, color = color)
+                Text("${day.dayOfMonth}", fontSize = 18.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold)
+            } else {
+                Icon(reference.type.icon, contentDescription = null, tint = color)
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (!reference.meta.isNullOrEmpty()) {
+                Text(reference.meta, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, color = color)
+            }
+            Text(reference.title, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text(reference.description, fontSize = 12.sp, lineHeight = 17.sp, color = AgentColors.TextMedium)
         }
         Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = AgentColors.TextMedium)
     }

@@ -854,6 +854,27 @@ fn import_into(
         }
     }
 
+    // 会話ログの返信先（`log:<行 ID>`）も、新しい行 ID へ付け替える（対応が無いものは NULL）。
+    let replies: Vec<(i64, String)> = query_all(
+        tx,
+        "SELECT id, reply_to_msg_id FROM message_logs \
+         WHERE bot_id = ?1 AND reply_to_msg_id LIKE 'log:%'",
+        [new_bot_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    for (id, reply_to) in replies {
+        let new_ref = reply_to
+            .strip_prefix("log:")
+            .and_then(|old| old.parse::<i64>().ok())
+            .and_then(|old| state.lookup("message_logs", old))
+            .map(|new| format!("log:{new}"));
+        tx.execute(
+            "UPDATE message_logs SET reply_to_msg_id = ?1 WHERE id = ?2",
+            params![new_ref, id],
+        )
+        .map_err(map_sqlite)?;
+    }
+
     // 6) 定期実行は今から数える（書き出してから取り込むまでに過ぎた予定を、取り込んだ直後に実行しない）。
     for table in ["periodic_reports", "playbook_schedules"] {
         tx.execute(

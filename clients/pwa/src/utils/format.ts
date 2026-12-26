@@ -32,6 +32,15 @@ export const localMonthKey = (value: Date) => localDateKey(value).slice(0, 7);
 export const localDateTimeKey = (value: Date) =>
 	`${localDateKey(value)}T${pad2(value.getHours())}:${pad2(value.getMinutes())}`;
 
+/** URL の `?date=YYYY-MM-DD`（チャットのカードから開いたとき）をローカルの日付にする。形が違えば undefined。 */
+export function dayFromQuery(value: unknown): Date | undefined {
+	if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value))
+		return undefined;
+	const [year, month, day] = value.split("-").map(Number);
+	const date = new Date(year, month - 1, day);
+	return localDateKey(date) === value ? date : undefined;
+}
+
 /** 曜日の 1 文字表記（`Date#getDay()` の順）。 */
 export const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
 

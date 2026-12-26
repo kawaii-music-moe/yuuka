@@ -143,8 +143,15 @@ data class ChatReference(
     val title: String,
     val description: String,
     val href: String,
+    /** 何をした記録か（「予定を登録」等）。画面を開くだけのカードには無い。 */
     val meta: String? = null,
+    /** 記録の日付（`YYYY-MM-DD`）。 */
+    val date: String? = null,
 )
+
+/** 返信先の発言の引用（[content] は先頭だけ）。 */
+@Serializable
+data class ChatReplyTo(val id: String, val role: ChatRole, val content: String)
 
 /** リッチ返信の埋め込みフィールド（Discord Embed 相当）。 */
 @Serializable
@@ -183,14 +190,26 @@ data class ChatMessage(
     val files: List<ChatFile>? = null,
     /** リマインド・予定などの「お知らせ」をチャットにも残したもの（返信ではないので、応答待ちの完了とみなさない）。 */
     val notification: Boolean = false,
+    /** 返信先（返信でない・返信先がもう無いときは null）。 */
+    val replyTo: ChatReplyTo? = null,
 )
 
 @Serializable
-data class ChatSendInput(val content: String, val attachments: List<ChatAttachment> = emptyList())
+data class ChatSendInput(
+    val content: String,
+    val attachments: List<ChatAttachment> = emptyList(),
+    /** 返信先の発言の id。 */
+    val replyToId: String? = null,
+)
 
 /** `POST /api/client/chat/messages` の `202 Accepted` 応答。 */
 @Serializable
-data class ChatSendAccepted(val status: String, val sinceId: String)
+data class ChatSendAccepted(
+    val status: String,
+    val sinceId: String,
+    /** 保存した自分の発言の id。 */
+    val messageId: String? = null,
+)
 
 /**
  * 応答待ちの進行状況（`GET /api/client/chat/activity`）。`state` は `idle` / `thinking` / `writing` / `tool`。

@@ -1288,3 +1288,57 @@ async fn pwa_photos_and_videos_save_in_original_order_with_durable_source_identi
     assert_eq!(rows.first().unwrap().4, vec![1, 2, 3]);
     assert_eq!(rows.get(1).unwrap().4, vec![4, 5, 6]);
 }
+
+/// 返信: 202 で自分の発言の id が分かり、履歴に引用が付く。無い発言・他人の発言への返信は 400 で、保存しない。
+#[tokio::test]
+async fn replies_quote_the_target_and_reject_unknown_targets() {
+    let (db, path) = fresh_db();
+    let crypto = Arc::new(
+        SystemCrypto::new(SecretString::from("chat-send-test-secret".to_owned())).unwrap(),
+    );
+    seed_user_with_key(&path, &crypto, "u1");
+    seed_user_with_key(&path, &crypto, "u2");
+    let engine = engine_with(db.db(), Some(crypto), "承知しました");
+    let app = app_with_rate_limiter(engine, db.db(), Arc::new(AllowAllRateLimiter));
+    let target =
+        message_log::add_pwa_assistant_reply(&db, "u1", "bot_u1", "記録しました", None, &[])
+            .await
+            .unwrap();
+    let foreign =
+        message_log::add_pwa_assistant_reply(&db, "u2", "bot_u2", "他人の返事", None, &[])
+            .await
+            .unwrap();
+
+    for bad in [
+        foreign.to_string(),
+        "999999".to_owned(),
+        "local-1".to_owned(),
+    ] {
+        let (status, _) =
+            post_chat_body(&app, "u1", json!({ "content": "直して", "replyToId": bad })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "replyToId={bad}");
+    }
+    assert_eq!(
+        get_history(&app, "u1").await.len(),
+        1,
+        "拒否した発言は残さない"
+    );
+
+    let (status, body) = post_chat_body(
+        &app,
+        "u1",
+        json!({ "content": "直して", "replyToId": target.to_string() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let since_id: i64 = body["sinceId"].as_str().unwrap().parse().unwrap();
+    poll_for_reply_after(&app, "u1", since_id, 200).await;
+
+    let history = get_history(&app, "u1").await;
+    assert_eq!(history[1]["id"], body["messageId"]);
+    assert_eq!(
+        history[1]["replyTo"],
+        json!({ "id": target.to_string(), "role": "agent", "content": "記録しました" })
+    );
+    assert!(history[0].get("replyTo").is_none());
+}

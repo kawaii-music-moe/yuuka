@@ -43,12 +43,15 @@ interface AgentGateway {
      * 添付があれば送れる。数十秒〜数分かかりうる。同期的に拒否された場合（空・キー未設定 400 / 処理中 409 /
      * 大きすぎる 413 / レート制限 429）は [ApiException]（`serverMessage` に案内文）で即座に失敗する。
      * 待ちきれなければ [ChatReplyTimeoutException]。`onActivity` で待機中の進行状況（ツール実行中など）を受け取れる。
+     * `replyToId` は返信先の発言の id、`onAccepted` は保存した自分の発言の id を受け取る。
      */
     suspend fun sendChatMessage(
         content: String,
         attachments: List<ChatAttachment> = emptyList(),
         onTick: ChatPollTick? = null,
         onActivity: ChatActivityListener? = null,
+        replyToId: String? = null,
+        onAccepted: ((String) -> Unit)? = null,
     ): ChatMessage
 
     /**
@@ -140,8 +143,11 @@ class HttpAgentGateway(
         attachments: List<ChatAttachment>,
         onTick: ChatPollTick?,
         onActivity: ChatActivityListener?,
+        replyToId: String?,
+        onAccepted: ((String) -> Unit)?,
     ): ChatMessage {
-        val accepted = postChatMessage(content, attachments)
+        val accepted = postChatMessage(content, attachments, replyToId)
+        accepted.messageId?.let { onAccepted?.invoke(it) }
         return pollForChatReply({ listChatMessagesAfter(accepted.sinceId) }, accepted.sinceId, onTick, getActivity = ::getChatActivity, onActivity = onActivity)
     }
 
@@ -149,8 +155,12 @@ class HttpAgentGateway(
      * メッセージを送るだけで、応答は待たない（`202` の `sinceId` を返す）。時計からの指示の中継のように、送信と
      * 応答待ち（[waitForChatReply]）を分けて行う（途中で止められたら待つところから再開する）ときに使う。
      */
-    suspend fun postChatMessage(content: String, attachments: List<ChatAttachment> = emptyList()): ChatSendAccepted =
-        api.send("POST", c("/api/client/chat/messages"), ChatSendInput(content, attachments), slow = attachments.isNotEmpty())
+    suspend fun postChatMessage(
+        content: String,
+        attachments: List<ChatAttachment> = emptyList(),
+        replyToId: String? = null,
+    ): ChatSendAccepted =
+        api.send("POST", c("/api/client/chat/messages"), ChatSendInput(content, attachments, replyToId), slow = attachments.isNotEmpty())
 
     override suspend fun cancelChatTurn(): Boolean =
         api.send<JsonObject, ChatCancelResult>("POST", c("/api/client/chat/cancel"), JsonObject(emptyMap())).cancelled
