@@ -1,28 +1,63 @@
 <script lang="ts">
 // ─────────────────────────────────────────────────────────────────────────
-// AccountOverlay — アカウント管理（Bot 非依存のアカウント共通設定）。
+// AccountOverlay — あなたの設定（Bot 非依存の、あなた全体に効く設定）。
 // 旧 index.html #account-overlay #tab-account + app.js の各 config フォーム
 // （profile / gemini / password / delete-account）と fetchAccountSettings を移植。
+// 再構成（docs/design/settings-restructure.md）で、旧 Bot基本設定にあった user スコープの
+// 「時刻と通知」「バックアップ」と、旧 Bot設定の「接続端末」もここへ移した。
 //
 // - 表示名の初期値は currentUser ストア（旧: /api/status → data.user.username）。
-// - テーマは theme ストア（3ボタン。旧 .theme-option）。
+// - テーマは theme ストア（ダーク/ライトの2ボタン。旧 .theme-option）。端末ごとの保存なのでカードに「この端末」を出す。
 // - 保存は settingsApi（scope:'user'）。確認は confirmDialog、通知は pushToast。
 // ─────────────────────────────────────────────────────────────────────────
 
-import { ApiError } from "$lib/api/client";
+import { onMount } from "svelte";
 import { settingsApi } from "$lib/api/services";
-import { confirmDialog, Icon } from "$lib/components/ui";
+import {
+	confirmDialog,
+	Icon,
+	ScopeBadge,
+	SecretInput,
+	SecretSetMark,
+	Select,
+} from "$lib/components/ui";
 import { ACCOUNT_SECTIONS } from "$lib/managementSections";
 import { navigateTo } from "$lib/router";
 import { selectBot } from "$lib/stores/activeBot";
 import { currentUser } from "$lib/stores/session";
 import { setTheme, type Theme, theme } from "$lib/stores/theme";
-import { pushToast } from "$lib/stores/toast";
+import { pushToast, toastError } from "$lib/stores/toast";
+import BotBackupCards from "../routes/config/BotBackupCards.svelte";
+import MemoryCard from "../routes/config/MemoryCard.svelte";
+import NotificationsCard from "../routes/config/NotificationsCard.svelte";
+import UserSettingsCard from "../routes/config/UserSettingsCard.svelte";
+import HelpTip from "../routes/delivery/HelpTip.svelte";
+import AccountDevices from "./account/AccountDevices.svelte";
+import AppDownloads from "./account/AppDownloads.svelte";
 import ManagementOverlayShell from "./ManagementOverlayShell.svelte";
 
 // ── Gemini 設定 ──
 let geminiApiKey = $state("");
-let geminiModel = $state("gemini-3.1-flash-lite");
+// DB に API キーが登録済みか（ラベル横のチェック）
+let hasGeminiKey = $state(false);
+let geminiModel = $state("");
+let llmProvider = $state("gemini");
+let llmModels = $state<string[]>([]);
+let llmLoaded = $state(false);
+const PROVIDER_OPTIONS = [{ value: "gemini", label: "Google Gemini" }];
+const modelOptions = $derived(llmModels.map((m) => ({ value: m, label: m })));
+onMount(() => {
+	settingsApi
+		.getGemini()
+		.then((res) => {
+			geminiModel = res.model;
+			llmProvider = res.provider;
+			llmModels = res.models;
+			hasGeminiKey = res.hasApiKey ?? false;
+			llmLoaded = true;
+		})
+		.catch((e) => toastError(e, "通信エラーが発生しました。"));
+});
 
 // ── 表示名 ──
 // 初期値は現在のセッションユーザー名（旧 fetchAccountSettings）。
@@ -32,25 +67,10 @@ $effect(() => {
 	if (!username && $currentUser?.username) username = $currentUser.username;
 });
 
-// ── パスワード変更 ──
-let currentPassword = $state("");
-let newPassword = $state("");
-
-// ── アカウント削除 ──
-let deletePassword = $state("");
-
 const THEMES: { value: Theme; label: string; preview: string }[] = [
 	{ value: "dark", label: "ダーク", preview: "dark-preview" },
 	{ value: "light", label: "ライト", preview: "light-preview" },
-	{ value: "blue-archive", label: "BA", preview: "ba-preview" },
 ];
-
-function reportError(e: unknown): void {
-	pushToast(
-		e instanceof ApiError ? e.message : "通信エラーが発生しました。",
-		"error",
-	);
-}
 
 // ── Gemini 設定保存（旧 geminiConfigForm submit） ──
 async function saveGemini(e: SubmitEvent): Promise<void> {
@@ -59,11 +79,13 @@ async function saveGemini(e: SubmitEvent): Promise<void> {
 		await settingsApi.updateGemini({
 			apiKey: geminiApiKey.trim() || undefined,
 			model: geminiModel,
+			provider: llmProvider,
 		});
+		if (geminiApiKey.trim()) hasGeminiKey = true;
 		geminiApiKey = "";
 		pushToast("Gemini 設定を更新しました。", "success");
 	} catch (e) {
-		reportError(e);
+		toastError(e, "通信エラーが発生しました。");
 	}
 }
 
@@ -76,188 +98,170 @@ async function saveProfile(e: SubmitEvent): Promise<void> {
 		currentUser.update((u) => (u ? { ...u, username: username.trim() } : u));
 		pushToast("プロフィールを更新しました。", "success");
 	} catch (e) {
-		reportError(e);
-	}
-}
-
-// ── パスワード変更（旧 passwordConfigForm submit） ──
-async function savePassword(e: SubmitEvent): Promise<void> {
-	e.preventDefault();
-	if (!currentPassword || !newPassword) return;
-	try {
-		await settingsApi.changePassword({ currentPassword, newPassword });
-		pushToast("パスワードを変更しました。", "success");
-		currentPassword = "";
-		newPassword = "";
-	} catch (e) {
-		reportError(e);
+		toastError(e, "通信エラーが発生しました。");
 	}
 }
 
 // ── アカウント削除（旧 deleteAccountForm submit。confirm → confirmDialog） ──
 async function deleteAccount(e: SubmitEvent): Promise<void> {
 	e.preventDefault();
-	if (!deletePassword) return;
 	const ok = await confirmDialog({
 		message:
-			"本当にアカウントを削除しますか？\n所有するBotや秘書業務データを含むすべての関連データが削除され、この操作は取り消せません。",
+			"本当にアカウントを削除しますか？\n所有するBot、会話ログ、秘書業務データが削除されます。所有するBotの会話ログは、ほかの人の発言も含めて消えます。この操作は取り消せません。",
 		danger: true,
 		confirmLabel: "削除する",
 	});
 	if (!ok) return;
 	try {
-		const res = await settingsApi.deleteAccount({ password: deletePassword });
+		const res = await settingsApi.deleteAccount();
 		pushToast(res.message ?? "アカウントを削除しました。", "success");
 		selectBot(null);
 		currentUser.set(null);
 		navigateTo("/login");
 	} catch (e) {
-		reportError(e);
+		toastError(e, "通信エラーが発生しました。");
 	}
 }
 </script>
 
+
 <ManagementOverlayShell
 	id="account-overlay"
-	title="アカウント管理"
+	title="あなたの設定"
 	base="/account"
 	sections={ACCOUNT_SECTIONS}
 >
 	{#snippet children(section)}
 <section id="tab-account">
-				{#if section === "gemini"}
-					<p class="description-text" style="margin-top:12px;">
-						あなた個人（アカウント共通）の Gemini API Key とモデルです。秘書モードで使用します。
-					</p>
-					<form onsubmit={saveGemini} style="display: flex; flex-direction: column; gap: 12px; margin-top: 16px;">
-						<div class="form-group" style="margin-bottom: 12px;">
-							<label for="gemini-api-key">Gemini API Key</label>
-							<input
-								type="password"
-								id="gemini-api-key"
-								placeholder="APIキーを変更する場合は入力してください (マスク表示中)"
-								autocomplete="new-password"
-								bind:value={geminiApiKey}
-							/>
-						</div>
-						<div class="form-group" style="margin-bottom: 12px;">
-							<label for="gemini-model-select">Gemini モデル</label>
-							<select id="gemini-model-select" required bind:value={geminiModel}>
-								<option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite (推奨)</option>
-								<option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-								<option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
-								<option value="gemini-1.5-flash">Gemini 1.5 Flash</option>
-								<option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
-							</select>
-						</div>
-						<button type="submit" class="btn btn-primary">Gemini 設定を保存</button>
-					</form>
-				{/if}
-
-				<!-- 表示名（プロフィール） -->
+				<!-- 表示名とテーマ（表示名はアカウント、テーマは端末ごと） -->
 				{#if section === "profile"}
-					<p class="description-text" style="margin-top:12px;">ご自身の表示名を設定できます。</p>
-					<form onsubmit={saveProfile} style="display: flex; gap: 12px; margin-top: 16px;">
-						<input
-							type="text"
-							id="config-profile-username"
-							required
-							placeholder="表示名 (例: ユーザー名)"
-							style="flex-grow: 1;"
-							bind:value={username}
-						/>
-						<button type="submit" class="btn btn-primary" style="white-space: nowrap;">保存</button>
-					</form>
-				{/if}
-
-				<!-- テーマ設定 -->
-				{#if section === "theme"}
-					<p class="description-text" style="margin-top:12px;">
-						管理画面の外観テーマを選択します。設定はブラウザに保存されます。
-					</p>
-					<div class="theme-options">
-						{#each THEMES as t (t.value)}
-							<button
-								type="button"
-								class="theme-option"
-								class:active={$theme === t.value}
-								data-theme={t.value}
-								onclick={() => setTheme(t.value)}
-							>
-								<div class="theme-preview {t.preview}">
-									<div class="preview-sidebar"></div>
-									<div class="preview-content">
-										<div class="preview-card"></div>
-										<div class="preview-card"></div>
+					<div class="config-card card account-card">
+						<div class="column-header badge-right">
+							<h3>表示名</h3>
+							<ScopeBadge scope="user" />
+						</div>
+						<form onsubmit={saveProfile} style="display: flex; gap: 12px; margin-top: 12px;">
+							<input
+								type="text"
+								id="config-profile-username"
+								required
+								placeholder="表示名 (例: ユーザー名)"
+								style="flex-grow: 1;"
+								bind:value={username}
+							/>
+							<button type="submit" class="btn btn-primary" style="white-space: nowrap;">保存</button>
+						</form>
+					</div>
+					<div class="config-card card account-card">
+						<div class="column-header badge-right">
+							<h3>外観テーマ</h3>
+							<ScopeBadge scope="client" />
+						</div>
+						<p class="description-text">管理画面の外観テーマです。このブラウザに保存されます。</p>
+						<div class="theme-options">
+							{#each THEMES as t (t.value)}
+								<button
+									type="button"
+									class="theme-option"
+									class:active={$theme === t.value}
+									data-theme={t.value}
+									onclick={() => setTheme(t.value)}
+								>
+									<div class="theme-preview {t.preview}">
+										<div class="preview-sidebar"></div>
+										<div class="preview-content">
+											<div class="preview-card"></div>
+											<div class="preview-card"></div>
+										</div>
 									</div>
-								</div>
-								<span>{t.label}</span>
-							</button>
-						{/each}
+									<span>{t.label}</span>
+								</button>
+							{/each}
+						</div>
 					</div>
 				{/if}
 
-				<!-- パスワード変更 -->
-				{#if section === "password"}
-					<p class="description-text" style="margin-top:12px;">
-						管理画面ログイン用パスワードを変更します。変更すると他端末のセッションは無効化されます。
-					</p>
-					<form onsubmit={savePassword} style="display: flex; flex-direction: column; gap: 12px; margin-top: 16px;">
-						<div class="form-row">
+				<!-- 時刻と通知（旧 Bot基本設定 > アシスタント設定） -->
+				{#if section === "notifications"}
+					<UserSettingsCard />
+					<NotificationsCard />
+				{/if}
+
+				<!-- AI モデル（個人の API キーとモデル。PWA の「使用モデル」と同じ値） -->
+				{#if section === "ai"}
+					<div class="config-card card account-card">
+						<form onsubmit={saveGemini} class="ai-form">
 							<div class="form-group">
-								<label for="config-current-password">現在のパスワード *</label>
-								<input
-									type="password"
-									id="config-current-password"
-									required
-									placeholder="••••••••••••"
-									autocomplete="current-password"
-									bind:value={currentPassword}
-								/>
+								<div class="label-row">
+									<label for="account-llm-provider">AIプロバイダ・モデル</label>
+									<HelpTip id="account-ai-help" label="この設定が使われるBot">
+										秘書属性のBotは、話しかけた人のこの API キーとモデルで応答します（共有されたBotでも、各自のキーが使われます）。
+										汎用属性のBotはこの設定を使わず、Bot設定の「LLM機能」にある Bot 専用のキーとモデルで応答します。
+										Web アプリ（PWA）の設定にある「使用モデル」も、この設定と同じです。
+									</HelpTip>
+								</div>
+								<div class="joined-field">
+									<Select
+										id="account-llm-provider"
+										options={PROVIDER_OPTIONS}
+										bind:value={llmProvider}
+									/>
+									<span class="divider" aria-hidden="true"></span>
+									<Select
+										id="gemini-model-select"
+										class="model-select"
+										ariaLabel="モデル"
+										options={modelOptions}
+										bind:value={geminiModel}
+									/>
+								</div>
 							</div>
 							<div class="form-group">
-								<label for="config-new-password">新しいパスワード *</label>
-								<input
-									type="password"
-									id="config-new-password"
-									required
-									placeholder="••••••••••••"
-									autocomplete="new-password"
-									bind:value={newPassword}
+								<label for="gemini-api-key">Gemini API Key<SecretSetMark set={hasGeminiKey} /></label>
+								<SecretInput
+									id="gemini-api-key"
+									placeholder="APIキーを変更する場合は入力してください (マスク表示中)"
+									bind:value={geminiApiKey}
 								/>
 							</div>
-						</div>
-						<button type="submit" class="btn btn-primary" style="align-self: flex-start;"
-							>パスワードを変更</button
-						>
-					</form>
+							<button type="submit" disabled={!llmLoaded} class="btn btn-primary">AI 設定を保存</button>
+						</form>
+					</div>
+				{/if}
+
+				<!-- 記憶（Bot があなたについて覚えていることの一覧・削除。docs/design/memory_retention.md §4-E） -->
+				{#if section === "memory"}
+					<MemoryCard />
+				{/if}
+
+				<!-- バックアップと移行（Bot 単位の暗号化バックアップ・Drive 自動バックアップ・バックアップからの追加） -->
+				{#if section === "data"}
+					<BotBackupCards />
+				{/if}
+
+				<!-- ログイン中の端末（旧 Bot設定 > 接続端末） -->
+				{#if section === "devices"}
+					<AccountDevices />
+				{/if}
+
+				<!-- アプリのダウンロード（端末ページから分けた配布ページ） -->
+				{#if section === "apps"}
+					<AppDownloads />
 				{/if}
 
 				<!-- アカウント削除 -->
 				{#if section === "delete"}
 					<p class="description-text" style="margin-top:12px;">
-						アカウントを削除すると、あなたが所有するBotや秘書業務データ（ToDo・予定・経費など）を含む関連データがすべて削除されます。<strong
+						アカウントを削除すると、あなたが所有するBot、会話ログと会話の記憶、秘書業務データ（ToDo・予定・経費など）が削除されます。所有するBotの会話ログは、ほかの人の発言も含めて消えます。<strong
 							>この操作は取り消せません。</strong
 						>
 					</p>
 					<form onsubmit={deleteAccount} style="display: flex; flex-direction: column; gap: 12px; margin-top: 16px;">
-						<div class="form-group">
-							<label for="config-delete-password">現在のパスワード *</label>
-							<input
-								type="password"
-								id="config-delete-password"
-								required
-								placeholder="••••••••••••"
-								autocomplete="current-password"
-								bind:value={deletePassword}
-							/>
-						</div>
 						<button type="submit" class="btn btn-danger" style="align-self: flex-start;">
 							<Icon name="delete_forever" class="icon-button-left" /> アカウントを削除する
 						</button>
 					</form>
 				{/if}
-	
 </section>
 	{/snippet}
 </ManagementOverlayShell>
@@ -266,5 +270,19 @@ async function deleteAccount(e: SubmitEvent): Promise<void> {
 	.theme-option {
 		cursor: pointer;
 		font: inherit;
+	}
+	.account-card {
+		margin-top: 16px;
+	}
+	.ai-form {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	/* ラベルの右に ? を並べる。.form-group label の下余白はこの行で取る */
+	/* プロバイダは本来の幅、モデルは残りいっぱい */
+	.ai-form :global(.model-select) {
+		flex: 1;
+		min-width: 0;
 	}
 </style>

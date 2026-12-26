@@ -1,37 +1,33 @@
-# ==============================================================================
-# Yuuka 開発(dev) インスタンス設定 — Docker 運用版（テンプレート）
-#   cp config.yaml.example config.yaml して編集する。config.yaml は .gitignore 済。
-#   本番とは別の Discord Bot Token / 別の暗号化シークレット / 別データで動かす隔離環境。
-# ==============================================================================
-
-# DB（/app/data はホストの deploy/dev/data を bind マウント＝空から新規作成）
+# Copy to the WorkingDirectory of yuuka-dev.service (deploy/dev/runtime; deploy/systemd/yuuka-dev.service.example) as config.yaml.
+# BASE_URL must match the browser URL, including HTTPS, for host-only auth cookies and CSRF.
+HOST: "127.0.0.1"
+PORT: 3403
 DB_PATH: "./data/yuuka.db"
+REDIS_URL: "redis://127.0.0.1:6379/15"
+BASE_URL: "https://yuuka-dev.sk-9.net"
+# Login: sk-account over OIDC (client "yuuka-dev"). Put the secret from
+# `sk-account oidc new-secret` here and register the client in sk-account's oidc-clients.toml.
+OIDC_ISSUER: "https://account.sk-9.net"
+OIDC_LABEL: "sk-9 Account"
+OIDC_SCOPE: "openid profile discord"
+OIDC_INTERNAL_URL: "http://127.0.0.1:3100"
+OIDC_CLIENT_ID: "yuuka-dev"
+OIDC_CLIENT_SECRET: ""
+# Server-side TTS for devices without WebGPU (deploy/systemd/yuuka-tts.service.example, shared with production).
+TTS_SERVER_URL: "http://127.0.0.1:3410"
+# Ed25519 key that signs requests to the TTS server (clients/pwa/server/tts/keygen.ts; use a different key than production).
+# TTS_SIGNING_KEY: ""
 
-# dev 専用 Redis コンテナへ接続
-REDIS_URL: "redis://redis:6379"
-
-REMINDER_CRON: "* * * * *"
-
-# 管理画面（コンテナ内待受は固定。ホスト公開は instance.env の HOST_PORT=7856）
-PORT: 7854
-HOST: "0.0.0.0"
-
-# dev 専用の招待コード
-INVITE_CODES:
-  - "yuuka-dev-001"
-  - "yuuka-dev-002"
-
-# Google OAuth2（dev は http://localhost のため既定で無効。必要時に dev 用クライアントを設定）
-GOOGLE_CLIENT_ID: ""
-GOOGLE_CLIENT_SECRET: ""
-
-# ローカルアクセス時のベースURL（ブラウザの入口は Vite dev server＝ホスト 7855）。
-# 公開トンネル経由で使う場合は、実際の HTTPS URL（例: https://yuuka-dev.kawaii-music.moe）に
-# 変更すること。Cookie 認証の状態変更 API は Origin と BASE_URL のホストを照合するため、
-# localhost のままだとトンネル経由の POST/PUT/PATCH/DELETE が 403 になる。
-# Vite を使わず API へ直接アクセスする場合は HOST_PORT（既定 7856）に合わせる。
-BASE_URL: "http://localhost:7855"
-
-PRIVACY_POLICY_URL: "/privacy"
-TERMS_URL: "/terms"
-GOOGLE_SITE_VERIFICATION: ""
+# ==============================================================================
+# Android アプリへの通知 (FCM / Google Play 開発者サービス)
+# ==============================================================================
+# 通知・チャットの返信・位置情報やアラームのコマンドを Android アプリへ届けるときに、FCM で端末を起こします
+# （アプリは常駐接続しません）。4 つと鍵ファイルがそろったときだけ有効で、そろっていなければ Android アプリ（APK）
+# 自体を作りません（本番デプロイ・pnpm build:android とも。FCM が無いと使えないため）。
+# Firebase コンソールでプロジェクトを作り、パッケージ名 moe.kawaiimusic.agentdesk の Android アプリを登録して、
+# google-services.json の値と、サービスアカウント鍵（プロジェクトの設定 → サービス アカウント → 新しい秘密鍵）
+# を置きます。手順は docs/guide/android_fcm.md。
+# FCM_SERVICE_ACCOUNT_FILE: "./data/fcm-service-account.json"
+# FCM_ANDROID_APP_ID: "1:123456789012:android:0123456789abcdef"   # mobilesdk_app_id
+# FCM_API_KEY: "AIza..."                                          # api_key.current_key
+# FCM_SENDER_ID: "123456789012"                                   # project_number

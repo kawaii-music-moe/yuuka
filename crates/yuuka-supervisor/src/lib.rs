@@ -9,25 +9,34 @@
 use std::path::Path;
 
 use axum::Router;
-use yuuka_web::{apply_common_layers, framework_routes, mount_pwa, mount_static, AppState};
+use yuuka_web::{
+    apply_common_layers_with, framework_routes, mount_pwa, mount_static, mount_tts_models, AppState,
+};
 
+pub mod backup;
+pub mod browser_idle;
 pub mod desktop_dist;
 pub mod discord;
+pub mod google_reauth;
+pub mod mail;
+pub mod memory;
 pub mod services;
 pub mod supervisor;
 pub mod tenants;
 pub mod tool_registry;
+pub mod webhook;
 pub mod ws;
 
-pub use discord::{DiscordTenantService, MessengerRegistrationDm};
+pub use discord::DiscordTenantService;
 pub use services::{build_supervised_services, CronSupervised};
 pub use supervisor::{RestartPolicy, ServiceError, ShutdownToken, SupervisedService, Supervisor};
 pub use tenants::{
-    RegistryBotRuntime, RegistryBotViewRuntime, RegistryDiscordLive, RegistryLifecycle,
-    TenantRegistry,
+    ManagedBrowserProfiles, RegistryBotRuntime, RegistryBotViewRuntime, RegistryDiscordLive,
+    RegistryLifecycle, TenantRegistry,
 };
 pub use tool_registry::{build_native_provider, build_tool_registry};
-pub use ws::ws_routes;
+pub use webhook::{GeminiAuxText, MessengerWebhookNotifier};
+pub use ws::{ws_routes, ws_routes_with_interactions};
 
 /// 完成アプリのルータを組み立てる（フレームワーク + 認証発行 + 会話 WS + 全ドメイン + 任意の静的配信 + 共通レイヤ）。
 ///
@@ -45,9 +54,21 @@ pub use ws::ws_routes;
 /// `client_api_routes` は [`yuuka_client_api::routes_with`] が返す `/api/client/*` ルータ（`ChatEngine`/
 /// `RateLimiter` を `Extension` で内包済み・チャット送信 issue #41）。
 ///
-/// `pwa_dist_dir` を渡すと PWA（issue #33・`client/pwa`）を [`mount_pwa`] で明示ルート群として
+/// `briefing_routes` は [`yuuka_briefing::routes_with`] が返す定期報告ルータ（テスト配信の
+/// `DeliveryRunner` を `Extension` で内包済み・issue #99）。
+///
+/// `member_share_routes` は利用申請 + Bot 共有招待ルータ（[`yuuka_orchestrator::member_request_routes_with`]
+/// と [`yuuka_orchestrator::bot_share_routes_with`] を merge したもの・DM sender を `Extension` で内包済み）に、
+/// 会話記憶の一覧・削除（[`yuuka_orchestrator::memory_routes_with`]・RAM 索引を `Extension` で内包済み）を
+/// 足したもの。
+///
+/// `pwa_dist_dir` を渡すと PWA（issue #33・`clients/pwa`）を [`mount_pwa`] で明示ルート群として
 /// 載せる。`dist_dir`（admin SPA・`fallback_service`）とは独立に効くため、両方 `Some` でも
 /// 互いを横取りしない（[`yuuka_web::mount_pwa`] のドキュメント参照）。
+/// 音声モデル（Irodori-TTS の ONNX 一式・`<version>/` ごと）の配置先（作業ディレクトリ基準）。
+/// 配置手順は `deploy/README.md` を参照。
+pub const TTS_MODELS_DIR: &str = "data/tts-models";
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_app(
     state: AppState,
@@ -62,8 +83,11 @@ pub fn build_app(
     mcp_routes: Router<AppState>,
     integrated_routes: Router<AppState>,
     finance_routes: Router<AppState>,
+    schedule_routes: Router<AppState>,
     bot_management_routes: Router<AppState>,
+    member_share_routes: Router<AppState>,
     client_api_routes: Router<AppState>,
+    briefing_routes: Router<AppState>,
     dist_dir: Option<&Path>,
     pwa_dist_dir: Option<&Path>,
 ) -> Router {
@@ -80,98 +104,72 @@ pub fn build_app(
         .merge(integrated_routes)
         .merge(finance_routes)
         .merge(yuuka_todo::routes())
-        .merge(yuuka_schedule::routes())
+        .merge(schedule_routes)
         .merge(yuuka_timeline::routes())
         .merge(yuuka_reminder::routes())
         .merge(yuuka_personal::routes())
         .merge(yuuka_playbook::routes())
+        .merge(yuuka_mail::routes())
         .merge(yuuka_persona::routes())
-        .merge(yuuka_briefing::routes())
+        .merge(briefing_routes)
         .merge(yuuka_auth::device_routes())
-        .merge(yuuka_orchestrator::member_request_routes())
-        .merge(yuuka_orchestrator::bot_share_routes())
+        .merge(yuuka_device::web_push::routes::routes())
+        .merge(member_share_routes)
         .merge(client_api_routes)
         .merge(bot_management_routes)
         .merge(desktop_dist::routes());
+    let site_verification = state.config.google_site_verification.as_deref();
     let routes = match pwa_dist_dir {
-        Some(dir) => mount_pwa(routes, dir),
+        Some(dir) => mount_pwa(routes, dir, site_verification),
         None => routes,
     };
+    // 音声モデル（PWA の音声チャット）。置いてあるときだけ配信する（無ければ PWA は標準の読み上げに切り替える）。
+    let tts_models = Path::new(TTS_MODELS_DIR);
+    let routes = if tts_models.is_dir() {
+        mount_tts_models(routes, tts_models)
+    } else {
+        routes
+    };
     let routes = match dist_dir {
-        Some(dir) => mount_static(routes, dir),
+        Some(dir) => mount_static(routes, dir, site_verification),
         None => routes,
     };
     let https = state.config.https;
     let allowed_host = state.config.allowed_host.clone();
-    apply_common_layers(routes, https, allowed_host).with_state(state)
+    // MCP Apps のサンドボックス用オリジン（設定時）。管理画面から iframe で開けるよう本体 CSP の
+    // frame-src に足し、そのホスト名ではサンドボックスプロキシ以外を返さない。
+    let sandbox_origin = state.config.mcp_sandbox_origin.clone();
+    let sandbox_host: Option<std::sync::Arc<str>> =
+        yuuka_mcp::sandbox_host(sandbox_origin.as_deref()).map(Into::into);
+    apply_common_layers_with(routes, https, allowed_host, sandbox_origin.as_deref())
+        .layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                yuuka_mcp::sandbox_host_guard(sandbox_host.clone(), req, next)
+            },
+        ))
+        .with_state(state)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
+
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use axum::Router;
+
     use tower::ServiceExt;
-    use yuuka_core::AuthError;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
 
-    struct FakeAuth;
+    use yuuka_web::{AppState, WebConfig};
 
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| SessionUser {
-                discord_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            }))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    static TEST_DB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    fn test_db() -> Db {
-        let seq = TEST_DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_sup_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed");
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY AUTOINCREMENT, \
-                 user_id TEXT NOT NULL, bot_id TEXT NOT NULL DEFAULT 'system_default', \
-                 title TEXT NOT NULL, description TEXT, due_date TEXT, start_date TEXT, \
-                 priority TEXT, tags TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'open', \
-                 progress INTEGER NOT NULL DEFAULT 0, parent_id INTEGER, linked_payment_id INTEGER, \
-                 due_reminded INTEGER NOT NULL DEFAULT 0, repeat_rule TEXT, repeat_until TEXT, \
-                 repeat_count INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
-            )
-            .expect("ddl");
-        }
-        let db = Db::open(&path).expect("open"); // migrations で users 表を作成。
-                                                 // /api/me は DB からユーザーを再取得する（P3-5）。FakeAuth のユーザー "u" を seed する
-                                                 // （V17 実スキーマの NOT NULL: username/password_hash/salt を充足）。
-        {
-            let conn = rusqlite::Connection::open(&path).expect("open users");
-            conn.execute(
-                "INSERT OR REPLACE INTO users (discord_id, username, password_hash, salt, role) \
-                 VALUES ('u', 'u', 'x', '00', 'user')",
-                [],
-            )
-            .expect("seed user");
-        }
+    fn test_db() -> TestDb {
+        // /api/me は DB からユーザーを再取得する（P3-5）。FakeAuth のユーザー "u" を作っておく。
+        let db = TestDb::migrated();
+        db.seed_users(&["u"]);
         db
     }
 
-    fn app() -> Router {
+    fn app() -> TestApp {
         build_test_app(None, None)
     }
 
@@ -181,20 +179,20 @@ mod tests {
     fn build_test_app(
         dist_dir: Option<&std::path::Path>,
         pwa_dist_dir: Option<&std::path::Path>,
-    ) -> Router {
+    ) -> TestApp {
         // 認証発行ルータ（in-memory セッション・DM 未配線・暗号なし）を組んで merge を検証する。
         let runtime = std::sync::Arc::new(yuuka_auth::AuthRuntime::new(
             yuuka_auth::SessionStore::in_memory(),
             7,
-            None,
-            std::sync::Arc::new(yuuka_auth::NullRegistrationDm),
             Vec::new(),
+            None,
         ));
         // 管理ルータ（in-memory セッション・NullBotRuntime・暗号なし）を組んで merge を検証する。
         let admin_runtime = std::sync::Arc::new(yuuka_admin::AdminRuntime::new(
             yuuka_auth::SessionStore::in_memory(),
             None,
             std::sync::Arc::new(yuuka_admin::NullBotRuntime),
+            std::sync::Arc::new(yuuka_admin::NullBrowserProfiles),
             String::new(),
             String::new(),
         ));
@@ -205,6 +203,7 @@ mod tests {
             7,
             None,
             std::sync::Arc::new(yuuka_admin::NullBotRuntime),
+            std::sync::Arc::new(yuuka_admin::NullBrowserProfiles),
             std::sync::Arc::new(yuuka_google::NullGoogleOAuth),
             std::sync::Arc::new(yuuka_google::NullCalendar),
             std::sync::Arc::new(yuuka_google::NullBackup),
@@ -218,7 +217,7 @@ mod tests {
         // 実 API キーなしで安全に使える。
         let db = test_db();
         let client_api_engine = std::sync::Arc::new(yuuka_orchestrator::ChatEngine::new(
-            db.clone(),
+            db.db(),
             None,
             yuuka_tools::ToolRegistry::new(),
             std::sync::Arc::new(yuuka_orchestrator::RealGeminiFactory),
@@ -227,9 +226,13 @@ mod tests {
             None,
         ));
         let client_api_rate_limiter: std::sync::Arc<dyn yuuka_discord::RateLimiter> =
-            std::sync::Arc::new(yuuka_orchestrator::InMemoryRateLimiter::new(db.clone()));
-        super::build_app(
-            AppState::new(Arc::new(FakeAuth), WebConfig::default(), db),
+            std::sync::Arc::new(yuuka_orchestrator::InMemoryRateLimiter::new(db.db()));
+        let router = super::build_app(
+            AppState::new(
+                FakeAuth::default().into_backend(),
+                WebConfig::default(),
+                db.db(),
+            ),
             yuuka_auth::routes(runtime),
             yuuka_admin::routes(admin_runtime),
             yuuka_settings::routes(settings_runtime),
@@ -243,11 +246,10 @@ mod tests {
             yuuka_auth::device_auth_routes(yuuka_auth::DeviceAuthStore::new(String::new())),
             // WS ルータは merge 検証には不要（ChatEngine 構築を避け空ルータを渡す）。
             axum::Router::new(),
-            // MCP ルータ（NullMcpClient・暗号なし・in-memory token）を merge して検証する。
+            // MCP ルータ（NullMcpClient・暗号なし）を merge して検証する。
             yuuka_mcp::routes(std::sync::Arc::new(yuuka_mcp::McpRuntime::new(
                 None,
                 std::sync::Arc::new(yuuka_mcp::NullMcpClient),
-                std::sync::Arc::new(yuuka_mcp::ProxyTokenManager::new()),
             ))),
             // 統合設定ルータ（NullBotLifecycle・NullCalendar）を merge して検証する。
             yuuka_integrated::routes(std::sync::Arc::new(
@@ -258,19 +260,59 @@ mod tests {
             )),
             // finance ルータ（既定 NullReceiptParser）を merge して検証する。
             yuuka_finance::routes(),
+            // schedule ルータ（Google 同期なし）を merge して検証する。
+            yuuka_schedule::routes(),
             // Bot 管理ルータ（既定 NullBotViewRuntime・crypto なし）を merge して検証する。
             yuuka_orchestrator::bot_management_routes(),
+            // 利用申請 + 共有招待ルータ（Null DM sender）を merge して検証する。
+            yuuka_orchestrator::member_request_routes()
+                .merge(yuuka_orchestrator::bot_share_routes()),
             // client-api ルータ（fake ChatEngine・InMemoryRateLimiter）。上のコメント参照。
             yuuka_client_api::routes_with(client_api_engine, client_api_rate_limiter),
+            // 配信設定ルータ（既定 NullDeliveryRunner）を merge して検証する。
+            yuuka_briefing::routes(),
             dist_dir,
             pwa_dist_dir,
-        )
+        );
+        TestApp::from_router(router).keep_db(db)
+    }
+
+    /// 本番と同じ組み立てのルータで、各ドメインの代表ルートが未認証を 401 で弾く。
+    /// （以前は各クレートが 1 ルートずつ同じ形のテストを持っていたものを、ここに集約した。）
+    #[tokio::test]
+    async fn domain_routes_require_auth() {
+        let app = app();
+        for (method, uri) in [
+            ("GET", "/api/tasks"),
+            ("GET", "/api/expenses"),
+            ("GET", "/api/schedules"),
+            ("GET", "/api/reminders"),
+            ("GET", "/api/playbooks"),
+            ("GET", "/api/personas"),
+            ("GET", "/api/contacts"),
+            ("GET", "/api/clipboard"),
+            ("GET", "/api/credentials"),
+            ("GET", "/api/mail/settings"),
+            ("GET", "/api/mail/messages/1"),
+            ("GET", "/api/timeline/day?date=2026-07-06"),
+            ("POST", "/api/timeline/plan"),
+        ] {
+            let req = app.request(method, uri).anonymous();
+            let req = if method == "POST" {
+                req.json(r#"{"date":"2026-07-06","type":"event","title":"x"}"#)
+            } else {
+                req
+            };
+            let resp = req.await;
+            assert_eq!(resp.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        }
     }
 
     #[tokio::test]
     async fn merged_app_serves_framework_and_domain_routes() {
         // framework route /api/me（web）。
         let me = app()
+            .router()
             .oneshot(
                 Request::builder()
                     .uri("/api/me")
@@ -284,6 +326,7 @@ mod tests {
 
         // domain route /api/tasks（todo）— 認証必須が効く。
         let tasks_unauth = app()
+            .router()
             .oneshot(
                 Request::builder()
                     .uri("/api/tasks")
@@ -295,6 +338,7 @@ mod tests {
         assert_eq!(tasks_unauth.status(), StatusCode::UNAUTHORIZED);
 
         let tasks = app()
+            .router()
             .oneshot(
                 Request::builder()
                     .uri("/api/tasks")
@@ -304,13 +348,15 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(tasks.status(), StatusCode::OK);
+        // 認証は通り、ドメインのハンドラまで届く（botId 未指定はシステム Bot へ落とさず 403・issue #139）。
+        assert_eq!(tasks.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
     async fn csrf_layer_applies_to_domain_post() {
         // 共通レイヤ（CSRF）がドメイン POST にも被さる: Cookie×cross-site → 403。
         let resp = app()
+            .router()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -364,6 +410,7 @@ mod tests {
         // mount）でルータを組み立てる。axum は `Router::route` で GET が重複登録された時点で panic
         // するため、本ヘルパー呼び出し自体が「重複ルートでビルドが壊れていないか」を毎回検証する。
         build_test_app(Some(admin_dir), Some(pwa_dir))
+            .router()
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
             .unwrap()
@@ -377,6 +424,7 @@ mod tests {
         body: &str,
     ) -> axum::response::Response {
         build_test_app(Some(admin_dir), Some(pwa_dir))
+            .router()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -412,19 +460,19 @@ mod tests {
             .unwrap();
         assert!(String::from_utf8_lossy(&root_body).contains("PWA-SHELL"));
 
-        // /admin/<deep-link> → 管理画面 SPA index（200・拡張子なし deep link フォールバック）。
-        let admin_deep = combined_get(admin_dir.path(), pwa_dir.path(), "/admin/bots/123").await;
+        // /manage/<deep-link> → 管理画面 SPA index（200・拡張子なし deep link フォールバック）。
+        let admin_deep = combined_get(admin_dir.path(), pwa_dir.path(), "/manage/bots/123").await;
         assert_eq!(admin_deep.status(), StatusCode::OK);
         let admin_body = axum::body::to_bytes(admin_deep.into_body(), usize::MAX)
             .await
             .unwrap();
         assert!(String::from_utf8_lossy(&admin_body).contains("ADMIN-SHELL"));
 
-        // 共有ログインは管理画面 SPA 内の `/admin/login`（deep link フォールバックで index を返す）。
+        // 共有ログインは管理画面 SPA 内の `/manage/login`（deep link フォールバックで index を返す）。
         let admin_login = combined_get(
             admin_dir.path(),
             pwa_dir.path(),
-            "/admin/login?returnTo=%2Ftodo",
+            "/manage/login?returnTo=%2Ftodo",
         )
         .await;
         assert_eq!(admin_login.status(), StatusCode::OK);
@@ -433,7 +481,19 @@ mod tests {
             .unwrap();
         assert!(String::from_utf8_lossy(&admin_login_body).contains("ADMIN-SHELL"));
 
-        // 旧共有ログイン `/login`（旧ビルドの PWA・ブックマーク）→ `/admin/login` へ互換リダイレクト。
+        // 旧配信先 `/admin/...`（旧ビルドの Android アプリ・ブックマーク）→ `/manage/...` へ互換リダイレクト。
+        let legacy_admin =
+            combined_get(admin_dir.path(), pwa_dir.path(), "/admin/admin/users?x=1").await;
+        assert_eq!(legacy_admin.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            legacy_admin
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok()),
+            Some("/manage/admin/users?x=1")
+        );
+
+        // 旧共有ログイン `/login`（旧ビルドの PWA・ブックマーク）→ `/manage/login` へ互換リダイレクト。
         // `returnTo` は保持され、PWA 側のシェルルート（`/todo`）は PWA が配信し続ける（横取りしない）。
         let legacy_login = combined_get(
             admin_dir.path(),
@@ -447,7 +507,7 @@ mod tests {
                 .headers()
                 .get("location")
                 .and_then(|v| v.to_str().ok()),
-            Some("/admin/login?returnTo=%2Ftodo%3Ffrom%3Dchat")
+            Some("/manage/login?returnTo=%2Ftodo%3Ffrom%3Dchat")
         );
         for shell in ["/todo", "/chat", "/settings"] {
             let resp = combined_get(admin_dir.path(), pwa_dir.path(), shell).await;
@@ -477,7 +537,7 @@ mod tests {
         let admin_asset = combined_get(
             admin_dir.path(),
             pwa_dir.path(),
-            "/admin/assets/admin-CAFEBEEF.js",
+            "/manage/assets/admin-CAFEBEEF.js",
         )
         .await;
         assert_eq!(admin_asset.status(), StatusCode::OK);

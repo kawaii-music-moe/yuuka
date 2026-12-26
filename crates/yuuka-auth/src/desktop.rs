@@ -5,9 +5,9 @@
 //! 2. `users` から username/role を解決（無ければ無効）。
 //! 3. `last_used_at` を現在時刻へ touch（スライディング更新）。
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use yuuka_core::AuthError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_types::{Role, SessionUser};
 use yuuka_web::Db;
 
@@ -27,7 +27,8 @@ pub async fn verify(
     let row: Option<(i64, String)> = db
         .read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT id, user_id FROM desktop_tokens \
                  WHERE token_hash = ?1 AND revoked = 0 \
                    AND datetime(COALESCE(last_used_at, created_at), '+' || ?2 || ' days') \
@@ -35,8 +36,6 @@ pub async fn verify(
                 params![hash, ttl_days],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
         .map_err(|_| AuthError::Backend)?;
@@ -49,13 +48,12 @@ pub async fn verify(
     let user: Option<(String, String)> = db
         .read
         .read(move |conn| {
-            conn.query_row(
-                "SELECT username, role FROM users WHERE discord_id = ?1",
+            query_opt(
+                conn,
+                "SELECT username, role FROM users WHERE id = ?1",
                 params![uid],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
         .map_err(|_| AuthError::Backend)?;
@@ -80,19 +78,10 @@ pub async fn verify(
     }
 
     Ok(Some(SessionUser {
-        discord_id: user_id,
+        user_id,
         username,
-        role: parse_role(&role),
+        role: Role::from_db(&role),
     }))
-}
-
-/// `users.role`（'user'|'admin'）を [`Role`] へ写像（未知は user・Node の `|| "user"` 相当）。
-fn parse_role(raw: &str) -> Role {
-    if raw.eq_ignore_ascii_case("admin") {
-        Role::Admin
-    } else {
-        Role::User
-    }
 }
 
 /// 長命デスクトップトークンを 1 本登録する（Node `addDesktopToken`）。生トークンの `sha256hex` と
@@ -121,27 +110,6 @@ pub async fn add_desktop_token(
         .await
 }
 
-/// あるユーザーの全デスクトップトークンを物理削除する（Node `revokeAllDesktopTokensForUser`）。
-///
-/// パスワード変更時に全端末を強制再ログインさせるために呼ぶ（`DELETE FROM desktop_tokens
-/// WHERE user_id = ?`）。
-///
-/// # Errors
-/// 書き込み失敗時 [`DbError`](yuuka_core::DbError)。
-pub async fn revoke_all_for_user(db: &Db, user_id: &str) -> Result<(), yuuka_core::DbError> {
-    let user_id = user_id.to_owned();
-    db.writer
-        .transaction(move |tx| {
-            tx.execute(
-                "DELETE FROM desktop_tokens WHERE user_id = ?1",
-                params![user_id],
-            )
-            .map_err(map_sqlite)?;
-            Ok(())
-        })
-        .await
-}
-
 /// 端末管理一覧の 1 行（`GET /api/devices` 用・`token_hash` は current 判定にのみ使う）。
 #[derive(Debug, Clone)]
 pub struct DesktopTokenInfo {
@@ -150,6 +118,8 @@ pub struct DesktopTokenInfo {
     pub token_hash: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// クライアント種別（`android` など・不明は `None`）。
+    pub client: Option<String>,
 }
 
 /// 本人の**未失効**デスクトップトークンを列挙する（Node `listDesktopTokensForUser`）。
@@ -164,29 +134,23 @@ pub async fn list_for_user(
     let uid = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, device_name, token_hash, created_at, last_used_at \
+            query_all(
+                conn,
+                "SELECT id, device_name, token_hash, created_at, last_used_at, client \
                      FROM desktop_tokens WHERE user_id = ?1 AND revoked = 0 \
                      ORDER BY COALESCE(last_used_at, created_at) DESC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid], |row| {
+                params![uid],
+                |row| {
                     Ok(DesktopTokenInfo {
                         id: row.get(0)?,
                         device_name: row.get(1)?,
                         token_hash: row.get(2)?,
                         created_at: row.get(3)?,
                         last_used_at: row.get(4)?,
+                        client: row.get(5)?,
                     })
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+                },
+            )
         })
         .await
 }
@@ -200,14 +164,12 @@ pub async fn revoke(db: &Db, id: i64, user_id: &str) -> Result<bool, yuuka_core:
     let uid = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE desktop_tokens SET revoked = 1 \
+            execute_changed(
+                tx,
+                "UPDATE desktop_tokens SET revoked = 1 \
                      WHERE id = ?1 AND user_id = ?2 AND revoked = 0",
-                    params![id, uid],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![id, uid],
+            )
         })
         .await
 }
@@ -216,30 +178,20 @@ pub async fn revoke(db: &Db, id: i64, user_id: &str) -> Result<bool, yuuka_core:
 mod tests {
     use super::verify;
     use crate::sha256_hex;
+    use yuuka_test_support::TestDb;
     use yuuka_types::Role;
-    use yuuka_web::Db;
 
-    fn seed_db() -> Db {
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_auth_desktop_{}_{:?}.sqlite",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed");
-            conn.execute_batch(
-                "CREATE TABLE users (discord_id TEXT PRIMARY KEY, username TEXT NOT NULL, \
-                    role TEXT NOT NULL DEFAULT 'user');
-                 CREATE TABLE desktop_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, \
-                    user_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, device_name TEXT, \
-                    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), \
-                    last_used_at TEXT, revoked INTEGER NOT NULL DEFAULT 0);
-                 INSERT INTO users(discord_id, username, role) VALUES('123','alice','admin');",
+    fn seed_db() -> TestDb {
+        // sk-account に紐付いた利用者を 1 件置く。
+        let db = TestDb::migrated();
+        db.conn()
+            .execute(
+                "INSERT INTO users(id, username, salt, role, sk_account_id) \
+                 VALUES('123', 'alice', '00', 'admin', 'acc-123')",
+                [],
             )
-            .expect("ddl");
-        }
-        Db::open(&path).expect("open")
+            .expect("seed user");
+        db
     }
 
     #[tokio::test]
@@ -263,7 +215,7 @@ mod tests {
             .await
             .unwrap()
             .expect("user");
-        assert_eq!(user.discord_id, "123");
+        assert_eq!(user.user_id, "123");
         assert_eq!(user.username, "alice");
         assert_eq!(user.role, Role::Admin);
     }
@@ -314,5 +266,36 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    /// `CompositeAuth` は既定 90 日、`with_desktop_token_ttl_days` で config の TTL に従う（R26）。
+    #[tokio::test]
+    async fn composite_auth_uses_configured_ttl() {
+        use crate::{CompositeAuth, SessionStore};
+        use yuuka_web::AuthBackend;
+
+        let db = seed_db();
+        // 最終利用 30 日前のトークン（既定 90 日なら有効・7 日なら失効）。
+        let hash = sha256_hex("tok-30d");
+        db.writer
+            .transaction(move |tx| {
+                tx.execute(
+                    "INSERT INTO desktop_tokens(user_id, token_hash, created_at) \
+                     VALUES('123', ?1, datetime('now','localtime','-30 days'))",
+                    rusqlite::params![hash],
+                )
+                .map_err(yuuka_db::map_sqlite)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let short = CompositeAuth::new(db.db(), SessionStore::in_memory(), 7)
+            .with_desktop_token_ttl_days(7);
+        assert!(short.desktop_user("tok-30d").await.unwrap().is_none());
+
+        // 既定（90 日）では有効（検証で last_used_at が now へ touch される）。
+        let default = CompositeAuth::new(db.db(), SessionStore::in_memory(), 7);
+        assert!(default.desktop_user("tok-30d").await.unwrap().is_some());
     }
 }

@@ -5,22 +5,37 @@
 //! 本クレートの契約は Phase 0（契約凍結）で確定し、以後変更しない（§12.2）。
 
 pub mod action_history;
+pub mod aux_text;
 pub mod config;
+pub mod cron_util;
+pub mod datetime;
 pub mod error;
 pub mod ids;
+pub mod limits;
+pub mod metrics;
+/// レシート専用入口で共有する添付検証。
+pub mod receipt_image;
+pub mod refresh;
 pub mod scope;
 pub mod secrets;
 pub mod telemetry;
+/// 文字列の切り詰め・桁区切り・寛容な整数解釈の共通ヘルパー。
+pub mod text;
+pub mod time;
 pub mod tool;
+/// ツール実装で共通の引数読み取り・結果整形ヘルパー。
+pub mod tool_args;
 
 // よく使う型を crate ルートへ再エクスポート（feature crate の import を短くする）。
 pub use action_history::{ActionRecorder, RecordedAction};
-pub use config::Config;
+pub use config::{Config, RegistrationMode};
 pub use error::{
     AppError, AuthError, ConfigError, DbError, DiscordError, Fatality, GeminiError, IpcError,
     PluginError, RepoError, Retryability, ToolError, ValidationError, WebError,
 };
-pub use ids::{BotId, GuildId, UserId};
+pub use ids::{BotId, DiscordUserId, GuildId, UserId};
+pub use limits::{LimitedItem, Limits};
+pub use metrics::MetricsSink;
 pub use scope::{CronScan, CrossUserAccess, ScopedRepo, UserScope};
 pub use tool::{
     CapabilitySet, EmbedFieldPart, EmbedPart, FunctionDeclaration, ResponsePart, Tool, ToolContext,

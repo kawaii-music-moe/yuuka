@@ -10,9 +10,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Value};
+use yuuka_core::datetime::is_ymd;
+use yuuka_core::text::ellipsize_chars;
 use yuuka_core::tool::FunctionDeclaration;
+use yuuka_core::tool_args::arg_str;
 use yuuka_core::{DbError, Tool, ToolContext, ToolError, ToolExposure, ToolName, ToolOutcome};
-use yuuka_db::map_sqlite;
+use yuuka_db::query_all;
 use yuuka_web::Db;
 
 /// 検索ヒット 1 件（LLM へ返す最小フィールド）。
@@ -73,9 +76,9 @@ impl Tool for SummarizeConversationTopicTool {
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutcome, ToolError> {
-        let keyword = opt_str(&args, "keyword");
-        let from = opt_str(&args, "from");
-        let to = opt_str(&args, "to");
+        let keyword = arg_str(&args, "keyword");
+        let from = arg_str(&args, "from");
+        let to = arg_str(&args, "to");
 
         if keyword.is_none() && from.is_none() && to.is_none() {
             return Ok(ToolOutcome::from_payload(json!({
@@ -115,7 +118,7 @@ impl Tool for SummarizeConversationTopicTool {
                 json!({
                     "role": r.role,
                     "created_at": r.created_at,
-                    "content": truncate_chars(&r.content, 1000),
+                    "content": ellipsize_chars(&r.content, 1000),
                 })
             })
             .collect();
@@ -220,21 +223,13 @@ pub async fn search_messages(
                 }
             };
 
-            let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
-                    Ok(MessageHit {
-                        role: r.get(0)?,
-                        content: r.get(1)?,
-                        created_at: r.get(2)?,
-                    })
+            query_all(conn, &sql, rusqlite::params_from_iter(binds.iter()), |r| {
+                Ok(MessageHit {
+                    role: r.get(0)?,
+                    content: r.get(1)?,
+                    created_at: r.get(2)?,
                 })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            })
         })
         .await
 }
@@ -254,16 +249,6 @@ fn normalize_period(value: &str, is_end: bool) -> String {
     }
 }
 
-/// `^\d{4}-\d{2}-\d{2}$`。
-fn is_ymd(v: &str) -> bool {
-    let b = v.as_bytes();
-    b.len() == 10
-        && b.iter().enumerate().all(|(i, &c)| match i {
-            4 | 7 => c == b'-',
-            _ => c.is_ascii_digit(),
-        })
-}
-
 /// LIKE のメタ文字（`\` `%` `_`）をエスケープする。
 fn escape_like(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -276,82 +261,45 @@ fn escape_like(s: &str) -> String {
     out
 }
 
-/// 文字数で切り詰め、超過時は末尾に `…`（Node `truncateContent`）。
-fn truncate_chars(content: &str, max: usize) -> String {
-    if content.chars().count() <= max {
-        content.to_owned()
-    } else {
-        let head: String = content.chars().take(max).collect();
-        format!("{head}…")
-    }
-}
-
-/// trim 後空でない文字列（無ければ `None`）。
-fn opt_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yuuka_test_support::TestDb;
 
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_conv_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&["u"]);
+        let conn = db.conn();
+        // FTS トリガが張られているため message_logs への INSERT で fts も更新される。
+        let rows = [
+            (
+                "user",
+                "京都への旅行計画を立てたい",
+                "2026-07-01 10:00:00",
+                None,
+            ),
+            (
+                "assistant",
+                "旅行の日程はいつ頃ですか？",
+                "2026-07-01 10:00:05",
+                None,
+            ),
+            (
+                "user",
+                "引っ越しの見積もりを取った",
+                "2026-07-05 09:00:00",
+                None,
+            ),
+            // 他人/ギルドは対象外。
+            ("user", "旅行の写真", "2026-07-02 10:00:00", Some("999")),
+        ];
+        for (role, content, created, guild) in rows {
             conn.execute(
-                "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt) \
-                 VALUES ('u', 'u', 'x', 'x')",
-                [],
+                "INSERT INTO message_logs (user_id, bot_id, role, content, created_at, guild_id) \
+                 VALUES ('u', 'system_default', ?1, ?2, ?3, ?4)",
+                rusqlite::params![role, content, created, guild],
             )
-            .expect("seed user");
-            // FTS トリガが張られているため message_logs への INSERT で fts も更新される。
-            let rows = [
-                (
-                    "user",
-                    "京都への旅行計画を立てたい",
-                    "2026-07-01 10:00:00",
-                    None,
-                ),
-                (
-                    "assistant",
-                    "旅行の日程はいつ頃ですか？",
-                    "2026-07-01 10:00:05",
-                    None,
-                ),
-                (
-                    "user",
-                    "引っ越しの見積もりを取った",
-                    "2026-07-05 09:00:00",
-                    None,
-                ),
-                // 他人/ギルドは対象外。
-                ("user", "旅行の写真", "2026-07-02 10:00:00", Some("999")),
-            ];
-            for (role, content, created, guild) in rows {
-                conn.execute(
-                    "INSERT INTO message_logs (user_id, bot_id, role, content, created_at, guild_id) \
-                     VALUES ('u', 'system_default', ?1, ?2, ?3, ?4)",
-                    rusqlite::params![role, content, created, guild],
-                )
-                .expect("seed msg");
-            }
+            .expect("seed msg");
         }
         db
     }
@@ -387,7 +335,7 @@ mod tests {
     #[tokio::test]
     async fn tool_validates_and_returns_chronological() {
         let db = seed_db();
-        let tool_set = tools(db).unwrap();
+        let tool_set = tools(db.db()).unwrap();
         let tool = &tool_set[0];
         assert_eq!(tool.exposure().capability, Some("memory"));
 
@@ -398,6 +346,7 @@ mod tests {
             capabilities: yuuka_core::CapabilitySet::from_granted(vec!["memory".to_owned()]),
             mode: yuuka_core::TurnMode::Secretary,
             rich_reply_enabled: true,
+            conversation_attachments: Vec::new(),
         };
 
         // 条件なし → fail。

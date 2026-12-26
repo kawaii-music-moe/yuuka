@@ -7,14 +7,17 @@
 //! レスポンス形は Node `sendJson` にバイト単位で合わせる。
 
 use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::HeaderMap;
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use yuuka_web::{AppState, AuthenticatedUser, Db};
+use yuuka_web::error::{bad_request, not_found, server_error};
+use yuuka_web::response::json_ok;
+use yuuka_web::{bearer_token, AppState, AuthenticatedUser, Db};
 
 use crate::{desktop, sha256_hex};
+use yuuka_core::text::parse_int_prefix;
 
 /// 端末管理ルータ（`AppState` 上でマージされる・supervisor の domain merge に載る）。
 pub fn routes() -> Router<AppState> {
@@ -28,9 +31,9 @@ async fn list_devices(
     State(db): State<Db>,
     headers: HeaderMap,
 ) -> Response {
-    let user_id = user.0.discord_id;
+    let user_id = user.0.user_id;
     // Bearer 認証時のみ「現在の端末」を判定できる（Cookie 経路では None）。
-    let current_hash = bearer_token(&headers).map(|t| sha256_hex(&t));
+    let current_hash = bearer_token(&headers).map(sha256_hex);
     let tokens = match desktop::list_for_user(&db, &user_id).await {
         Ok(list) => list,
         Err(_) => return server_error(),
@@ -43,15 +46,12 @@ async fn list_devices(
                 "device_name": t.device_name,
                 "created_at": t.created_at,
                 "last_used_at": t.last_used_at,
+                "client": t.client,
                 "current": current_hash.as_deref() == Some(t.token_hash.as_str()),
             })
         })
         .collect();
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "devices": devices })),
-    )
-        .into_response()
+    json_ok(json!({ "success": true, "devices": devices }))
 }
 
 async fn revoke_device(
@@ -59,14 +59,14 @@ async fn revoke_device(
     State(db): State<Db>,
     Json(body): Json<Value>,
 ) -> Response {
-    let user_id = user.0.discord_id;
+    let user_id = user.0.user_id;
     let Some(id) = parse_device_id(body.get("id")) else {
-        return status_json(StatusCode::BAD_REQUEST, "端末IDが不正です。");
+        return bad_request("端末IDが不正です。");
     };
     match desktop::revoke(&db, id, &user_id).await {
         Ok(true) => {}
         Ok(false) => {
-            return status_json(StatusCode::NOT_FOUND, "対象の端末が見つかりません。");
+            return not_found("対象の端末が見つかりません。");
         }
         Err(_) => return server_error(),
     }
@@ -79,17 +79,7 @@ async fn revoke_device(
         None,
     )
     .await;
-    (StatusCode::OK, Json(json!({ "success": true }))).into_response()
-}
-
-/// `Authorization: Bearer <token>` から生トークンを取り出す（Node `getBearerToken`）。
-fn bearer_token(headers: &HeaderMap) -> Option<String> {
-    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let rest = raw
-        .strip_prefix("Bearer ")
-        .or_else(|| raw.strip_prefix("bearer "))?;
-    let tok = rest.trim();
-    (!tok.is_empty()).then(|| tok.to_owned())
+    json_ok(json!({ "success": true }))
 }
 
 /// 端末ID を解決する（Node `typeof id === "number" ? id : parseInt(String(id ?? ""), 10)` +
@@ -99,156 +89,68 @@ fn parse_device_id(v: Option<&Value>) -> Option<i64> {
         // 数値は整数のときだけ有効（3.5 等は as_i64 が None＝Node isInteger false と一致）。
         Some(Value::Number(n)) => n.as_i64(),
         // 文字列は parseInt 相当（先頭の符号 + 数字列）。
-        Some(Value::String(s)) => parse_leading_int(s),
+        Some(Value::String(s)) => parse_int_prefix(s),
         _ => None,
     }
 }
 
-/// `parseInt(s, 10)` の簡約（trim 後・先頭の符号 + 連続する 10 進数字・以降は無視）。
-fn parse_leading_int(s: &str) -> Option<i64> {
-    let mut buf = String::new();
-    for (i, c) in s.trim().char_indices() {
-        if (i == 0 && matches!(c, '+' | '-')) || c.is_ascii_digit() {
-            buf.push(c);
-        } else {
-            break;
-        }
-    }
-    // 符号のみ・空は無効。
-    buf.parse::<i64>().ok()
-}
-
-fn status_json(status: StatusCode, message: &str) -> Response {
-    (
-        status,
-        Json(json!({ "success": false, "message": message })),
-    )
-        .into_response()
-}
-
-fn server_error() -> Response {
-    status_json(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "内部エラーが発生しました。",
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use async_trait::async_trait;
-    use axum::body::{to_bytes, Body};
-    use axum::http::{Request, StatusCode};
+    use axum::http::StatusCode;
     use serde_json::Value;
-    use tower::ServiceExt;
-    use yuuka_core::AuthError;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_test_support::{user, FakeAuth, TestApp, TestDb};
 
     use crate::sha256_hex;
 
-    struct FakeAuth;
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| SessionUser {
-                discord_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            }))
-        }
-        async fn desktop_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            // Bearer 経路: "tok-a" のみ本人。
-            Ok((token == "tok-a").then(|| SessionUser {
-                discord_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            }))
-        }
+    /// Cookie `good` と Bearer `tok-a` がどちらもユーザー `u`。
+    fn auth() -> FakeAuth {
+        FakeAuth::default().desktop("tok-a", user("u"))
     }
 
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_device_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            for uid in ["u", "other"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt) \
-                     VALUES (?1, ?1, 'x', 'x')",
-                    rusqlite::params![uid],
-                )
-                .expect("seed user");
-            }
-            // 端末2件（tok-a=本人の現在端末・tok-b=別端末）+ 他人の端末（不可視）。
-            conn.execute(
-                "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at, last_used_at) \
-                 VALUES ('u', ?1, 'MacBook', '2026-07-01 00:00:00', '2026-07-10 00:00:00')",
-                rusqlite::params![sha256_hex("tok-a")],
-            )
-            .expect("seed tok-a");
-            conn.execute(
-                "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at, last_used_at) \
-                 VALUES ('u', ?1, 'iPhone', '2026-07-05 00:00:00', NULL)",
-                rusqlite::params![sha256_hex("tok-b")],
-            )
-            .expect("seed tok-b");
-            conn.execute(
-                "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at) \
-                 VALUES ('other', ?1, 'Foreign', '2026-07-05 00:00:00')",
-                rusqlite::params![sha256_hex("tok-x")],
-            )
-            .expect("seed tok-x");
-        }
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&["u", "other"]);
+        let conn = db.conn();
+        // 端末2件（tok-a=本人の現在端末・tok-b=別端末）+ 他人の端末（不可視）。
+        conn.execute(
+            "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at, last_used_at) \
+             VALUES ('u', ?1, 'MacBook', '2026-07-01 00:00:00', '2026-07-10 00:00:00')",
+            rusqlite::params![sha256_hex("tok-a")],
+        )
+        .expect("seed tok-a");
+        conn.execute(
+            "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at, last_used_at) \
+             VALUES ('u', ?1, 'iPhone', '2026-07-05 00:00:00', NULL)",
+            rusqlite::params![sha256_hex("tok-b")],
+        )
+        .expect("seed tok-b");
+        conn.execute(
+            "INSERT INTO desktop_tokens (user_id, token_hash, device_name, created_at) \
+             VALUES ('other', ?1, 'Foreign', '2026-07-05 00:00:00')",
+            rusqlite::params![sha256_hex("tok-x")],
+        )
+        .expect("seed tok-x");
         db
     }
 
-    fn app() -> axum::Router {
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), seed_db());
-        super::routes().with_state(state)
+    fn app() -> TestApp {
+        TestApp::with_auth(super::routes(), auth(), seed_db())
     }
 
     async fn send(
-        app: &axum::Router,
+        app: &TestApp,
         method: &str,
         uri: &str,
         auth_header: (&str, &str),
         body: &str,
     ) -> (StatusCode, Value) {
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header(auth_header.0, auth_header.1)
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_owned()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let json = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        (status, json)
+        let res = app
+            .request(method, uri)
+            .anonymous()
+            .header(auth_header.0, auth_header.1)
+            .json(body)
+            .await;
+        (res.status, res.json_or_null())
     }
 
     #[tokio::test]
@@ -274,6 +176,18 @@ mod tests {
         assert_eq!(devices[1]["current"], false);
         // トークン本体は返さない。
         assert!(devices[0].get("token_hash").is_none());
+
+        // 認証が受け付ける書き方なら、どれでも「現在の端末」が分かる。
+        let (st, j) = send(
+            &app,
+            "GET",
+            "/api/devices",
+            ("authorization", "BEARER\ttok-a"),
+            "",
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(j["devices"][0]["current"], true);
 
         // Cookie 経路（good）: current は常に false。
         let (st, j) = send(

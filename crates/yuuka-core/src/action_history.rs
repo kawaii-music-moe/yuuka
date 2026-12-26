@@ -2,13 +2,14 @@
 //!
 //! gemini FC ループが dispatch 毎に [`ActionRecorder::record`] し、`getRecentActionHistory` ツールが
 //! [`ActionRecorder::recent`] で直近列を読む。Node は Redis `fc_history:{userId}`（直近 30 件・TTL 2h）
-//! ＋ in-memory フォールバック。**本実装は in-memory フォールバック相当**（Redis interop は経路 B・
-//! 別途）。プロセス内で `Arc<ActionRecorder>` を 1 つ共有し、FC ループとツールへ注入する。
+//! ＋ in-memory フォールバック。**本実装は in-memory フォールバック相当**（Redis 保存は仕様として
+//! 持たない・X01 #133）。プロセス内で `Arc<ActionRecorder>` を 1 つ共有し、FC ループとツールへ注入する。
 //!
 //! 秘匿・除外は Node と同一契約: 認証情報系ツール／記録系自身／マクロ管理系は記録しない
 //! （[`is_excluded`]）。引数のうち秘匿キー（password/secret/token/api key/credential_value）は
 //! 値を `(秘匿)` にマスクし、他は 150 文字で truncate する（[`summarize_args`]）。
 
+use crate::text::ellipsize_chars;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -69,16 +70,6 @@ fn is_secret_key(key: &str) -> bool {
         || k.contains("credential_value")
 }
 
-/// 1 値を 150 文字で truncate する（超過時は `…` を付す・Node `slice(0,150) + "…"`）。
-fn truncate_value(s: &str) -> String {
-    if s.chars().count() > MAX_ARG_CHARS {
-        let head: String = s.chars().take(MAX_ARG_CHARS).collect();
-        format!("{head}…")
-    } else {
-        s.to_owned()
-    }
-}
-
 /// 引数を `key=value, …` へ要約する（Node `summarizeArgs`）。null/未指定はスキップ、秘匿キーは
 /// `(秘匿)`、文字列はそのまま・非文字列は JSON 文字列化してから truncate する。
 #[must_use]
@@ -94,18 +85,13 @@ pub fn summarize_args(args: &Value) -> String {
         let rendered = if is_secret_key(key) {
             "(秘匿)".to_owned()
         } else if let Some(s) = value.as_str() {
-            truncate_value(s)
+            ellipsize_chars(s, MAX_ARG_CHARS)
         } else {
-            truncate_value(&value.to_string())
+            ellipsize_chars(&value.to_string(), MAX_ARG_CHARS)
         };
         parts.push(format!("{key}={rendered}"));
     }
     parts.join(", ")
-}
-
-/// ISO 8601（UTC・ミリ秒・`Z`）の現在時刻（Node `new Date().toISOString()`）。
-fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// ユーザ 1 人ぶんの記録（TTL 付き）。
@@ -145,7 +131,7 @@ impl ActionRecorder {
         let action = RecordedAction {
             name: name.to_owned(),
             args_summary: summarize_args(args),
-            at: now_iso(),
+            at: crate::time::now_iso_millis(),
         };
         let now = Instant::now();
         let expires_at = now + TTL;

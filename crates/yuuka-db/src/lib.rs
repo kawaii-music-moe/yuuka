@@ -3,22 +3,28 @@
 //! 並行性ハザードの構造的排除（R-1/R-2・§11.4）:
 //! - 書き込みは [`WriterHandle`]（1 タスク・1 コネクションに直列化）へ一本化し、
 //!   プロセス内の並行 writer 競合（即-BUSY）を型で排除する。
-//! - 読み取りは [`ReadPool`]（deadpool-sqlite、複数リーダー並行）。同期呼び出しは
-//!   deadpool の `interact`（内部 `spawn_blocking`）でブロッキングプールへ逃がす。
+//! - 読み取りは [`ReadPool`]（内製プール・複数リーダー並行）。同期呼び出しは
+//!   `spawn_blocking` でブロッキングプールへ逃がす。
 //! - PRAGMA（WAL / foreign_keys / busy_timeout=5000 / synchronous=NORMAL）は
 //!   [`pool::open_conn`] で明示。全書込 Tx は BEGIN IMMEDIATE（[`WriterHandle::transaction`]）。
 //! - DDL 所有権は Rust 側に移行済み。`refinery` による前方専用マイグレーションを
 //!   適用する（[`schema::run_migrations`]）。
 
+pub mod context_floor;
+pub mod limits;
 pub mod pool;
+pub mod query;
 pub mod schema;
+pub mod snapshot;
 pub mod writer;
 
 pub use pool::{open_conn, ReadPool};
+pub use query::{execute_changed, query_all, query_exists, query_opt};
 pub use schema::run_migrations;
+pub use snapshot::snapshot;
 pub use writer::WriterHandle;
 
-use yuuka_core::DbError;
+use yuuka_core::{DbError, UserScope};
 
 /// rusqlite エラーを層別 [`DbError`] へ写像する。
 ///
@@ -38,6 +44,15 @@ pub fn map_sqlite(e: rusqlite::Error) -> DbError {
         }
     }
     DbError::Operation(e.to_string())
+}
+
+/// スコープから所有 String キー `(user_id, bot_id)` を取り出す（`spawn_blocking` の `'static` クロージャ用）。
+#[must_use]
+pub fn scope_keys(scope: &UserScope) -> (String, String) {
+    (
+        scope.user_id().as_str().to_owned(),
+        scope.bot_id().as_str().to_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -115,38 +130,16 @@ mod tests {
         // 履歴なし）へ refinery が全マイグレーションを流す。baseline の CREATE 群が IF NOT EXISTS で
         // 冪等でないと「object already exists」で失敗し Rust writer が起動不能になる（#2 のガード）。
         //
-        // 注: post-baseline のマイグレーション（V19/V21/V22 の ALTER TABLE ADD COLUMN 等）は SQLite に
-        // IF NOT EXISTS が無く再走冪等にできないため、「全オブジェクト既存 + 履歴なし」ではなく
-        // 「Node 実スキーマ（baseline のみ既存）+ 履歴なし」を正確に再現する: 履歴を消した上で
-        // post-baseline の産物（bot_channels / message_logs.channel_id・source / todos.list /
-        // context_notes.title / message_logs.rich_content / message_attachments）も除去してから再走する。V20（bot_muted_channels）は
-        // `CREATE TABLE IF NOT EXISTS` のみで自然に冪等のため対象外。
         let dir = tempdir().unwrap();
         let path = dir.path().join("populated.sqlite");
         seed_db(&path, "");
         let mut conn = open_conn(&path, false).unwrap();
 
-        // 1) 全オブジェクトを作成（+ refinery 履歴を刻む）。
-        run_migrations(&mut conn).unwrap();
-
-        // 2) refinery 履歴を消し、post-baseline 産物を落として「Node 作成 DB」状態を作る。
-        conn.execute_batch(
-            "DROP TABLE refinery_schema_history; \
-             DROP TABLE bot_channels; \
-             DROP INDEX idx_message_attachments_message_log_id; \
-             DROP TABLE message_attachments; \
-             ALTER TABLE message_logs DROP COLUMN rich_content; \
-             ALTER TABLE message_logs DROP COLUMN is_notice; \
-             DROP INDEX idx_message_logs_guild_channel; \
-             ALTER TABLE message_logs DROP COLUMN channel_id; \
-             DROP INDEX idx_message_logs_user_bot_source; \
-             ALTER TABLE message_logs DROP COLUMN source; \
-             ALTER TABLE todos DROP COLUMN list; \
-             ALTER TABLE context_notes DROP COLUMN title;",
-        )
-        .unwrap();
-
-        // 3) 全体を再走 — baseline は冪等 CREATE、post-baseline は対象不在なので成功する。
+        // Reproduce the Node-created V17 schema directly. Starting from the latest
+        // schema and undoing selected ALTERs is no longer a faithful V17 fixture:
+        // V27 also removes mcp_servers.bot_id and all implicit Bot defaults.
+        conn.execute_batch(include_str!("../migrations/V17__baseline.sql"))
+            .unwrap();
         run_migrations(&mut conn).unwrap();
 
         // #1: schema_version が '17' で刻まれている（Node がこの DB を開いても再 DROP しない）。
@@ -228,6 +221,35 @@ mod tests {
             )
             .unwrap();
         assert_eq!(notice_col, 1, "V22: message_logs.is_notice 再追加");
+
+        // V25（sk-account 一本化）: パスワード列と招待コード表が無い。
+        let password_col: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name='password_hash'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(password_col, 0, "V25: users.password_hash 削除");
+        // V25 で旧 invite_codes（Yuuka 独自登録用）を落とし、V40 で招待制ログイン用に作り直した。
+        let invite_used_by: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('invite_codes') WHERE name='used_by'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(invite_used_by, 1, "V40: invite_codes（招待制）を作り直し");
+
+        // V26: Webhook エンドポイントが帰属 Bot を持つ。
+        let webhook_bot_col: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('webhook_endpoints') WHERE name='bot_id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(webhook_bot_col, 1, "V26: webhook_endpoints.bot_id 追加");
     }
 
     #[tokio::test]
@@ -299,8 +321,8 @@ mod tests {
         writer
             .transaction(|tx| {
                 tx.execute(
-                    "INSERT INTO users(discord_id, username, password_hash, salt) \
-                     VALUES ('u1', 'alice', 'hash', 'salt')",
+                    "INSERT INTO users(id, username, salt) \
+                     VALUES ('u1', 'alice', 'salt')",
                     [],
                 )
                 .map_err(map_sqlite)?;
@@ -310,12 +332,8 @@ mod tests {
             .unwrap();
         let username: String = pool
             .read(|c| {
-                c.query_row(
-                    "SELECT username FROM users WHERE discord_id='u1'",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(map_sqlite)
+                c.query_row("SELECT username FROM users WHERE id='u1'", [], |r| r.get(0))
+                    .map_err(map_sqlite)
             })
             .await
             .unwrap();

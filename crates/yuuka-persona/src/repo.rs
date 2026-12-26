@@ -8,22 +8,28 @@
 //! `WHERE owner_id = ?` を必須にし、`&UserScope` を取ることで「owner 無しクエリ」を型で不能化する。
 //! 読みは [`ReadPool`]、書きは [`WriterHandle`]（BEGIN IMMEDIATE）へ送る。
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Row};
 use serde::Serialize;
 use yuuka_core::scope::ScopedRepo;
-use yuuka_core::{DbError, UserScope};
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_core::{DbError, LimitedItem, Limits, UserScope};
+use yuuka_db::limits::ensure_can_add;
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt, ReadPool, WriterHandle};
 use yuuka_web::Db;
 
-use crate::dto::{Persona, SavePersona, PERSONA_MAX_LENGTH};
+use crate::dto::{prompt_length, Persona, SavePersona, PERSONA_MAX_LENGTH};
+
+/// 公開ペルソナの一覧に載せる本文の文字数（画面のカードに出る分だけ）。
+const MARKETPLACE_PREVIEW_CHARS: usize = 120;
 
 /// マーケットプレイス一覧の 1 件（Node `PublicPersonaView`）。**公開ペルソナは owner を跨いで見せる**
-/// ため owner_id ではなく **owner_username**（`users` JOIN・不在は「不明」）を出す。prompt は公開扱い。
+/// ため owner_id ではなく **owner_username**（`users` JOIN・不在は「不明」）を出す。本文は 1 件で
+/// 2 万文字まであるので、一覧には先頭と長さだけを載せる（全文は [`PersonaRepo::get_public`]）。
 #[derive(Debug, Clone, Serialize)]
 pub struct MarketplacePersona {
     pub id: i64,
     pub name: String,
-    pub prompt: String,
+    pub prompt_preview: String,
+    pub prompt_length: usize,
     pub updated_at: String,
     pub owner_username: String,
 }
@@ -43,6 +49,7 @@ const PERSONA_COLUMNS: &str = "id, name, prompt, is_public, created_at, updated_
 pub struct PersonaRepo<'a> {
     read: &'a ReadPool,
     writer: &'a WriterHandle,
+    limits: Limits,
 }
 
 impl ScopedRepo for PersonaRepo<'_> {}
@@ -54,6 +61,7 @@ impl<'a> PersonaRepo<'a> {
         Self {
             read: &db.read,
             writer: &db.writer,
+            limits: db.limits,
         }
     }
 
@@ -69,15 +77,7 @@ impl<'a> PersonaRepo<'a> {
                     "SELECT {PERSONA_COLUMNS} FROM personas \
                      WHERE owner_id = ?1 ORDER BY updated_at DESC, id DESC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![owner], row_to_persona)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![owner], row_to_persona)
             })
             .await
     }
@@ -94,14 +94,7 @@ impl<'a> PersonaRepo<'a> {
                     "SELECT {PERSONA_COLUMNS} FROM personas \
                      WHERE id = ?1 AND owner_id = ?2"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, owner], row_to_persona)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, owner], row_to_persona)
             })
             .await
     }
@@ -109,15 +102,17 @@ impl<'a> PersonaRepo<'a> {
     /// ペルソナを作成し、作成後の行を返す（`name` は trim・`is_public` は 0）。
     ///
     /// # Errors
-    /// 挿入失敗・作成後の取得失敗時 [`DbError`]。バリデーション違反時 [`DbError::Operation`]。
+    /// 件数の上限なら [`DbError::LimitReached`]、挿入失敗・作成後の取得失敗時 [`DbError`]。バリデーション違反時 [`DbError::Operation`]。
     pub async fn add(&self, scope: &UserScope, input: SavePersona) -> Result<Persona, DbError> {
         let owner = owner_id(scope);
         let name = input.name.trim().to_owned();
         let prompt = input.prompt;
         validate(&name, &prompt)?;
+        let limits = self.limits;
         let id = self
             .writer
             .transaction(move |tx| {
+                ensure_can_add(tx, &limits, LimitedItem::Persona, &owner)?;
                 tx.execute(
                     "INSERT INTO personas (owner_id, name, prompt) VALUES (?1, ?2, ?3)",
                     params![owner, name, prompt],
@@ -152,15 +147,13 @@ impl<'a> PersonaRepo<'a> {
         let changed = self
             .writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "UPDATE personas SET name = ?1, prompt = ?2, \
+                execute_changed(
+                    tx,
+                    "UPDATE personas SET name = ?1, prompt = ?2, \
                          updated_at = datetime('now', 'localtime') \
                          WHERE id = ?3 AND owner_id = ?4",
-                        params![name, prompt, id, owner],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![name, prompt, id, owner],
+                )
             })
             .await?;
         if changed {
@@ -179,32 +172,30 @@ impl<'a> PersonaRepo<'a> {
     pub async fn list_public(&self) -> Result<Vec<MarketplacePersona>, DbError> {
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT p.id, p.name, p.prompt, p.updated_at, \
+                query_all(
+                    conn,
+                    "SELECT p.id, p.name, p.prompt, p.updated_at, \
                             COALESCE(u.username, '不明') AS owner_username \
                          FROM personas p \
-                         LEFT JOIN users u ON u.discord_id = p.owner_id \
+                         LEFT JOIN users u ON u.id = p.owner_id \
                          WHERE p.is_public = 1 \
                          ORDER BY p.updated_at DESC",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map([], |r| {
+                    [],
+                    |r| {
+                        let prompt: String = r.get(2)?;
                         Ok(MarketplacePersona {
                             id: r.get(0)?,
                             name: r.get(1)?,
-                            prompt: r.get(2)?,
+                            prompt_preview: prompt
+                                .chars()
+                                .take(MARKETPLACE_PREVIEW_CHARS)
+                                .collect(),
+                            prompt_length: prompt_length(&prompt),
                             updated_at: r.get(3)?,
                             owner_username: r.get(4)?,
                         })
-                    })
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    },
+                )
             })
             .await
     }
@@ -217,25 +208,19 @@ impl<'a> PersonaRepo<'a> {
     pub async fn get_public(&self, id: i64) -> Result<Option<MarketplacePreview>, DbError> {
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, name, prompt FROM personas \
+                query_opt(
+                    conn,
+                    "SELECT id, name, prompt FROM personas \
                          WHERE id = ?1 AND is_public = 1",
-                    )
-                    .map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id], |r| {
+                    params![id],
+                    |r| {
                         Ok(MarketplacePreview {
                             id: r.get(0)?,
                             name: r.get(1)?,
                             prompt: r.get(2)?,
                         })
-                    })
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                    },
+                )
             })
             .await
     }
@@ -293,14 +278,13 @@ impl<'a> PersonaRepo<'a> {
         let bot = scope.bot_id().as_str().to_owned();
         self.read
             .read(move |conn| {
-                conn.query_row(
+                query_opt(
+                    conn,
                     "SELECT persona_id FROM bot_active_personas \
                      WHERE user_id = ?1 AND bot_id = ?2",
                     params![user, bot],
                     |r| r.get::<_, i64>(0),
                 )
-                .optional()
-                .map_err(map_sqlite)
             })
             .await
     }
@@ -321,14 +305,12 @@ impl<'a> PersonaRepo<'a> {
         self.writer
             .transaction(move |tx| {
                 // 現在の is_public（owner-scoped）。無ければ他人／不在で false。
-                let current: Option<i64> = tx
-                    .query_row(
-                        "SELECT is_public FROM personas WHERE id = ?1 AND owner_id = ?2",
-                        params![id, owner],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(map_sqlite)?;
+                let current: Option<i64> = query_opt(
+                    tx,
+                    "SELECT is_public FROM personas WHERE id = ?1 AND owner_id = ?2",
+                    params![id, owner],
+                    |r| r.get(0),
+                )?;
                 let Some(current) = current else {
                     return Ok(false);
                 };
@@ -360,27 +342,27 @@ impl<'a> PersonaRepo<'a> {
     /// 原子的に行う（read→insert 間にソースが非公開化される競合を排除・Node の別クエリ実装より堅牢）。
     ///
     /// # Errors
-    /// 書き込み・作成後取得失敗時 [`DbError`]。
+    /// 件数の上限なら [`DbError::LimitReached`]、書き込み・作成後取得失敗時 [`DbError`]。
     pub async fn import_public(
         &self,
         scope: &UserScope,
         source_id: i64,
     ) -> Result<Option<Persona>, DbError> {
         let owner = owner_id(scope);
+        let limits = self.limits;
         let new_id = self
             .writer
             .transaction(move |tx| {
-                let src: Option<(String, String)> = tx
-                    .query_row(
-                        "SELECT name, prompt FROM personas WHERE id = ?1 AND is_public = 1",
-                        params![source_id],
-                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                    )
-                    .optional()
-                    .map_err(map_sqlite)?;
+                let src: Option<(String, String)> = query_opt(
+                    tx,
+                    "SELECT name, prompt FROM personas WHERE id = ?1 AND is_public = 1",
+                    params![source_id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )?;
                 let Some((name, prompt)) = src else {
                     return Ok(None);
                 };
+                ensure_can_add(tx, &limits, LimitedItem::Persona, &owner)?;
                 tx.execute(
                     "INSERT INTO personas (owner_id, name, prompt) VALUES (?1, ?2, ?3)",
                     params![owner, name, prompt],
@@ -435,9 +417,7 @@ fn validate(name: &str, prompt: &str) -> Result<(), DbError> {
     if name.trim().is_empty() {
         return Err(DbError::Operation("persona name is required".to_owned()));
     }
-    // Node `validatePersonaInput` は `prompt.length`（UTF-16 code unit 数）で判定するため、
-    // `encode_utf16().count()` で数える（`chars().count()` は非BMP文字を過小評価し過剰許容）。
-    if prompt.encode_utf16().count() > PERSONA_MAX_LENGTH {
+    if prompt_length(prompt) > PERSONA_MAX_LENGTH {
         return Err(DbError::Operation(format!(
             "persona prompt exceeds {PERSONA_MAX_LENGTH} chars"
         )));

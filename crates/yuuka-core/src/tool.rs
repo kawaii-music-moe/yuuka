@@ -12,6 +12,26 @@ use serde_json::Value;
 use crate::error::ToolError;
 use crate::ids::{BotId, GuildId, UserId};
 
+/// A current-message attachment supplied by an authenticated transport, never by tool arguments.
+/// Debug deliberately omits the base64 payload.
+#[derive(Clone)]
+pub struct ConversationAttachment {
+    pub source_message_id: String,
+    pub attachment_id: String,
+    pub position: usize,
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
+impl std::fmt::Debug for ConversationAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConversationAttachment")
+            .field("position", &self.position)
+            .field("mime_type", &self.mime_type)
+            .finish_non_exhaustive()
+    }
+}
+
 /// ツール実行の必須スコープと能力を運ぶコンテキスト。
 ///
 /// `user_id` はデータ分離の必須キー（newtype で欠落を型排除）。副作用は本体を
@@ -31,6 +51,8 @@ pub struct ToolContext {
     pub mode: TurnMode,
     /// リッチ返信が有効か（`false` のとき push 禁止は呼び出し側で担保）。
     pub rich_reply_enabled: bool,
+    /// Only the authenticated speaker's current-message photos/videos.
+    pub conversation_attachments: Vec<ConversationAttachment>,
 }
 
 impl ToolContext {
@@ -43,6 +65,7 @@ impl ToolContext {
             capabilities: CapabilitySet::default(),
             mode: TurnMode::Secretary,
             rich_reply_enabled: false,
+            conversation_attachments: Vec::new(),
         }
     }
 }
@@ -108,6 +131,9 @@ impl ToolExposure {
     }
 }
 
+/// 既知の能力（Node `KNOWN_CAPABILITIES`）。`core` は暗黙付与のため含めない。
+const KNOWN_CAPABILITIES: [&str; 4] = ["persona", "memory", "mcp", "secretary"];
+
 /// deny-by-default の能力集合。付与された能力のみを保持する。
 #[derive(Debug, Clone, Default)]
 pub struct CapabilitySet {
@@ -118,6 +144,30 @@ impl CapabilitySet {
     #[must_use]
     pub fn from_granted(granted: Vec<String>) -> Self {
         Self { granted }
+    }
+
+    /// 秘書相当のフル能力（Node `BOT_PRESETS.secretary.capabilities`）。DB 未登録 Bot・不正 JSON の
+    /// フォールバック。
+    #[must_use]
+    pub fn secretary_full() -> Self {
+        Self::from_granted(KNOWN_CAPABILITIES.iter().map(|c| (*c).to_owned()).collect())
+    }
+
+    /// `bots.capabilities`（JSON 配列の文字列）を読む（Node `parseCapabilities`）。空・非配列・壊れた
+    /// JSON は [`Self::secretary_full`]、配列は既知の能力だけを入力順に残す。
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Array(items)) => Self::from_granted(
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|c| KNOWN_CAPABILITIES.contains(c))
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            _ => Self::secretary_full(),
+        }
     }
 
     /// 指定能力が付与されているか。
@@ -321,6 +371,22 @@ mod exposure_tests {
             c.guild_id = Some(GuildId::new("g"));
         }
         c
+    }
+
+    #[test]
+    fn capabilities_fall_back_to_secretary_and_drop_unknown_names() {
+        for raw in ["", "  ", "null", "{\"a\":1}", "["] {
+            assert_eq!(
+                CapabilitySet::parse(raw).granted(),
+                ["persona", "memory", "mcp", "secretary"],
+                "{raw:?} は秘書相当"
+            );
+        }
+        assert_eq!(
+            CapabilitySet::parse("[\"mcp\",\"bogus\",1,\"persona\"]").granted(),
+            ["mcp", "persona"]
+        );
+        assert!(CapabilitySet::parse("[]").granted().is_empty());
     }
 
     #[test]

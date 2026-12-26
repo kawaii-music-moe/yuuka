@@ -5,9 +5,9 @@
 // fetchClipboardList / fetchContactsList）。personalApi 使用（scope:'bot'）。
 // ─────────────────────────────────────────────────────────────────────────
 
-import { ApiError } from "$lib/api/client";
 import { personalApi } from "$lib/api/services";
 import type { ClipboardEntry, ContactView } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Button,
 	CharCounter,
@@ -16,8 +16,11 @@ import {
 	TagChip,
 } from "$lib/components/ui";
 import { activeBot } from "$lib/stores/activeBot";
-import { pushToast } from "$lib/stores/toast";
-import ContactModal from "./personal/ContactModal.svelte";
+import { pushToast, toastError } from "$lib/stores/toast";
+import HelpTip from "./delivery/HelpTip.svelte";
+import ContactModal, {
+	type ContactPayload,
+} from "./personal/ContactModal.svelte";
 
 // ── コンテキストノート ──
 let noteContent = $state("");
@@ -33,41 +36,49 @@ let contacts = $state<ContactView[]>([]);
 let contactOpen = $state(false);
 let editingContact = $state<ContactView | null>(null);
 
-function reportError(e: unknown) {
-	pushToast(
-		e instanceof ApiError ? e.message : "エラーが発生しました",
-		"error",
-	);
+// 誕生日（"YYYY-MM-DD" / "--MM-DD"）を一覧では "YYYY/MM/DD" / "MM/DD" で見せる。
+function formatBirthday(birthday: string | null): string {
+	if (!birthday) return "—";
+	return birthday.replace(/^--/, "").replaceAll("-", "/");
 }
 
 async function loadContextNote() {
-	try {
-		const res = await personalApi.getContextNote();
-		noteMaxLength = res.max_length || 10000;
-		noteContent = res.content ?? "";
-	} catch (e) {
-		reportError(e);
-	}
+	await loadContextNoteRequest.run(
+		async () => await personalApi.getContextNote(),
+		(res) => {
+			noteMaxLength = res.max_length || 10000;
+			noteContent = res.content ?? "";
+		},
+		(e) => {
+			toastError(e);
+		},
+	);
 }
 
 async function loadClipboard() {
-	try {
-		const res = await personalApi.clipboard();
-		clipboard = res.entries ?? [];
-	} catch (e) {
-		reportError(e);
-		clipboard = [];
-	}
+	await loadClipboardRequest.run(
+		async () => await personalApi.clipboard(),
+		(res) => {
+			clipboard = res.entries ?? [];
+		},
+		(e) => {
+			toastError(e);
+			clipboard = [];
+		},
+	);
 }
 
 async function loadContacts() {
-	try {
-		const res = await personalApi.contacts();
-		contacts = res.contacts ?? [];
-	} catch (e) {
-		reportError(e);
-		contacts = [];
-	}
+	await loadContactsRequest.run(
+		async () => await personalApi.contacts(),
+		(res) => {
+			contacts = res.contacts ?? [];
+		},
+		(e) => {
+			toastError(e);
+			contacts = [];
+		},
+	);
 }
 
 // activeBot（bot-scoped）変更で3本再取得。
@@ -91,7 +102,7 @@ async function saveNote(e: SubmitEvent) {
 		const res = await personalApi.saveContextNote(noteContent);
 		pushToast(res.message ?? "保存しました。", "success");
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
@@ -106,7 +117,7 @@ async function deleteClip(id: number) {
 		await personalApi.deleteClipboard(id);
 		await loadClipboard();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
@@ -119,22 +130,14 @@ function openEditContact(c: ContactView) {
 	contactOpen = true;
 }
 
-async function saveContact(payload: {
-	id?: number;
-	name: string;
-	birthday: string;
-	relationship: string;
-	contactInfo: string;
-	notes: string;
-	tags: string[];
-}) {
+async function saveContact(payload: ContactPayload) {
 	try {
 		const res = await personalApi.saveContact(payload);
 		pushToast(res.message ?? "保存しました。", "success");
 		contactOpen = false;
 		await loadContacts();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
@@ -149,9 +152,13 @@ async function deleteContactRow(c: ContactView) {
 		await personalApi.deleteContact(c.id);
 		await loadContacts();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
+
+const loadContextNoteRequest = componentAsyncState();
+const loadClipboardRequest = componentAsyncState();
+const loadContactsRequest = componentAsyncState();
 </script>
 
 <section class="tab-view">
@@ -164,9 +171,6 @@ async function deleteContactRow(c: ContactView) {
 			</h3>
 			<CharCounter value={noteContent} max={noteMaxLength} class="hud-tag" />
 		</div>
-		<p class="description-text">
-			AIが会話のたびに参照する長期メモです。好み・習慣・覚えておいてほしいことを自由に記述できます。
-		</p>
 		<form class="context-note-form" onsubmit={saveNote}>
 			<textarea
 				class="context-note-textarea"
@@ -174,7 +178,7 @@ async function deleteContactRow(c: ContactView) {
 				bind:value={noteContent}
 			></textarea>
 			<Button type="submit" variant="primary" class="context-note-save"
-				>ノートを保存</Button
+				>保存</Button
 			>
 		</form>
 	</div>
@@ -187,9 +191,6 @@ async function deleteContactRow(c: ContactView) {
 				(一時メモ)
 			</h3>
 		</div>
-		<p class="description-text">
-			Discordで「メモして」と頼んだ一時メモです。期限が切れると自動削除されます。
-		</p>
 		<div class="clipboard-list">
 			{#if clipboard.length > 0}
 				{#each clipboard as item (item.id)}
@@ -220,13 +221,15 @@ async function deleteContactRow(c: ContactView) {
 	<div class="card personal-card-spacer">
 		<div class="column-header action-right">
 			<h3><Icon name="contacts" class="header-icon-symbol" />連絡先</h3>
+			<HelpTip
+				id="contacts-help"
+				label="誕生日の通知"
+				text="誕生日を登録すると、当日にお祝いリマインドが自動配信されます。"
+			/>
 			<Button variant="primary" small onclick={openNewContact}>＋ 連絡先追加</Button>
 		</div>
-		<p class="description-text">
-			誕生日を登録すると、当日にお祝いリマインドが自動配信されます。
-		</p>
 		<div class="table-responsive contacts-table-wrap">
-			<table class="expense-table">
+			<table class="data-table">
 				<thead>
 					<tr>
 						<th>氏名</th>
@@ -242,7 +245,7 @@ async function deleteContactRow(c: ContactView) {
 						{#each contacts as c (c.id)}
 							<tr>
 								<td class="contacts-name">{c.name}</td>
-								<td class="contacts-mono">{c.birthday || "—"}</td>
+								<td class="contacts-mono">{formatBirthday(c.birthday)}</td>
 								<td>{c.relationship || "—"}</td>
 								<td class="contacts-info">{c.contact_info || "—"}</td>
 								<td>
@@ -257,23 +260,26 @@ async function deleteContactRow(c: ContactView) {
 								<td class="contacts-actions-td">
 									<button
 										type="button"
-										class="btn btn-secondary btn-sm contacts-mini-btn"
-										onclick={() => openEditContact(c)}>編集</button
+										class="icon-plain"
+										aria-label="編集"
+										onclick={() => openEditContact(c)}
 									>
+										<Icon name="edit" />
+									</button>
 									<button
 										type="button"
-										class="btn btn-secondary btn-sm contacts-mini-btn"
+										class="icon-plain danger"
 										aria-label="削除"
 										onclick={() => deleteContactRow(c)}
 									>
-										<Icon name="delete" size={13} />
+										<Icon name="delete" />
 									</button>
 								</td>
 							</tr>
 						{/each}
 					{:else}
 						<tr>
-							<td colspan="6" class="contacts-empty">連絡先は登録されていません。</td>
+							<td colspan="6" class="table-empty">連絡先は登録されていません。</td>
 						</tr>
 					{/if}
 				</tbody>
@@ -297,7 +303,7 @@ async function deleteContactRow(c: ContactView) {
 		line-height: 1.6;
 	}
 	:global(.context-note-save) {
-		align-self: flex-start;
+		align-self: flex-end;
 	}
 	.personal-card-spacer {
 		margin-top: 24px;
@@ -351,13 +357,5 @@ async function deleteContactRow(c: ContactView) {
 	.contacts-actions-td {
 		text-align: right;
 		white-space: nowrap;
-	}
-	.contacts-mini-btn {
-		font-size: 0.72rem;
-	}
-	.contacts-empty {
-		text-align: center;
-		font-size: 0.8rem;
-		color: var(--color-zinc-muted);
 	}
 </style>

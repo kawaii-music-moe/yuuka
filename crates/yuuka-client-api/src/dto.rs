@@ -1,5 +1,5 @@
 //! `/api/client/*`（PWA）の wire DTO — Node `clientRoutes.ts` の応答形状と 1:1（camelCase・
-//! `client/pwa/src/api/contracts.ts` が唯一の契約）。
+//! `clients/pwa/src/api/contracts.ts` が唯一の契約）。
 //!
 //! 一般ダッシュボード（`yuuka-todo`/`yuuka-finance`/`yuuka-schedule` 等）の snake_case
 //! クリーンビュー・`Envelope<T>` 包みとは**別の契約**のため、ここに独立した DTO を持つ
@@ -87,6 +87,20 @@ pub struct NewTodoInput {
     pub list: Option<String>,
 }
 
+/// `POST /api/client/calendar/events` の body。日時はブラウザのローカル暦（`YYYY-MM-DDTHH:MM`・
+/// `<input type="datetime-local">` の値そのまま）。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct NewCalendarEventInput {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default, rename = "startsAt")]
+    pub starts_at: Option<String>,
+    #[serde(default, rename = "endsAt")]
+    pub ends_at: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
 /// `PATCH /api/client/todos/:id` の body。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TodoPatch {
@@ -130,6 +144,15 @@ pub struct TransactionView {
     pub kind: String,
 }
 
+/// `POST /api/client/finance/receipt` の body（レシート画像の読み取り・登録はしない）。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ReceiptScanInput {
+    #[serde(default, rename = "imageBase64")]
+    pub image_base64: Option<String>,
+    #[serde(default, rename = "mimeType")]
+    pub mime_type: Option<String>,
+}
+
 /// `POST /api/client/finance/transactions` の body。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct NewTransactionInput {
@@ -150,6 +173,20 @@ pub struct NewTransactionInput {
 pub struct ChatSendInput {
     #[serde(default)]
     pub content: Option<String>,
+    /// 添付（画像・音声・動画・PDF 等）。本文が空でも添付があれば送信できる。
+    #[serde(default)]
+    pub attachments: Vec<ChatAttachmentInput>,
+}
+
+/// チャット送信の添付 1 件（base64）。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ChatAttachmentInput {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, rename = "mimeType")]
+    pub mime_type: Option<String>,
+    #[serde(default, rename = "dataBase64")]
+    pub data_base64: Option<String>,
 }
 
 /// `POST /api/client/chat/messages` の応答（issue #41 PR #75 レビュー・P1: 非同期配信）。
@@ -167,6 +204,24 @@ pub struct ChatSendAccepted {
     /// この送信より前の直近 `message_logs.id`（文字列化・`ChatMessageView::id` と型を揃える）。
     /// ポーリングはこの値より大きい `id` を持つ `role:"agent"` の出現を待つ。
     pub since_id: String,
+}
+
+/// `GET /api/client/chat/activity`（応答待ちの間に「〇〇が入力中...」「〇〇が△△を呼び出し中...」を出す）。
+///
+/// 進行中のターンが無ければ `state: "idle"`。受理直後〜最初の生成中は `"thinking"`、ツール実行中は
+/// `"tool"`（`tool` にツール名）、ツール結果を受けて返答を生成している間は `"writing"`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatActivityView {
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+}
+
+/// `POST /api/client/chat/cancel`（応答待ちのターンの取り消し）。`cancelled` は取り消すターンがあったか。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatCancelView {
+    pub cancelled: bool,
 }
 
 /// `GET /api/client/chat/messages` の 1 件（`ChatMessage`）。
@@ -187,6 +242,10 @@ pub struct ChatMessageView {
     /// ファイル添付（issue #41 PR #75 レビュー・P2）。実バイトは `url` の認証済みエンドポイントへ。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ChatFileView>,
+    /// リマインド・予定などの「お知らせ」をチャットにも残したもの（`role` は `"agent"`）。チャットの返信では
+    /// ないので、応答待ちの完了とみなさない。お知らせでなければ省略（旧クライアント互換）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notification: bool,
 }
 
 /// [`ChatMessageView::embeds`] の 1 件（`yuuka_discord::RichEmbed` の wire 表現・camelCase）。
@@ -249,4 +308,56 @@ impl MessageBody {
             message: message.into(),
         }
     }
+}
+
+/// Bot の読み上げの声の 1 件（`/api/bots/voices`・`/api/client/voice`。話者条件の本体は含めない）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceView {
+    pub id: String,
+    pub name: String,
+    /// 話し方の指定（Irodori-TTS のキャプション）。空なら指定なし。
+    pub caption: String,
+    /// `sample`（声のサンプルから）か `design`（キャプションと声の番号から）。
+    pub source: String,
+    /// 元にした音声の長さ（秒）。
+    pub seconds: f64,
+    /// 話者条件を作ったモデルの系統（モデルを差し替えたら一致しない声は使えない）。
+    pub speaker_model: String,
+    pub tokens: i64,
+    pub mask: Vec<bool>,
+    /// その Bot の読み上げに使う声か（Bot ごとに高々 1 つ）。
+    pub active: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// `POST /api/bots/voices` の body。`stateBase64` は f32（リトルエンディアン）の tokens × 768。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceCreateInput {
+    pub name: String,
+    #[serde(default)]
+    pub caption: String,
+    pub source: String,
+    #[serde(default)]
+    pub seconds: f64,
+    pub speaker_model: String,
+    pub mask: Vec<bool>,
+    pub state_base64: String,
+    /// 保存と同時に読み上げに使う声にする。
+    #[serde(default)]
+    pub active: bool,
+}
+
+/// `PATCH /api/bots/voices/{id}` の body（指定した項目だけ変える）。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VoicePatch {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub caption: Option<String>,
+    /// `true` で読み上げに使う声にする（他の声の選択は外れる）・`false` で選択を外す。
+    #[serde(default)]
+    pub active: Option<bool>,
 }

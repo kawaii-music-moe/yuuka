@@ -1,18 +1,19 @@
 <script lang="ts">
 // ─────────────────────────────────────────────────────────────────────────
-// ペルソナ タブ（旧 app.js persona 系 + index.html #tab-personas を移植）。
+// 人格（Bot設定 › このBot。旧 app.js persona 系 + index.html #tab-personas を移植）。
 //   - マイペルソナ一覧（適用中ID をハイライト）: GET /api/personas
-//   - マーケットプレイス一覧: GET /api/personas/marketplace
+//   - マーケットプレイス一覧: PersonaAddModal が、開いたときに取る
 //   - 全文プレビュー: GET /api/personas/marketplace/:id → プレビューモーダル
 //   - 作成/編集/削除/適用/公開/インポート
+//   - 危険な操作: 会話履歴のクリア（再構成で旧 統合管理 › Bot ヘルスから移した）
 // personaApi 使用。list/activate は scope:'bot'（適用は Bot 単位）、他は scope:'user'。
 // （旧タブにある「汎用モード Bot単位ペルソナ」「共有時の推奨ペルソナ」カードは
 //   botAttribute/bot API 依存で本グループ範囲外のため含めない。）
 // ─────────────────────────────────────────────────────────────────────────
 
-import { ApiError } from "$lib/api/client";
-import { personaApi } from "$lib/api/services";
+import { integratedApi, personaApi } from "$lib/api/services";
 import type { PersonaRecord, PublicPersonaView } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import {
 	Badge,
 	Button,
@@ -21,14 +22,17 @@ import {
 	Icon,
 } from "$lib/components/ui";
 import { activeBot } from "$lib/stores/activeBot";
-import { pushToast } from "$lib/stores/toast";
+import { pushToast, toastError } from "$lib/stores/toast";
+import PersonaAddModal from "./personas/PersonaAddModal.svelte";
 import PersonaEditModal from "./personas/PersonaEditModal.svelte";
 import PersonaPreviewModal from "./personas/PersonaPreviewModal.svelte";
 
 let personas = $state<PersonaRecord[]>([]);
 let activePersonaId = $state<number | null>(null);
 let maxLength = $state(20000);
-let marketplace = $state<PublicPersonaView[]>([]);
+
+// 追加モーダル（自分で作成 / マーケットから追加）
+let addOpen = $state(false);
 
 // 編集モーダル
 let editOpen = $state(false);
@@ -40,53 +44,33 @@ let previewName = $state("");
 let previewPrompt = $state("");
 let previewId = $state<number | null>(null);
 
-const activeName = $derived(
-	personas.find((p) => p.id === activePersonaId)?.name ?? "デフォルトペルソナ",
-);
-
-function reportError(e: unknown) {
-	pushToast(
-		e instanceof ApiError ? e.message : "エラーが発生しました",
-		"error",
-	);
-}
-
 async function loadPersonas() {
-	try {
-		const res = await personaApi.list();
-		personas = res.personas ?? [];
-		activePersonaId = res.active_persona_id ?? null;
-		maxLength = res.max_length || 20000;
-	} catch (e) {
-		reportError(e);
-		personas = [];
-	}
-}
-
-async function loadMarketplace() {
-	try {
-		const res = await personaApi.marketplace();
-		marketplace = res.personas ?? [];
-	} catch (e) {
-		reportError(e);
-		marketplace = [];
-	}
+	await loadPersonasRequest.run(
+		async () => await personaApi.list(),
+		(res) => {
+			personas = res.personas ?? [];
+			activePersonaId = res.active_persona_id ?? null;
+			maxLength = res.max_length || 20000;
+		},
+		(e) => {
+			toastError(e);
+			personas = [];
+		},
+	);
 }
 
 // activeBot（適用中ID が Bot 単位）変更で再取得。
 $effect(() => {
 	void $activeBot?.id;
 	void loadPersonas();
-	void loadMarketplace();
 });
 
-async function reloadAll() {
-	await loadPersonas();
-	await loadMarketplace();
+function openAdd() {
+	addOpen = true;
 }
-
 function openNew() {
 	editingPersona = null;
+	addOpen = false;
 	editOpen = true;
 }
 function openEdit(p: PersonaRecord) {
@@ -105,7 +89,7 @@ async function savePersona(payload: {
 		editOpen = false;
 		await loadPersonas();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
@@ -120,14 +104,14 @@ async function activate(id: number | null) {
 	try {
 		const res = await personaApi.activate(id);
 		pushToast(res.message ?? "適用しました。", "success");
-		await reloadAll();
+		await loadPersonas();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
 async function togglePublish(p: PersonaRecord) {
-	const willPublish = p.is_public !== 1;
+	const willPublish = !p.is_public;
 	const ok = await confirmDialog({
 		message: willPublish
 			? `ペルソナ「${p.name}」をマーケットプレイスに公開しますか？\n全ユーザーが内容を閲覧・インポートできるようになります。`
@@ -138,9 +122,9 @@ async function togglePublish(p: PersonaRecord) {
 	try {
 		const res = await personaApi.publish(p.id, willPublish);
 		pushToast(res.message ?? "更新しました。", "success");
-		await reloadAll();
+		await loadPersonas();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
@@ -153,22 +137,23 @@ async function deletePersona(p: PersonaRecord) {
 	if (!ok) return;
 	try {
 		await personaApi.delete(p.id);
-		await reloadAll();
+		await loadPersonas();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
 async function openPreview(m: PublicPersonaView) {
-	try {
-		const res = await personaApi.marketplaceDetail(m.id);
-		previewName = res.persona.name;
-		previewPrompt = res.persona.prompt;
-		previewId = res.persona.id;
-		previewOpen = true;
-	} catch (e) {
-		reportError(e);
-	}
+	await previewRequest.run(
+		() => personaApi.marketplaceDetail(m.id),
+		(res) => {
+			previewName = res.persona.name;
+			previewPrompt = res.persona.prompt;
+			previewId = res.persona.id;
+			previewOpen = true;
+		},
+		(e) => toastError(e),
+	);
 }
 
 async function importPersona(id: number) {
@@ -176,125 +161,139 @@ async function importPersona(id: number) {
 		const res = await personaApi.import(id);
 		pushToast(res.message ?? "インポートしました。", "success");
 		previewOpen = false;
+		addOpen = false;
 		await loadPersonas();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
+
+// ── 会話履歴クリア（旧 IntegratedOverlay の intClearHistory） ──
+async function clearHistory() {
+	const botId = $activeBot?.id;
+	if (!botId) return;
+	const ok = await confirmDialog({
+		message:
+			"このBotとの会話履歴をクリアしますか？\n次のメッセージから新しい会話になります（永続ログは保持され、検索・監査では引き続き利用できます）。",
+		danger: true,
+		confirmLabel: "クリア",
+	});
+	if (!ok) return;
+	try {
+		await integratedApi.clearHistory(botId);
+		pushToast("会話履歴をクリアしました。", "success");
+	} catch (e) {
+		toastError(e);
+	}
+}
+
+const loadPersonasRequest = componentAsyncState();
+const previewRequest = componentAsyncState();
 </script>
 
 <section class="tab-view">
-	<div class="view-actions-card card">
-		<div class="filters-group">
-			<span class="label-text">適用中: {activeName}</span>
-		</div>
-		<div class="personas-actions">
-			<Button variant="secondary" onclick={() => activate(null)}>デフォルトに戻す</Button>
-			<Button variant="primary" onclick={openNew}>＋ ペルソナ作成</Button>
-		</div>
-	</div>
-
 	<!-- マイペルソナ -->
 	<div class="card personas-card-spacer">
-		<div class="column-header">
+		<div class="column-header badge-right">
 			<h3><Icon name="theater_comedy" class="header-icon-symbol" />マイペルソナ</h3>
+			<div class="personas-actions">
+				<Button
+					variant="icon"
+					title="デフォルトに戻す"
+					aria-label="デフォルトに戻す"
+					onclick={() => activate(null)}
+				>
+					<Icon name="restart_alt" />
+				</Button>
+				<Button
+					variant="icon"
+					title="ペルソナを追加"
+					aria-label="ペルソナを追加"
+					onclick={openAdd}
+				>
+					<Icon name="add" />
+				</Button>
+			</div>
 		</div>
-		<p class="description-text">
-			作成したペルソナの一覧です。「適用」すると会話に反映されます。「公開」するとマーケットプレイスに掲載されます。
-		</p>
 		<div class="list-container personas-list">
 			{#if personas.length > 0}
 				{#each personas as p (p.id)}
-					<div class="card-item glass persona-item">
-						<div class="persona-item-head">
-							<div class="persona-item-title">
-								<span class="persona-name">{p.name}</span>
+					<div class="card-item glass persona-row">
+						<div class="persona-row-head">
+							<div class="entry-title">
+								<span class="entry-name">{p.name}</span>
 								{#if p.id === activePersonaId}
 									<Badge tone="status-sent">適用中</Badge>
-								{/if}
-								{#if p.is_public === 1}
+							{/if}
+								{#if p.is_public}
 									<Badge tone="status-pending">公開中</Badge>
-								{/if}
+							{/if}
 							</div>
-							<span class="persona-len">{p.prompt.length.toLocaleString()} 文字</span>
+							<span class="persona-row-meta">{p.prompt.length.toLocaleString()} 文字</span>
 						</div>
-						<div class="persona-preview">{p.prompt.slice(0, 120)}</div>
-						<div class="persona-item-actions">
+						<div class="persona-row-preview">{p.prompt.slice(0, 120)}</div>
+						<div class="persona-row-actions">
 							{#if p.id !== activePersonaId}
-								<button
-									type="button"
-									class="btn-mini"
+								<Button
+									variant="icon"
+									title="適用"
+									aria-label="適用"
 									onclick={() => activate(p.id)}
 								>
-									<Icon name="check" />適用
-								</button>
+									<Icon name="check" />
+								</Button>
 							{/if}
-							<button type="button" class="btn-mini" onclick={() => openEdit(p)}>
-								<Icon name="edit" />編集
-							</button>
-							<button type="button" class="btn-mini" onclick={() => togglePublish(p)}>
-								<Icon name={p.is_public === 1 ? "lock" : "public"} />
-								{p.is_public === 1 ? "非公開にする" : "公開する"}
-							</button>
-							<button
-								type="button"
-								class="btn-mini"
+							<Button
+								variant="icon"
+								title="編集"
+								aria-label="編集"
+								onclick={() => openEdit(p)}
+							>
+								<Icon name="edit" />
+							</Button>
+							<Button
+								variant="icon"
+								title={p.is_public ? "公開中（クリックで非公開にする）" : "非公開（クリックで公開する）"}
+								aria-label={p.is_public ? "公開中（クリックで非公開にする）" : "非公開（クリックで公開する）"}
+								onclick={() => togglePublish(p)}
+							>
+								<Icon name={p.is_public ? "public" : "lock"} />
+							</Button>
+							<Button
+								variant="icon"
+								class="persona-action-delete"
+								title="削除"
+								aria-label="削除"
 								onclick={() => deletePersona(p)}
 							>
-								<Icon name="delete" />削除
-							</button>
+								<Icon name="delete" />
+							</Button>
 						</div>
 					</div>
 				{/each}
 			{:else}
 				<EmptyState
 					icon="theater_comedy"
-					message="ペルソナが作成されていません。「＋ ペルソナ作成」から作成できます。"
+					message="ペルソナが作成されていません。右上の＋ボタンから作成、またはマーケットから追加できます。"
 				/>
 			{/if}
 		</div>
 	</div>
 
-	<!-- マーケットプレイス -->
-	<div class="card personas-card-spacer">
-		<div class="column-header badge-right">
-			<h3>
-				<Icon name="storefront" class="header-icon-symbol" />ペルソナ マーケットプレイス
-			</h3>
-			<span class="badge badge-accent">公開ペルソナ</span>
+	<!-- 危険な操作: 会話履歴のクリア（旧 統合管理 › Bot ヘルスの ⋮ メニュー） -->
+	{#if $activeBot}
+		<div class="card personas-card-spacer">
+			<div class="column-header badge-right">
+				<h3><Icon name="history" class="header-icon-symbol" />会話履歴のクリア</h3>
+			</div>
+			<p class="description-text">
+				このBotとのあなたの会話履歴をクリアし、次のメッセージから新しい会話にします。ペルソナを切り替えたあと、前の口調を引きずるときに使います。永続ログは保持され、検索・監査では引き続き利用できます。
+			</p>
+			<div class="personas-danger-actions">
+				<Button variant="danger" onclick={clearHistory}>会話履歴をクリア</Button>
+			</div>
 		</div>
-		<p class="description-text">
-			他のユーザーが公開しているペルソナです。インポートすると自分のペルソナとして独立コピーされます。
-		</p>
-		<div class="list-container personas-list">
-			{#if marketplace.length > 0}
-				{#each marketplace as m (m.id)}
-					<div class="card-item glass persona-item">
-						<div class="persona-item-head">
-							<span class="persona-name">{m.name}</span>
-							<span class="persona-len">
-								by {m.owner_username} ・ {m.prompt_length.toLocaleString()} 文字
-							</span>
-						</div>
-						<div class="persona-preview">{m.prompt_preview}</div>
-						<div class="persona-item-actions">
-							<button type="button" class="btn-mini" onclick={() => openPreview(m)}>
-								<Icon name="visibility" />全文表示
-							</button>
-							<button type="button" class="btn-mini" onclick={() => importPersona(m.id)}>
-								<Icon name="download" />インポート
-							</button>
-						</div>
-					</div>
-				{/each}
-			{:else}
-				<EmptyState
-					icon="storefront"
-					message="公開されているペルソナはまだありません。"
-				/>
-			{/if}
-		</div>
-	</div>
+	{/if}
 </section>
 
 <PersonaEditModal
@@ -302,6 +301,13 @@ async function importPersona(id: number) {
 	editing={editingPersona}
 	{maxLength}
 	onsave={savePersona}
+/>
+<PersonaAddModal
+	bind:open={addOpen}
+	closeOnEsc={!previewOpen}
+	oncreate={openNew}
+	onpreview={openPreview}
+	onimport={importPersona}
 />
 <PersonaPreviewModal
 	bind:open={previewOpen}
@@ -314,48 +320,39 @@ async function importPersona(id: number) {
 <style>
 	.personas-actions {
 		display: flex;
-		gap: 10px;
+		margin-left: auto;
+		gap: 8px;
 	}
 	.personas-card-spacer {
 		margin-top: 20px;
 	}
+	.personas-danger-actions {
+		margin-top: 12px;
+	}
 	.personas-list {
 		margin-top: 12px;
 	}
-	.persona-item {
-		flex-direction: column;
-		align-items: stretch;
-		gap: 8px;
-	}
-	.persona-item-head {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 8px;
-	}
-	.persona-item-title {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		flex-wrap: wrap;
-	}
-	.persona-name {
-		font-weight: 600;
-	}
-	.persona-len {
-		font-size: 0.75rem;
+	.persona-row-actions :global(.btn-icon) {
+		border-color: transparent;
 		color: var(--color-zinc-muted);
-		white-space: nowrap;
+		transition: color 0.18s ease;
 	}
-	.persona-preview {
-		font-size: 0.82rem;
-		color: var(--color-zinc-muted);
-		line-height: 1.5;
-		word-break: break-word;
+	.persona-row-actions :global(.btn-icon:hover) {
+		background-color: transparent;
+		color: var(--text-primary);
 	}
-	.persona-item-actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
+	.persona-row-actions :global(.btn-icon .material-symbols-outlined) {
+		font-size: 16px;
+	}
+	.persona-row-actions :global(.btn-icon.persona-action-delete:hover) {
+		color: var(--color-error);
+	}
+	/* スマホでは .card-item が左右の余白を 0 にする一方、margin: 0 -12px は残るため
+	   行の中身が画面端に付く。左右の余白を戻す。 */
+	@media (max-width: 768px) {
+		.persona-row {
+			padding-left: 12px;
+			padding-right: 12px;
+		}
 	}
 </style>

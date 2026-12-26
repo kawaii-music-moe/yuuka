@@ -3,12 +3,13 @@
 // 開くたびに対象アカウントの利用可能カレンダーを取得し、現在の同期対象を初期選択にする。
 // 保存は onsave コールバックで親に委譲（親が API を叩き再取得する）。
 
-import { ApiError } from "$lib/api/client";
+import { errorMessage } from "$lib/api/client";
 import { integratedApi } from "$lib/api/services";
 import type {
 	GoogleCalendarView,
 	IntegratedGoogleAccountView,
 } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { Button, Checkbox, Modal } from "$lib/components/ui";
 
 interface Props {
@@ -25,8 +26,12 @@ let available = $state<GoogleCalendarView[]>([]);
 let selected = $state<Set<string>>(new Set());
 
 const label = $derived(
-	account ? `アカウント: ${account.email || "#" + account.id}` : "",
+	account ? `アカウント: ${account.email || `#${account.id}`}` : "",
 );
+
+const request = componentAsyncState((value) => {
+	loading = value;
+});
 
 // 開くたびに最新アカウントで一覧を取得し初期選択を反映（旧 openModal 直後の fetch）。
 $effect(() => {
@@ -35,18 +40,18 @@ $effect(() => {
 });
 
 async function loadCalendars(acct: IntegratedGoogleAccountView) {
-	loading = true;
 	errorMsg = "";
 	available = [];
 	selected = new Set(acct.calendars ?? []);
-	try {
-		const res = await integratedApi.googleAccountCalendars(acct.id);
-		available = res.calendars ?? [];
-	} catch {
-		available = [];
-	} finally {
-		loading = false;
-	}
+	await request.run(
+		() => integratedApi.googleAccountCalendars(acct.id),
+		(res) => {
+			available = res.calendars ?? [];
+		},
+		() => {
+			available = [];
+		},
+	);
 }
 
 function toggle(id: string, checked: boolean) {
@@ -62,7 +67,7 @@ function save() {
 	try {
 		onsave({ accountId: account.id, calendars: [...selected] });
 	} catch (e) {
-		errorMsg = e instanceof ApiError ? e.message : "保存に失敗しました。";
+		errorMsg = errorMessage(e, "保存に失敗しました。");
 	}
 }
 </script>

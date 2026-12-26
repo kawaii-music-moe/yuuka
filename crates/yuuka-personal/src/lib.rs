@@ -16,6 +16,7 @@ pub mod cron;
 pub mod dto;
 pub mod repo;
 pub mod routes;
+pub mod service;
 pub mod tools;
 
 pub use routes::routes;
@@ -44,71 +45,24 @@ pub fn export_bindings(base_dir: &Path) -> Result<(), ts_rs::ExportError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-    use yuuka_core::{AuthError, BotId, UserId, UserScope};
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
+
+    use axum::http::StatusCode;
+    use yuuka_core::{BotId, UserId, UserScope};
+
+    use yuuka_web::test_support::{with_bot_query, TEST_BOT_ID};
+    use yuuka_web::{AppState, Db, WebConfig};
 
     use crate::dto::NewContact;
     use crate::repo::{ClipboardRepo, ContactRepo, ContextNoteRepo};
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    // Node migrations.ts の contacts DDL + v3 で後付けされる bot_id 列を反映。
-    const CONTACTS_DDL: &str = "CREATE TABLE contacts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL DEFAULT 'system_default',
-        name TEXT NOT NULL,
-        birthday TEXT,
-        relationship TEXT,
-        contact_info TEXT,
-        notes TEXT,
-        tags TEXT NOT NULL DEFAULT '[]',
-        birthday_reminded_year INTEGER,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );";
-
-    // V17__baseline.sql の clipboard_entries を反映（bot_id は後付け列・default system_default）。
-    const CLIPBOARD_DDL: &str = "CREATE TABLE clipboard_entries (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        content TEXT NOT NULL,
-        expires_at TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        bot_id TEXT NOT NULL DEFAULT 'system_default'
-    );";
-
-    // V17__baseline.sql の context_notes を反映（PK(user_id, bot_id)・upsert 対象）。
-    const CONTEXT_NOTES_DDL: &str = "CREATE TABLE context_notes (
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL DEFAULT 'system_default',
-        content TEXT NOT NULL DEFAULT '',
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        PRIMARY KEY (user_id, bot_id)
-    );";
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_personal_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed db");
-            conn.execute_batch(CONTACTS_DDL).expect("create contacts");
-            conn.execute_batch(CLIPBOARD_DDL).expect("create clipboard");
-            conn.execute_batch(CONTEXT_NOTES_DDL)
-                .expect("create context_notes");
-        }
-        Db::open(&path).expect("open db")
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&[
+            "u", "userA", "userB", "cbUser", "cnA", "cnB", "cn", "cbA", "cbB", "intruder",
+        ]);
+        db
     }
 
     fn scope(user: &str) -> UserScope {
@@ -209,67 +163,30 @@ mod tests {
         assert_eq!(orig.name, "Carol");
     }
 
-    struct FakeAuth {
-        user: SessionUser,
-    }
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| self.user.clone()))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    fn app() -> axum::Router {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                discord_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
-        let state = AppState::new(auth, WebConfig::default(), seed_db());
-        super::routes().with_state(state)
+    async fn app() -> TestApp {
+        let auth = FakeAuth::default().into_backend();
+        let db = seed_db();
+        yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db)
     }
 
     #[tokio::test]
     async fn route_save_then_list() {
-        let app = app();
+        let app = app().await;
         let save = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/contacts/save")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"name":"Dave","tags":["gym"],"birthday":"1990-01-02"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(save.status(), StatusCode::OK);
+            .post("/api/contacts/save")
+            .json(r#"{"name":"Dave","tags":["gym"],"birthday":"1990-01-02"}"#)
+            .await;
+        assert_eq!(save.status, StatusCode::OK);
 
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/contacts")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/contacts").await;
+        assert_eq!(list.status, StatusCode::OK);
+        let j = list.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["contacts"][0]["name"], serde_json::json!("Dave"));
         assert_eq!(j["contacts"][0]["tags"][0], serde_json::json!("gym"));
@@ -286,32 +203,11 @@ mod tests {
     #[tokio::test]
     async fn route_save_rejects_bad_birthday() {
         let resp = app()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/contacts/save")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"name":"Eve","birthday":"not-a-date"}"#))
-                    .unwrap(),
-            )
             .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    }
-
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/contacts")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+            .post("/api/contacts/save")
+            .json(r#"{"name":"Eve","birthday":"not-a-date"}"#)
+            .await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
     }
 
     /// wire 契約の直接凍結: `contactInfo` は camelCase で受理し、snake_case は拾わない。
@@ -331,28 +227,14 @@ mod tests {
     /// camelCase 受理により、同値を送る update で連絡先情報が保持されることを凍結する。
     #[tokio::test]
     async fn route_save_update_preserves_contact_info() {
-        let app = app();
+        let app = app().await;
         // 新規作成（contactInfo つき）。
         let create = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/contacts/save")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"name":"Frank","contactInfo":"frank@example.com"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(create.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(create.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/contacts/save")
+            .json(r#"{"name":"Frank","contactInfo":"frank@example.com"}"#)
+            .await;
+        assert_eq!(create.status, StatusCode::OK);
+        let j = create.json();
         assert_eq!(
             j["contact"]["contact_info"],
             serde_json::json!("frank@example.com")
@@ -361,24 +243,13 @@ mod tests {
 
         // 同じ contactInfo を送って update → 保持される（NULL 消去しない）。
         let update = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/contacts/save")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(
-                        r#"{{"id":{id},"name":"Frank R.","contactInfo":"frank@example.com"}}"#
-                    )))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(update.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(update.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/contacts/save")
+            .json(format!(
+                r#"{{"id":{id},"name":"Frank R.","contactInfo":"frank@example.com"}}"#
+            ))
+            .await;
+        assert_eq!(update.status, StatusCode::OK);
+        let j = update.json();
         assert_eq!(
             j["contact"]["contact_info"],
             serde_json::json!("frank@example.com")
@@ -480,24 +351,11 @@ mod tests {
 
     #[tokio::test]
     async fn route_context_note_roundtrip() {
-        let app = app();
+        let app = app().await;
         // 初期は空・max_length 同梱。
-        let get0 = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/context-note")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(get0.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(get0.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let get0 = app.get("/api/context-note").await;
+        assert_eq!(get0.status, StatusCode::OK);
+        let j = get0.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["content"], serde_json::json!(""));
         assert_eq!(j["updated_at"], serde_json::Value::Null);
@@ -505,35 +363,14 @@ mod tests {
 
         // 保存。
         let post = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/context-note")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"content":"覚えておいてね"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(post.status(), StatusCode::OK);
+            .post("/api/context-note")
+            .json(r#"{"content":"覚えておいてね"}"#)
+            .await;
+        assert_eq!(post.status, StatusCode::OK);
 
         // 再取得で保存内容が返る。
-        let get1 = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/context-note")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let bytes = axum::body::to_bytes(get1.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let get1 = app.get("/api/context-note").await;
+        let j = get1.json();
         assert_eq!(j["content"], serde_json::json!("覚えておいてね"));
         assert!(j["updated_at"].is_string());
     }
@@ -543,23 +380,9 @@ mod tests {
         // 上限（10,000 文字）超で 400 + Node 同一メッセージ（3 桁区切り）。
         let over = "あ".repeat(10_001);
         let body = serde_json::json!({ "content": over }).to_string();
-        let resp = app()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/context-note")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let resp = app().await.post("/api/context-note").json(body).await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
+        let j = resp.json();
         assert_eq!(j["success"], serde_json::json!(false));
         assert_eq!(
             j["message"],
@@ -571,37 +394,13 @@ mod tests {
     async fn route_clipboard_delete_missing_is_200_false() {
         // Node parity: 該当無でも 200 + {success:false, message}。
         let resp = app()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/clipboard/delete")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"id":99999}"#))
-                    .unwrap(),
-            )
             .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/clipboard/delete")
+            .json(r#"{"id":99999}"#)
+            .await;
+        assert_eq!(resp.status, StatusCode::OK);
+        let j = resp.json();
         assert_eq!(j["success"], serde_json::json!(false));
         assert_eq!(j["message"], serde_json::json!("メモが見つかりません。"));
-    }
-
-    #[tokio::test]
-    async fn route_clipboard_requires_auth() {
-        let resp = app()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/clipboard")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 }

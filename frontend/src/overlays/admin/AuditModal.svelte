@@ -2,12 +2,13 @@
 // 監査ログ全件モーダル（旧 modal-audit + fetchAdminAuditLogsModal + prev/next/filter）。
 // action フィルタ + offset ページングを自前 state で持ち、開くたび / ページ・フィルタ変更で再取得。
 
-import { ApiError } from "$lib/api/client";
+import { untrack } from "svelte";
 import { adminApi } from "$lib/api/services";
 import type { AuditLogEntry } from "$lib/api/types";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { Button, Modal } from "$lib/components/ui";
-import { pushToast } from "$lib/stores/toast";
-import { maskDiscordId } from "./adminUtils";
+import { toastError } from "$lib/stores/toast";
+import AuditLogTable from "./AuditLogTable.svelte";
 
 interface Props {
 	open?: boolean;
@@ -31,30 +32,38 @@ const pageInfo = $derived(
 );
 
 // 開くたびに（現在のフィルタ入力を確定して）1ページ目から取得。
+// 依存は open だけにする。load() は page / action を同期で読むため、そのままだと
+// 「次へ」で page を変えるたびにこの effect が走り直して 1 ページ目へ戻ってしまう
+// （フィルタ欄への入力でも再取得されてしまう）。
 $effect(() => {
 	if (!open) return;
-	action = filterInput.trim();
-	page = 0;
-	void load();
+	untrack(() => {
+		action = filterInput.trim();
+		page = 0;
+		void load();
+	});
 });
 
+const request = componentAsyncState();
+
 async function load() {
-	try {
-		const res = await adminApi.auditLogs({
-			limit: PAGE_SIZE,
-			offset: page * PAGE_SIZE,
-			action: action || undefined,
-		});
-		logs = res.logs ?? [];
-		total = typeof res.total === "number" ? res.total : 0;
-	} catch (e) {
-		pushToast(
-			e instanceof ApiError ? e.message : "監査ログの取得に失敗しました",
-			"error",
-		);
-		logs = [];
-		total = 0;
-	}
+	await request.run(
+		() =>
+			adminApi.auditLogs({
+				limit: PAGE_SIZE,
+				offset: page * PAGE_SIZE,
+				action: action || undefined,
+			}),
+		(res) => {
+			logs = res.logs ?? [];
+			total = typeof res.total === "number" ? res.total : 0;
+		},
+		(e) => {
+			toastError(e, "監査ログの取得に失敗しました");
+			logs = [];
+			total = 0;
+		},
+	);
 }
 
 function applyFilter(e: SubmitEvent) {
@@ -87,34 +96,7 @@ function next() {
 		/>
 		<Button variant="secondary" type="submit">絞り込み</Button>
 	</form>
-	<div class="table-responsive">
-		<table class="expense-table audit-table">
-			<thead>
-				<tr>
-					<th class="admin-table-th">日時</th>
-					<th class="admin-table-th">ユーザー</th>
-					<th class="admin-table-th">Action</th>
-					<th class="admin-table-th">対象</th>
-					<th class="admin-table-th">詳細</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#if logs.length === 0}
-					<tr><td colspan="5" class="audit-empty">監査ログはありません。</td></tr>
-				{:else}
-					{#each logs as log (log.id)}
-						<tr>
-							<td class="admin-table-td audit-date">{log.created_at}</td>
-							<td class="admin-table-td admin-discord-id">{maskDiscordId(log.user_id)}</td>
-							<td class="admin-table-td audit-action">{log.action}</td>
-							<td class="admin-table-td audit-muted">{log.target || "—"}</td>
-							<td class="admin-table-td audit-muted">{log.detail || "—"}</td>
-						</tr>
-					{/each}
-				{/if}
-			</tbody>
-		</table>
-	</div>
+	<AuditLogTable {logs} />
 	<div class="audit-pager">
 		<span class="description-text audit-page-info">{pageInfo}</span>
 		<div class="audit-pager-btns">
@@ -136,28 +118,6 @@ function next() {
 	.audit-filter-input {
 		flex-grow: 1;
 		font-family: var(--font-family-mono);
-	}
-	.audit-table {
-		width: 100%;
-	}
-	.audit-empty {
-		text-align: center;
-		padding: 20px;
-		color: var(--color-zinc-muted);
-		font-size: 0.8rem;
-	}
-	.audit-date {
-		font-size: 0.78rem;
-		white-space: nowrap;
-		color: var(--color-zinc-muted);
-	}
-	.audit-action {
-		font-family: var(--font-family-mono);
-		font-size: 0.78rem;
-	}
-	.audit-muted {
-		font-size: 0.78rem;
-		color: var(--color-zinc-muted);
 	}
 	.audit-pager {
 		display: flex;

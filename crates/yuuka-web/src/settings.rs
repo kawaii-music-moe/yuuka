@@ -4,30 +4,55 @@
 //! `system_settings` の値を優先**し、無ければ config（env）へフォールバックする
 //! （`getSystemSetting(key) || config.X`）。この precedence を Rust 両ルートで共有するためのヘルパ。
 
-use rusqlite::{params, OptionalExtension};
-use yuuka_db::map_sqlite;
+use rusqlite::params;
+use yuuka_core::DbError;
+use yuuka_db::{map_sqlite, query_opt};
 
 use crate::state::{AppState, Db};
+
+/// `system_settings` の 1 値を読む（未登録は `None`）。
+///
+/// # Errors
+/// クエリ失敗時 [`DbError`]。既定値で続けてよいところでは [`get_system_setting`] を使う。
+pub async fn read_system_setting(db: &Db, key: &str) -> Result<Option<String>, DbError> {
+    let key = key.to_owned();
+    db.read
+        .read(move |conn| {
+            query_opt(
+                conn,
+                "SELECT value FROM system_settings WHERE key = ?1",
+                params![key],
+                |r| r.get::<_, String>(0),
+            )
+        })
+        .await
+}
+
+/// `system_settings` を upsert する（Node `setSystemSetting`＝`INSERT OR REPLACE`）。
+///
+/// # Errors
+/// 書き込み失敗時 [`DbError`]。
+pub async fn write_system_setting(db: &Db, key: &str, value: &str) -> Result<(), DbError> {
+    let (key, value) = (key.to_owned(), value.to_owned());
+    db.writer
+        .transaction(move |tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO system_settings (key, value, updated_at) \
+                 VALUES (?1, ?2, datetime('now', 'localtime'))",
+                params![key, value],
+            )
+            .map_err(map_sqlite)?;
+            Ok(())
+        })
+        .await
+}
 
 /// `system_settings` から `key` の値を読む（Node `getSystemSetting`・**fail-safe**）。
 ///
 /// 行なし・クエリ失敗はいずれも `None`（既定へフォールバック・エラーは握って warn に残す。Node の
 /// try/catch → defaultValue と同じく本処理を落とさない）。
 pub async fn get_system_setting(db: &Db, key: &str) -> Option<String> {
-    let key = key.to_owned();
-    match db
-        .read
-        .read(move |conn| {
-            conn.query_row(
-                "SELECT value FROM system_settings WHERE key = ?1",
-                params![key],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(map_sqlite)
-        })
-        .await
-    {
+    match read_system_setting(db, key).await {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!(error = %e, "system_settings 読み取りに失敗（既定値へフォールバック）");
@@ -55,7 +80,7 @@ pub async fn public_legal_urls(state: &AppState) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{get_system_setting, public_legal_urls};
+    use super::{get_system_setting, public_legal_urls, read_system_setting, write_system_setting};
     use crate::state::{AppState, Db};
     use crate::{AuthBackend, WebConfig};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -135,5 +160,18 @@ mod tests {
     async fn missing_key_is_none() {
         let db = db_with_setting(&[]);
         assert_eq!(get_system_setting(&db, "privacy_policy_url").await, None);
+    }
+
+    #[tokio::test]
+    async fn written_setting_is_read_back_and_overwritten() {
+        let db = db_with_setting(&[]);
+        let read = || read_system_setting(&db, "privacy_policy_url");
+        assert_eq!(read().await.unwrap(), None);
+        for url in ["https://example.com/p", "/relative"] {
+            write_system_setting(&db, "privacy_policy_url", url)
+                .await
+                .unwrap();
+            assert_eq!(read().await.unwrap().as_deref(), Some(url));
+        }
     }
 }

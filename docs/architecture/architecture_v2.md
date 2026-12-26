@@ -13,7 +13,7 @@
 > | 実装（バックエンド） | `crates/`（Rust workspace。クレート一覧は [Cargo.toml](../../Cargo.toml) の `[workspace] members`、全体像は [project_overview.md](../project_overview.md)） |
 > | DB スキーマ | `crates/yuuka-db/migrations/`（`V17__baseline.sql`＝Node 版最終スキーマ〔本書の v16 より新しい v17〕を冪等に作成し、`V18`〜`V22` を前方専用で追加。`refinery` で適用） |
 > | フロントとの型の共有 | `crates/yuuka-types` の DTO を `cargo run -p xtask -- gen-types` で `frontend/src/lib/api/generated/` へ生成 |
-> | 管理画面 / PWA | `frontend/`（Svelte 5 + Vite）/ `client/pwa/`（Vue 3 + Vite。[README](../../client/pwa/README.md)） |
+> | 管理画面 / PWA | `frontend/`（Svelte 5 + Vite）/ `clients/pwa/`（Vue 3 + Vite。[README](../../clients/pwa/README.md)） |
 > | セットアップ・運用 | [docs/guide/setup.md](../guide/setup.md) / [features.md](../guide/features.md) / [deployment.md](../guide/deployment.md) |
 > | 機能仕様 | [docs/spec/](../spec/discordbot_spec.md) |
 > | Rust 移行の経緯・現況 | [docs/rust-rewrite/](../rust-rewrite/README.md)（[remaining-work.md](../rust-rewrite/remaining-work.md)） |
@@ -113,7 +113,7 @@ export interface SessionUser { discordId: string; username: string; role: "user"
 | audit_logs | user_id | action, target, detail（PW本体は記録禁止） |
 | invite_codes / system_settings | 既存どおり |
 
-**シナプス認知アーキテクチャ（v10。設計: docs/design/synapse_cognitive_architecture.md・architecture_renewal_v3.md。詳細は §13）**。すべて `user_id`（汎用モードは `bot_id × guild_id` も）でスコープし、`message_logs` と同一 .db。**書き手は Node のみ**（Rust エンジンは read-only 参照）:
+**シナプス認知アーキテクチャ（v10。設計背景は旧資料 `docs/design/synapse_cognitive_architecture.md` 等を参照。詳細は §13）**。すべて `user_id`（汎用モードは `bot_id × guild_id` も）でスコープし、`message_logs` と同一 .db。**書き手は Node のみ**（Rust エンジンは read-only 参照）:
 
 | テーブル | キー/スコープ | 用途 |
 |---|---|---|
@@ -246,7 +246,7 @@ v2=初版全面再構築 / v3=ユーザーデータ各表へ bot_id 付与（`mi
 
 ## 13. シナプス認知アーキテクチャ（schema v10 / R0・R1 実装済み）
 
-設計思想は [`docs/design/synapse_cognitive_architecture.md`](../design/synapse_cognitive_architecture.md)（why/what）、システム実装面は [`docs/design/architecture_renewal_v3.md`](../design/architecture_renewal_v3.md)（how/topology）。本節は**実装済み部分（R0/R1）**を実装規範へ昇格したもの。R2（2nd Hop 勝率提示）・R3（ローカル SLM ハイブリッド）・R4（投機/キャッシュ）は未実装の将来フェーズ。
+設計思想は [`docs/design/synapse_cognitive_architecture.md`](../design/synapse_cognitive_architecture.md) を参照。旧Node構成の詳細提案書は整理済み。本節は当時の実装済み部分（R0/R1）を記録した履歴です。現在の実装・機能状況は Rust の `crates/yuuka-synapse` と `crates/yuuka-orchestrator` を参照してください。
 
 ### 13.1 構成（プロセス分離）
 - **Node オーケストレータ（既存）**: Discord I/O・ツール dispatch・Gemini 本推論＋ペルソナ・**SQLite の唯一の書き手**。

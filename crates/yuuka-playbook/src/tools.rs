@@ -15,9 +15,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use yuuka_core::tool::FunctionDeclaration;
-use yuuka_core::{
-    ActionRecorder, DbError, Tool, ToolContext, ToolError, ToolName, ToolOutcome, UserScope,
-};
+use yuuka_core::tool_args::{arg_str, exec_err, fail_payload, ok_payload, scope_of};
+use yuuka_core::{ActionRecorder, Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::Db;
 
 use crate::dto::NewPlaybook;
@@ -61,38 +60,6 @@ pub fn tools(
 
 // ─── 共通ヘルパ ───────────────────────────────────────────────────────────────
 
-/// `{success:true, message, ...extra}`（Node `ok(msg, extra)`）。
-fn ok_payload(message: impl Into<String>, extra: Value) -> Value {
-    let mut obj = serde_json::Map::new();
-    obj.insert("success".to_owned(), Value::Bool(true));
-    obj.insert("message".to_owned(), Value::String(message.into()));
-    if let Value::Object(map) = extra {
-        for (k, v) in map {
-            obj.insert(k, v);
-        }
-    }
-    Value::Object(obj)
-}
-
-/// `{success:false, message}`（Node `fail(msg)`）。実行エラーではなく「妥当だが失敗」な結果。
-fn fail_payload(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-/// ctx からデータ分離スコープを組む。
-fn scope_of(ctx: &ToolContext) -> UserScope {
-    UserScope::new(ctx.user_id.clone(), ctx.bot_id.clone())
-}
-
-/// `String(args[key] ?? "").trim()`（trim 後空なら None）。
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
 /// `Array.isArray(x) ? x.map(String) : []`（文字列要素はそのまま、他は JSON 表現へ）。
 fn arg_string_array(args: &Value, key: &str) -> Vec<String> {
     match args.get(key) {
@@ -106,11 +73,6 @@ fn arg_string_array(args: &Value, key: &str) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
-}
-
-/// DbError をツール実行エラーへ（握り潰さず Gemini へ `{success:false}` として返る・§8.4）。
-fn exec_err(e: DbError) -> ToolError {
-    ToolError::Execution(e.to_string())
 }
 
 // ─── savePlaybook ────────────────────────────────────────────────────────────
@@ -377,57 +339,27 @@ impl Tool for GetRecentActionHistoryTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use rusqlite::Connection;
+    use yuuka_test_support::{find_tool as find, TestDb};
+
     use yuuka_core::{BotId, UserId};
 
     use super::*;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    const PLAYBOOKS_DDL: &str = "CREATE TABLE playbooks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL DEFAULT 'system_default',
-        name TEXT NOT NULL,
-        title TEXT NOT NULL,
-        keywords TEXT DEFAULT '[]',
-        description TEXT DEFAULT '',
-        steps TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        UNIQUE(user_id, bot_id, name)
-    );";
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_playbook_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(PLAYBOOKS_DDL).unwrap();
-        }
-        Db::open(&path).unwrap()
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&["userA", "userB"]);
+        db
     }
 
     fn ctx() -> ToolContext {
         ToolContext::new(BotId::system_default(), UserId::new("userA"))
     }
 
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
-    }
-
     #[tokio::test]
     async fn save_find_run_delete_roundtrip() {
         let db = seed_db();
-        let tools = tools(db, None).unwrap();
+        let tools = tools(db.db(), None).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -504,7 +436,7 @@ mod tests {
     #[tokio::test]
     async fn save_validates_required_fields() {
         let db = seed_db();
-        let tools = tools(db, None).unwrap();
+        let tools = tools(db.db(), None).unwrap();
         let save = find(&tools, "savePlaybook");
 
         // title 欠落 → fail。
@@ -525,7 +457,7 @@ mod tests {
     #[tokio::test]
     async fn find_empty_reports_message() {
         let db = seed_db();
-        let tools = tools(db, None).unwrap();
+        let tools = tools(db.db(), None).unwrap();
         let list = find(&tools, "findPlaybooks");
 
         // 無し・query 無し。
@@ -546,7 +478,7 @@ mod tests {
     #[tokio::test]
     async fn scope_isolation_across_users() {
         let db = seed_db();
-        let tools = tools(db, None).unwrap();
+        let tools = tools(db.db(), None).unwrap();
         let save = find(&tools, "savePlaybook");
         let list = find(&tools, "findPlaybooks");
 
@@ -564,7 +496,7 @@ mod tests {
     async fn recent_action_history_reads_recorder() {
         let db = seed_db();
         let recorder = Arc::new(ActionRecorder::new());
-        let tools = tools(db, Some(Arc::clone(&recorder))).unwrap();
+        let tools = tools(db.db(), Some(Arc::clone(&recorder))).unwrap();
         let hist = find(&tools, "getRecentActionHistory");
 
         // 記録が無ければ「履歴なし」分岐（count 0・案内文）。
@@ -596,7 +528,7 @@ mod tests {
     #[tokio::test]
     async fn recent_action_history_empty_without_recorder() {
         let db = seed_db();
-        let tools = tools(db, None).unwrap();
+        let tools = tools(db.db(), None).unwrap();
         let hist = find(&tools, "getRecentActionHistory");
         let out = hist.call(&ctx(), json!({})).await.unwrap();
         assert_eq!(out.payload["success"], true);

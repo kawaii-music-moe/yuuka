@@ -7,11 +7,15 @@
 
 use rusqlite::{params, Row};
 use yuuka_core::scope::ScopedRepo;
-use yuuka_core::{DbError, UserScope};
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_core::{DbError, LimitedItem, Limits, UserScope};
+use yuuka_db::limits::ensure_can_add;
+use yuuka_db::{
+    execute_changed, map_sqlite, query_all, query_opt, scope_keys, ReadPool, WriterHandle,
+};
 use yuuka_web::Db;
 
 use crate::dto::{NewReminder, Reminder};
+use crate::notify_target::UserNotifyTarget;
 
 /// 返却列（クリーンビュー・内部列 user_id/bot_id は含めない）。
 const REMINDER_COLUMNS: &str = "id, message, trigger_at, repeat_rule, target_type, target_id, \
@@ -21,6 +25,7 @@ const REMINDER_COLUMNS: &str = "id, message, trigger_at, repeat_rule, target_typ
 pub struct ReminderRepo<'a> {
     pub(crate) read: &'a ReadPool,
     pub(crate) writer: &'a WriterHandle,
+    limits: Limits,
 }
 
 impl ScopedRepo for ReminderRepo<'_> {}
@@ -32,6 +37,7 @@ impl<'a> ReminderRepo<'a> {
         Self {
             read: &db.read,
             writer: &db.writer,
+            limits: db.limits,
         }
     }
 
@@ -64,15 +70,7 @@ impl<'a> ReminderRepo<'a> {
                          ORDER BY trigger_at ASC, id ASC"
                     )
                 };
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], row_to_reminder)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid], row_to_reminder)
             })
             .await
     }
@@ -89,37 +87,50 @@ impl<'a> ReminderRepo<'a> {
                     "SELECT {REMINDER_COLUMNS} FROM reminders \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, uid, bid], row_to_reminder)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, uid, bid], row_to_reminder)
             })
             .await
     }
 
     /// リマインドを作成し、作成後の行を返す。
     ///
-    /// `target_type` 未指定は `"dm"`、`source` は `"manual"` 固定（Web UI 由来）。
-    /// trigger_at は [`crate::datetime::to_db_datetime`] で DB 形式へ正規化する（**B4**: Node
+    /// `target_type` が `"dm"`/`"channel"` でなければ（未指定含む）ユーザー設定の既定送信先
+    /// （users.notify_target_*）を保存する。`target_id` は明示値を優先し、無ければ既定送信先の ID
+    /// （現行 `reminderFunctions.ts` / `reminderRoutes.ts` の送信先解決）。`source` は `"manual"` 固定。
+    /// trigger_at は [`yuuka_core::datetime::input_to_db_local`] で DB 形式へ正規化する（**B4**: Node
     /// `reminderRepo.add` と同位置。LLM/Web の `T` 区切り ISO を空白区切りへ揃え cron の字句比較を
-    /// 正す）。cron 検証・過去日時補正・既定送信先解決は deferred。
+    /// 正す）。
+    /// cron 検証と過去日時の保護は addReminder ツール側で行う。
+    ///
+    /// 利用者ごとの上限（件数・繰り返しの最短間隔）はここで確かめる。支払い予定の通知や Webhook 受信で
+    /// 自動的に作られるリマインドは別の経路で入り、断らない（黙って通知が来なくなるため）が、件数には数える。
     ///
     /// # Errors
-    /// 挿入失敗・作成後の取得失敗時 [`DbError`]。
+    /// 上限に当たったら [`DbError::LimitReached`]、既定送信先の取得・挿入・作成後の取得失敗時 [`DbError`]。
     pub async fn add(&self, scope: &UserScope, input: NewReminder) -> Result<Reminder, DbError> {
         let (uid, bid) = scope_keys(scope);
         // trigger_at を DB 形式へ正規化（正規化不能な想定外入力は原文維持＝非破壊）。
-        let trigger_at = crate::datetime::normalize_or_keep(&input.trigger_at);
+        let trigger_at = yuuka_core::datetime::input_to_db_local(&input.trigger_at)
+            .unwrap_or_else(|| input.trigger_at.clone());
+        let limits = self.limits;
+        if let Some(rule) = &input.repeat_rule {
+            limits.check_interval(rule)?;
+        }
         let id = self
             .writer
             .transaction(move |tx| {
-                let target_type = match input.target_type.as_deref() {
-                    Some("channel") => "channel",
-                    _ => "dm",
+                ensure_can_add(tx, &limits, LimitedItem::Reminder, &uid)?;
+                let (target_type, target_id) = match input.target_type.as_deref() {
+                    Some("channel") => ("channel", input.target_id),
+                    Some("dm") => ("dm", input.target_id),
+                    Some("web") => ("web", None),
+                    Some("device") => ("device", input.target_id),
+                    _ => match crate::notify_target::query(tx, &uid)? {
+                        UserNotifyTarget::Channel(id) => ("channel", input.target_id.or(Some(id))),
+                        UserNotifyTarget::Dm => ("dm", input.target_id),
+                        UserNotifyTarget::Web => ("web", None),
+                        UserNotifyTarget::Device(id) => ("device", Some(id.to_string())),
+                    },
                 };
                 tx.execute(
                     "INSERT INTO reminders \
@@ -134,7 +145,7 @@ impl<'a> ReminderRepo<'a> {
                         trigger_at,
                         input.repeat_rule,
                         target_type,
-                        input.target_id,
+                        target_id,
                     ],
                 )
                 .map_err(map_sqlite)?;
@@ -158,14 +169,12 @@ impl<'a> ReminderRepo<'a> {
         let changed = self
             .writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "UPDATE reminders SET status = 'cancelled' \
+                execute_changed(
+                    tx,
+                    "UPDATE reminders SET status = 'cancelled' \
                          WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3 AND status = 'pending'",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![id, uid, bid],
+                )
             })
             .await?;
         if changed {
@@ -183,24 +192,14 @@ impl<'a> ReminderRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM reminders WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(
+                    tx,
+                    "DELETE FROM reminders WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
+                    params![id, uid, bid],
+                )
             })
             .await
     }
-}
-
-/// スコープから所有 String キーを取り出す（`spawn_blocking` の `'static` クロージャ用）。
-fn scope_keys(scope: &UserScope) -> (String, String) {
-    (
-        scope.user_id().as_str().to_owned(),
-        scope.bot_id().as_str().to_owned(),
-    )
 }
 
 /// SQLite 行を [`Reminder`] へ変換する。

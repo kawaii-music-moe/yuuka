@@ -5,15 +5,28 @@
 //! が共有する。DB 効果は常に完全に働き、外部 HTTP はポート越しに [`NullGoogleOAuth`]/[`NullCalendar`]/
 //! [`NullBackup`] へ縮退する。DAG: `google → web, db, core`。
 
+mod account_cache;
 pub mod backup;
+pub mod bot_package;
+mod drive;
+pub mod gmail;
 pub mod http;
 pub mod ports;
+pub mod reauth;
 pub mod repo;
 
-pub use backup::{read_backup_config, touch_backup_last_run, BackupConfig, GoogleBackupClient};
+pub use backup::{
+    export_user_database, export_user_database_with_media_dir, exported_timeline_media,
+    read_backup_config, BackupConfig, GoogleBackupClient,
+};
+pub use gmail::{GmailError, GmailPort, NullGmail};
 pub use http::GoogleHttpClient;
 pub use ports::{
-    BackupPort, CalendarPort, CalendarSummary, GoogleError, GoogleOAuthPort, GoogleTokens,
-    NullBackup, NullCalendar, NullGoogleOAuth, OAuthStateStore,
+    BackupOutcome, BackupPort, BackupReport, CalendarEventsPort, CalendarPort, CalendarSummary,
+    GoogleError, GoogleEvent, GoogleEventInput, GoogleOAuthPort, GoogleProfile, GoogleTokens,
+    LinkedGoogleAccount, NullBackup, NullCalendar, NullCalendarEvents, NullGoogleOAuth,
+    OAuthRequest, OAuthStateStore,
 };
-pub use repo::{AccountOwner, BotGoogleMode, GoogleAccountSafe, PrimaryAccount};
+pub use repo::{
+    AccountOwner, BotGoogleMode, ExplicitBotAccount, GoogleAccountSafe, PrimaryAccount,
+};

@@ -1,149 +1,99 @@
 <script lang="ts">
-// 利用規約（旧 index.html #terms-overlay）。公開ルート・API 不要。
+// 利用規約のテンプレート。公開ルート（未ログインで開ける）。
 
-import { Icon } from "$lib/components/ui";
-import { goto } from "$lib/router";
+import LegalPage from "./LegalPage.svelte";
 </script>
 
-<div class="overlay active">
-	<div class="usage-card">
-		<div class="login-header">
-			<div class="usage-title-row">
-				<div class="logo-icon-container">
-					<Icon name="gavel" class="usage-title-icon" />
-				</div>
-				<h1 class="usage-title">Terms of Use</h1>
-			</div>
-			<p class="usage-subtitle">Yuuka (Discord 秘書 Bot 兼 管理画面) 利用規約</p>
-		</div>
-
-		<div class="usage-content">
-			<div class="usage-section">
-				<h3>1. はじめに</h3>
-				<p>
-					この利用規約（以下「本規約」）は、本システム『Yuuka』（以下「本サービス」）の利用条件を定めるものです。ユーザーは本サービスを利用することにより、本規約のすべての内容に同意したものとみなされます。
-				</p>
-			</div>
-
-			<div class="usage-section">
-				<h3>2. 利用資格とアカウント管理</h3>
-				<ul>
-					<li>
-						本サービスは、管理者が発行した「招待コード」を所持しているユーザー、または初期管理者として登録されたユーザーのみが利用できます。
-					</li>
-					<li>
-						ユーザーは、自己の責任においてDiscordユーザーIDおよびログインパスワード、招待コードを厳重に管理するものとします。
-					</li>
-					<li>アカウントの第三者への譲渡、貸与、共有は一切禁止します。</li>
-				</ul>
-			</div>
-
-			<div class="usage-section">
-				<h3>3. Gemini APIキーおよび各種認証情報</h3>
-				<ul>
-					<li>
-						ユーザーは、本サービスを利用するために自身が取得した Google Gemini API
-						キーを登録する必要があります。
-					</li>
-					<li>
-						登録されたAPIキーおよび連携したGoogleアカウント（OAuth）の認証情報は、本サービス内部で暗号化して保管され、AIアシスタント機能の実行およびGoogle
-						カレンダー同期以外の目的には使用されません。
-					</li>
-					<li>
-						ユーザーは、自身が登録するAPIキーの利用枠および発生する利用料金等について、自己の責任で管理するものとします。
-					</li>
-				</ul>
-			</div>
-
-			<div class="usage-section">
-				<h3>4. 禁止事項</h3>
-				<p>ユーザーは、本サービスの利用にあたり、以下の行為を行ってはなりません。</p>
-				<ul>
-					<li>他者なりすましによる本サービスの不正利用行為</li>
-					<li>
-						本サービスのバグや脆弱性を意図的に悪用し、システムに不当な負荷をかける行為
-					</li>
-					<li>
-						AIモデル（Gemini
-						API）に対する有害なプロンプトの入力、その他公序良俗に反するコンテンツの生成を目的とした利用
-					</li>
-					<li>
-						管理者の事前の許可なく本サービスを商用目的で第三者に提供・再販売する行為
-					</li>
-				</ul>
-			</div>
-
-			<div class="usage-section">
-				<h3>5. 免責事項</h3>
-				<ul>
-					<li>
-						本サービスで提供されるAIによるテキスト生成、レシート画像の解析結果等の正確性、完全性、最新性について、本システムおよびその開発者は一切の保証を行いません。
-					</li>
-					<li>
-						本サービスの利用、または利用できなかったことによりユーザーに生じた損害（Gemini
-						APIの利用料金、Google
-						カレンダー同期に伴う予定の消失、データの損壊等を含む）について、一切の責任を負いません。
-					</li>
-					<li>
-						本サービスは事前の予告なく、機能の変更、追加、一時停止、または提供終了を行うことがあります。
-					</li>
-				</ul>
-			</div>
-
-			<div class="usage-section">
-				<h3>6. 規約の変更</h3>
-				<p>
-					管理者は、必要と判断した場合にはいつでも本規約を変更することができるものとします。変更後の利用規約は本画面に表示された時点から効力を生じるものとし、ユーザーが変更後に本サービスを利用した場合は、変更後の規約に同意したものとみなされます。
-				</p>
-			</div>
-		</div>
-
-		<div class="usage-footer">
-			<button
-				type="button"
-				class="btn btn-secondary usage-back-btn"
-				onclick={() => goto("/login")}>ログイン画面に戻る</button
-			>
-		</div>
+<LegalPage
+	icon="gavel"
+	title="Terms of Use"
+	subtitle="Yuuka 利用規約"
+	path="/terms"
+>
+	<div class="usage-section">
+		<h3>1. はじめに</h3>
+		<p>
+			この利用規約（以下「本規約」）は、このサーバーで動く『Yuuka』（以下「本サービス」）の利用条件を定めるものです。本サービスは、このサーバーの運営者（以下「運営者」）が提供します。利用者は、本規約に同意したうえで本サービスを利用するものとします。
+		</p>
 	</div>
-</div>
 
-<style>
-	.usage-title-row {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 12px;
-		margin-bottom: 12px;
-	}
-	.logo-icon-container {
-		width: 48px;
-		height: 48px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		background-color: var(--surface-1dp);
-		border: 1px solid var(--border-matte);
-		border-radius: 50%;
-	}
-	.usage-title-row :global(.usage-title-icon) {
-		font-size: 24px;
-		color: var(--color-primary);
-	}
-	.usage-title {
-		font-size: 1.5rem;
-		margin: 0;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-	}
-	.usage-subtitle {
-		margin-bottom: 16px;
-	}
-	.usage-footer {
-		margin-top: 24px;
-		text-align: center;
-	}
-	.usage-back-btn {
-		min-width: 150px;
-	}
-</style>
+	<div class="usage-section">
+		<h3>2. アカウント</h3>
+		<ul>
+			<li>
+				ログインには、運営者が指定するログインサービス（OIDC プロバイダー）を使います。Yuuka
+				はパスワードを受け取らず、保存もしません。
+			</li>
+			<li>利用者は、ログインに使うアカウントと端末を自分で管理するものとします。</li>
+			<li>アカウントを第三者に譲渡・貸与・共有することはできません。</li>
+			<li>
+				利用者は、管理画面の「アカウントの削除」からいつでも退会できます。削除されるデータと残るデータは、プライバシーポリシーに書いています。
+			</li>
+		</ul>
+	</div>
+
+	<div class="usage-section">
+		<h3>3. API キーと外部サービス</h3>
+		<ul>
+			<li>
+				AI の機能には、利用者または Bot の作成者が登録した Google Gemini API
+				キーを使います。キーの利用枠と料金は、登録した人が管理するものとします。
+			</li>
+			<li>
+				Discord、Google、利用者が登録した MCP
+				サーバーや外部サイトなどを使うときは、それぞれの提供者の規約にも従うものとします。
+			</li>
+		</ul>
+	</div>
+
+	<div class="usage-section">
+		<h3>4. 禁止事項</h3>
+		<p>利用者は、次の行為をしてはなりません。</p>
+		<ul>
+			<li>他人になりすまして利用する行為</li>
+			<li>不具合や脆弱性を悪用する行為、サーバーに過度な負荷をかける行為</li>
+			<li>法令または公序良俗に反する内容の入力・生成を目的とする利用</li>
+			<li>
+				他人の権利を侵害する行為（本人の許可なく声のサンプルを登録することを含みます）
+			</li>
+			<li>自動操作ブラウザなどを使い、外部サイトの規約に反する操作を行う行為</li>
+			<li>運営者の許可なく、本サービスを第三者に商用で提供する行為</li>
+		</ul>
+	</div>
+
+	<div class="usage-section">
+		<h3>5. AI の出力</h3>
+		<p>
+			AI の返答、レシートの読み取り、文字起こしなどの結果には、誤りが含まれることがあります。重要な判断や手続きに使うときは、利用者自身で内容を確認してください。
+		</p>
+	</div>
+
+	<div class="usage-section">
+		<h3>6. サービスの変更と停止</h3>
+		<p>
+			運営者は、本サービスの内容を変更し、または提供を停止・終了することがあります。利用者に大きな影響がある場合は、できる限り事前に知らせます。
+		</p>
+	</div>
+
+	<div class="usage-section">
+		<h3>7. 免責</h3>
+		<ul>
+			<li>
+				運営者は、本サービスが常に正確に動くこと、停止しないこと、データが失われないことを保証しません。
+			</li>
+			<li>
+				運営者は、本サービスの利用によって利用者に生じた損害について、運営者の故意または重過失による場合を除き、責任を負いません。
+			</li>
+			<li>
+				法令によって免責や責任の制限が認められない場合は、その範囲で前項を適用しません。
+			</li>
+		</ul>
+	</div>
+
+	<div class="usage-section">
+		<h3>8. 規約の変更</h3>
+		<p>
+			運営者は、必要な範囲で本規約を変更することがあります。変更後の規約は、この画面に表示した時点から適用します。利用者に不利な変更をするときは、事前に知らせます。
+		</p>
+	</div>
+</LegalPage>

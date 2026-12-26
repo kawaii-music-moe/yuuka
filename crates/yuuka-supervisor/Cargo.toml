@@ -1,6 +1,6 @@
 [package]
 name = "yuuka-supervisor"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -23,6 +23,7 @@ yuuka-schedule.workspace = true
 yuuka-client-api.workspace = true      # /api/client/* — PWA 用 API（issue #33 port）
 yuuka-timeline.workspace = true
 yuuka-reminder.workspace = true
+yuuka-device.workspace = true          # 端末連携のツール（位置情報・アラーム）と、FCM・Web Push の初期化
 yuuka-personal.workspace = true
 yuuka-credential.workspace = true
 yuuka-playbook.workspace = true
@@ -38,6 +39,7 @@ yuuka-admin.workspace = true
 yuuka-settings.workspace = true
 yuuka-google.workspace = true
 yuuka-integrated.workspace = true
+yuuka-mail.workspace = true
 yuuka-mcp.workspace = true
 yuuka-auth.workspace = true
 yuuka-tools.workspace = true
@@ -56,12 +58,13 @@ async-trait.workspace = true
 reqwest.workspace = true               # Google/MCP 実 HTTP クライアント（A3/A4 配線）の共有インスタンス
 serde.workspace = true                 # /ws/chat フレームの Deserialize/Serialize
 serde_json.workspace = true            # フレーム JSON 直列化
-chrono.workspace = true                # デスクトップ配布バイナリの built_at（mtime → ISO8601）
+jiff.workspace = true                # デスクトップ配布バイナリの built_at（mtime → ISO8601）
 futures-util = "0.3"                    # WebSocket の split（Sink/Stream 分離）
 base64.workspace = true                 # 受信ファイル（rich reply）の base64 化
 getrandom.workspace = true              # messageId 生成
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 tower = { workspace = true, features = ["util"] }
 tempfile = "3"

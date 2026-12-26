@@ -6,10 +6,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{params, params_from_iter, OptionalExtension, Row};
+use rusqlite::{params, params_from_iter, Row};
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{
+    execute_changed, map_sqlite, query_all, query_opt, scope_keys, ReadPool, WriterHandle,
+};
 use yuuka_web::Db;
 
 use crate::dto::{NewTodo, PriorityUpdate, TaskProgressLog, Todo, TodoUpdate, TodoWithSubtasks};
@@ -98,14 +100,7 @@ impl<'a> TodoRepo<'a> {
                 );
                 let mut all_params: Vec<String> = vec![uid, bid];
                 all_params.extend(extra);
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params_from_iter(all_params.iter()), row_to_todo)
-                    .map_err(map_sqlite)?;
-                let mut flat = Vec::new();
-                for row in rows {
-                    flat.push(row.map_err(map_sqlite)?);
-                }
+                let flat = query_all(conn, &sql, params_from_iter(all_params.iter()), row_to_todo)?;
                 Ok(build_todo_tree(flat))
             })
             .await
@@ -126,15 +121,7 @@ impl<'a> TodoRepo<'a> {
                     "SELECT {TODO_COLUMNS} FROM todos \
                      WHERE user_id = ?1 AND bot_id = ?2 AND status = 'open'{ORDER_CLAUSE}"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], row_to_todo)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid], row_to_todo)
             })
             .await
     }
@@ -152,15 +139,7 @@ impl<'a> TodoRepo<'a> {
             .read(move |conn| {
                 let sql =
                     format!("SELECT {TODO_COLUMNS} FROM todos WHERE user_id = ?1 AND bot_id = ?2{ORDER_CLAUSE}");
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], row_to_todo)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid], row_to_todo)
             })
             .await
     }
@@ -177,14 +156,7 @@ impl<'a> TodoRepo<'a> {
                     "SELECT {TODO_COLUMNS} FROM todos \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, uid, bid], row_to_todo)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, uid, bid], row_to_todo)
             })
             .await
     }
@@ -200,18 +172,15 @@ impl<'a> TodoRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT tags FROM todos \
+                let rows = query_all(
+                    conn,
+                    "SELECT tags FROM todos \
                          WHERE user_id = ?1 AND bot_id = ?2 AND status = 'open'",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], |row| row.get::<_, String>(0))
-                    .map_err(map_sqlite)?;
+                    params![uid, bid],
+                    |row| row.get::<_, String>(0),
+                )?;
                 let mut out = Vec::new();
-                for row in rows {
-                    let raw = row.map_err(map_sqlite)?;
+                for raw in rows {
                     // 破損した JSON は空扱い（握り潰さず空配列にフォールバック・集計を落とさない）。
                     let tags: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
                     out.extend(tags);
@@ -219,42 +188,6 @@ impl<'a> TodoRepo<'a> {
                 Ok(out)
             })
             .await
-    }
-
-    /// todo のタグを丸ごと置き換え、更新後の行を返す（Node `updateTodoTags`）。該当無は `None`。
-    ///
-    /// `tags` は JSON 配列文字列として保存する（正規化は呼び出し側で済ませる）。
-    ///
-    /// # Errors
-    /// 書き込み・取得失敗時 [`DbError`]。
-    pub async fn update_tags(
-        &self,
-        scope: &UserScope,
-        id: i64,
-        tags: Vec<String>,
-    ) -> Result<Option<Todo>, DbError> {
-        let (uid, bid) = scope_keys(scope);
-        // タグ配列を JSON 文字列へ（固定形状なので失敗し得ないが lint 準拠で握らず伝播）。
-        let tags_json =
-            serde_json::to_string(&tags).map_err(|e| DbError::Operation(format!("tags: {e}")))?;
-        let changed = self
-            .writer
-            .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "UPDATE todos SET tags = ?1, updated_at = datetime('now', 'localtime') \
-                         WHERE id = ?2 AND user_id = ?3 AND bot_id = ?4",
-                        params![tags_json, id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
-            })
-            .await?;
-        if changed {
-            self.get(scope, id).await
-        } else {
-            Ok(None)
-        }
     }
 
     /// ルーチン（繰り返し）を終了する（Node `stopRoutine`）。`repeat_rule`/`_until`/`_count` を NULL 化。
@@ -269,15 +202,13 @@ impl<'a> TodoRepo<'a> {
         let changed = self
             .writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "UPDATE todos SET repeat_rule = NULL, repeat_until = NULL, \
+                execute_changed(
+                    tx,
+                    "UPDATE todos SET repeat_rule = NULL, repeat_until = NULL, \
                          repeat_count = NULL, updated_at = datetime('now', 'localtime') \
                          WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3 AND repeat_rule IS NOT NULL",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![id, uid, bid],
+                )
             })
             .await?;
         if changed {
@@ -302,14 +233,12 @@ impl<'a> TodoRepo<'a> {
                 // 後付け列 parent_id は FK が効かないため、他スコープ/不在 id はここで NULL に降格し
                 // クロススコープ参照を防ぐ。
                 let parent_id = match input.parent_id {
-                    Some(pid) => tx
-                        .query_row(
-                            "SELECT id FROM todos WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                            params![pid, uid, bid],
-                            |row| row.get::<_, i64>(0),
-                        )
-                        .optional()
-                        .map_err(map_sqlite)?,
+                    Some(pid) => query_opt(
+                        tx,
+                        "SELECT id FROM todos WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
+                        params![pid, uid, bid],
+                        |row| row.get::<_, i64>(0),
+                    )?,
                     None => None,
                 };
                 // ルーチン列は repeat_rule がある時のみ有効。かつ **サブタスク（parent_id あり）は
@@ -375,15 +304,13 @@ impl<'a> TodoRepo<'a> {
             .writer
             .transaction(move |tx| {
                 // Node completeTodo は status/updated_at のみ更新し progress は不変。
-                let n = tx
-                    .execute(
-                        "UPDATE todos SET status = 'done', \
+                execute_changed(
+                    tx,
+                    "UPDATE todos SET status = 'done', \
                          updated_at = datetime('now', 'localtime') \
                          WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![id, uid, bid],
+                )
             })
             .await?;
         if changed {
@@ -409,9 +336,9 @@ impl<'a> TodoRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "WITH RECURSIVE descendants(id) AS ( \
+                execute_changed(
+                    tx,
+                    "WITH RECURSIVE descendants(id) AS ( \
                            SELECT id FROM todos \
                              WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3 \
                            UNION ALL \
@@ -419,10 +346,8 @@ impl<'a> TodoRepo<'a> {
                              WHERE t.user_id = ?2 AND t.bot_id = ?3 \
                          ) \
                          DELETE FROM todos WHERE id IN (SELECT id FROM descendants)",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![id, uid, bid],
+                )
             })
             .await
     }
@@ -441,9 +366,9 @@ impl<'a> TodoRepo<'a> {
         let parent_ids = self
             .read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id FROM todos \
+                query_all(
+                    conn,
+                    "SELECT id FROM todos \
                          WHERE user_id = ?1 AND bot_id = ?2 AND parent_id IS NULL \
                            AND (start_date IS NOT NULL OR due_date IS NOT NULL) \
                          ORDER BY \
@@ -451,16 +376,9 @@ impl<'a> TodoRepo<'a> {
                            datetime(COALESCE(start_date, due_date)) ASC, \
                            datetime(COALESCE(due_date, start_date)) ASC, \
                            created_at DESC",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], |row| row.get::<_, i64>(0))
-                    .map_err(map_sqlite)?;
-                let mut ids = Vec::new();
-                for row in rows {
-                    ids.push(row.map_err(map_sqlite)?);
-                }
-                Ok(ids)
+                    params![uid, bid],
+                    |row| row.get::<_, i64>(0),
+                )
             })
             .await?;
         self.attach_subtasks(scope, parent_ids).await
@@ -481,15 +399,7 @@ impl<'a> TodoRepo<'a> {
                      WHERE user_id = ?1 AND bot_id = ?2 AND parent_id IS NULL \
                        AND start_date IS NULL AND due_date IS NULL{ORDER_CLAUSE}"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], |row| row.get::<_, i64>(0))
-                    .map_err(map_sqlite)?;
-                let mut ids = Vec::new();
-                for row in rows {
-                    ids.push(row.map_err(map_sqlite)?);
-                }
-                Ok(ids)
+                query_all(conn, &sql, params![uid, bid], |row| row.get::<_, i64>(0))
             })
             .await?;
         self.attach_subtasks(scope, parent_ids).await
@@ -530,15 +440,13 @@ impl<'a> TodoRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, todo_id, progress, note, created_at FROM task_progress_logs \
+                query_all(
+                    conn,
+                    "SELECT id, todo_id, progress, note, created_at FROM task_progress_logs \
                          WHERE user_id = ?1 AND bot_id = ?2 AND todo_id = ?3 \
                          ORDER BY datetime(created_at) DESC, id DESC",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, todo_id], |row| {
+                    params![uid, bid, todo_id],
+                    |row| {
                         Ok(TaskProgressLog {
                             id: row.get("id")?,
                             todo_id: row.get("todo_id")?,
@@ -546,13 +454,8 @@ impl<'a> TodoRepo<'a> {
                             note: row.get("note")?,
                             created_at: row.get("created_at")?,
                         })
-                    })
-                    .map_err(map_sqlite)?;
-                let mut logs = Vec::new();
-                for row in rows {
-                    logs.push(row.map_err(map_sqlite)?);
-                }
-                Ok(logs)
+                    },
+                )
             })
             .await
     }
@@ -591,6 +494,8 @@ impl<'a> TodoRepo<'a> {
                     // 空文字は期限クリア（NULL）。変更時は due_reminded をリセット。
                     sets.push("due_date = ?".to_owned());
                     sets.push("due_reminded = 0".to_owned());
+                    sets.push("due_remind_failures = 0".to_owned());
+                    sets.push("due_remind_next_at = NULL".to_owned());
                     vals.push(empty_to_null(due_date));
                 }
                 if let Some(start_date) = input.start_date {
@@ -755,14 +660,7 @@ impl<'a> TodoRepo<'a> {
                 );
                 let mut all_params: Vec<rusqlite::types::Value> = vec![uid.into(), bid.into()];
                 all_params.extend(parent_ids.iter().map(|&pid| pid.into()));
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params_from_iter(all_params.iter()), row_to_todo)
-                    .map_err(map_sqlite)?;
-                let mut flat = Vec::new();
-                for row in rows {
-                    flat.push(row.map_err(map_sqlite)?);
-                }
+                let flat = query_all(conn, &sql, params_from_iter(all_params.iter()), row_to_todo)?;
                 // 全件ツリーを構築したうえで、指定ルートのみを入力順で返す（Node attachSubtasks）。
                 let full_tree = build_todo_tree(flat);
                 let mut by_id: HashMap<i64, TodoWithSubtasks> =
@@ -793,14 +691,6 @@ fn empty_to_null(value: String) -> rusqlite::types::Value {
     } else {
         value.into()
     }
-}
-
-/// スコープから所有 String キーを取り出す（`spawn_blocking` の `'static` クロージャ用）。
-fn scope_keys(scope: &UserScope) -> (String, String) {
-    (
-        scope.user_id().as_str().to_owned(),
-        scope.bot_id().as_str().to_owned(),
-    )
 }
 
 /// フラットな行（ORDER_CLAUSE 順）からツリーを構築する（Node `buildTodoTree`）。

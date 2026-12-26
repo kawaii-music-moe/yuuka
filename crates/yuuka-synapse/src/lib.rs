@@ -184,6 +184,11 @@ impl SynapseEngine {
         self.index.remove(id)
     }
 
+    /// RAM 索引から `ids` をまとめて除去する（索引の走査は 1 回）。除去した件数を返す。
+    pub fn forget_many(&mut self, ids: &std::collections::HashSet<i64>) -> usize {
+        self.index.remove_many(ids)
+    }
+
     /// RAM 索引を SQLite から再構築する（旧 `reindex` コマンド）。成功時は総件数を返し、失敗時は
     /// **現索引を維持**して `Err`（日本語メッセージ）を返す（クラッシュ厳禁）。
     ///
@@ -235,7 +240,8 @@ mod tests {
                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
                last_used_at TEXT, use_count INTEGER NOT NULL DEFAULT 0,
                decay_score REAL NOT NULL DEFAULT 1.0,
-               ctx_tod INTEGER, ctx_dow INTEGER
+               ctx_tod INTEGER, ctx_dow INTEGER,
+               status TEXT NOT NULL DEFAULT 'kept'
              );",
         )
         .expect("create");

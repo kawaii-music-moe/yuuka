@@ -1,6 +1,6 @@
 [package]
 name = "yuuka-services"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ description = "yuuka 常駐サービス群（reminder/todo-recurrence/payment/bi
 yuuka-core.workspace = true
 yuuka-db.workspace = true
 yuuka-web.workspace = true
+yuuka-device.workspace = true             # 通知を Android アプリへも届ける（常駐接続のハブ）
 # cron 横断走査を CronScan で持つドメイン crate（reminder/todo/schedule/personal/playbook）。
 yuuka-reminder.workspace = true
 yuuka-todo.workspace = true
@@ -20,16 +21,17 @@ yuuka-playbook.workspace = true
 # briefing 定時配信（朝報）: 横断走査 + 天気/RSS 生成 + テキスト整形プリミティブ（cron due 判定・
 # 配信ポート配線は本 crate 側）。briefing は services 非依存＝非循環。
 yuuka-briefing.workspace = true
+yuuka-conversation.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 async-trait.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 rusqlite.workspace = true                 # services 固有 cron SQL（clipboard_entries / planned_payments・専用ドメイン crate 未整備）
-chrono.workspace = true
-croner.workspace = true
+jiff.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+yuuka-test-support.workspace = true
 
 [lints]
 workspace = true

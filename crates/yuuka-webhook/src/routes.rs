@@ -3,7 +3,8 @@
 //! 受信 `POST /hook/{token}`（auth:none・トークン単位レート制限・即時 200 応答後に非同期処理）と
 //! 管理 `/api/webhooks/*`（auth:user）。シークレットは作成/更新時に [`SystemCrypto`] で暗号化して保存し、
 //! 応答へは `has_secret` フラグのみ出す。受信の実処理（HMAC 検証・通知・todo/reminder 生成）は
-//! [`WebhookProcessor`] シーム越しに委譲する（未配線時は既定 [`NullWebhookProcessor`]＝no-op）。
+//! [`WebhookProcessor`] シーム越しに委譲する（本番は [`crate::RealWebhookProcessor`]・未配線時は既定
+//! [`NullWebhookProcessor`]＝no-op）。
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -18,8 +19,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use yuuka_core::tool_args::arg_str;
+use yuuka_core::DbError;
 use yuuka_crypto::SystemCrypto;
-use yuuka_web::{AppState, AuthenticatedUser};
+use yuuka_web::error::{bad_request, not_found, server_error, status_json};
+use yuuka_web::response::{json_ok, ok_message};
+use yuuka_web::{resolve_scope, AppState, AuthenticatedUser};
 
 use crate::repo::{self, EncryptedSecret, EndpointCreate, EndpointPatch, WebhookEndpoint};
 
@@ -35,7 +40,7 @@ pub trait WebhookProcessor: Send + Sync {
     );
 }
 
-/// 受信処理未配線時の既定プロセッサ（no-op）。
+/// 受信処理未配線時の既定プロセッサ（no-op・テストやルータ単体の組み立て用）。
 pub struct NullWebhookProcessor;
 
 #[async_trait]
@@ -114,7 +119,7 @@ async fn receive(
     }
     let endpoint = match repo::get_endpoint_by_token(&state.db, &token).await {
         Ok(Some(e)) => e,
-        Ok(None) => return status_json(StatusCode::NOT_FOUND, "not found"),
+        Ok(None) => return not_found("not found"),
         Err(_) => return server_error(),
     };
     if !endpoint.enabled {
@@ -130,48 +135,65 @@ async fn receive(
     tokio::spawn(async move {
         processor.process(endpoint, body.to_vec(), signature).await;
     });
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "message": "accepted" })),
-    )
-        .into_response()
+    ok_message("accepted")
 }
 
-// ─── GET /api/webhooks（一覧・auth:user） ────────────────────────────────────
+// ─── GET /api/webhooks（一覧・auth:user・選択中 Bot） ─────────────────────────────
 
-async fn list(user: AuthenticatedUser, State(state): State<AppState>) -> Response {
-    let endpoints = match repo::list_endpoints(&state.db, &user.0.discord_id).await {
-        Ok(e) => e,
-        Err(_) => return server_error(),
+#[derive(Debug, Deserialize)]
+struct BotQuery {
+    #[serde(default, rename = "botId")]
+    bot_id: Option<String>,
+}
+
+async fn list(
+    user: AuthenticatedUser,
+    State(state): State<AppState>,
+    Query(q): Query<BotQuery>,
+) -> Response {
+    let scope = match resolve_scope(&user.0, &state.db, q.bot_id.as_deref()).await {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
     };
+    let endpoints =
+        match repo::list_endpoints(&state.db, &user.0.user_id, scope.bot_id().as_str()).await {
+            Ok(e) => e,
+            Err(_) => return server_error(),
+        };
     let base = state.config.base_url.as_deref();
     let views: Vec<Value> = endpoints.iter().map(|e| endpoint_view(e, base)).collect();
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "endpoints": views })),
-    )
-        .into_response()
+    json_ok(json!({ "success": true, "endpoints": views }))
 }
 
-// ─── POST /api/webhooks/create（作成・auth:user） ────────────────────────────
+// ─── POST /api/webhooks/create（作成・auth:user・選択中 Bot へ帰属） ─────────────
 
 async fn create(
     user: AuthenticatedUser,
     State(state): State<AppState>,
     Extension(WebhookCrypto(crypto)): Extension<WebhookCrypto>,
+    Query(q): Query<BotQuery>,
     Json(body): Json<Value>,
 ) -> Response {
-    let name = str_field(&body, "name");
+    let name = arg_str(&body, "name").unwrap_or_default();
     if name.is_empty() {
         return bad_request("name は必須です。");
     }
     // セキュリティ: 署名検証必須のためシークレット（16 文字以上）を必須化。
-    let secret = str_field(&body, "secret");
+    let secret = arg_str(&body, "secret").unwrap_or_default();
     if secret.chars().count() < 16 {
         return bad_request(
             "Webhookシークレット（16文字以上）は必須です。受信は HMAC-SHA256 署名で検証されます。",
         );
     }
+    // 帰属 Bot は選択中の Bot（受信で作る通知・ToDo・リマインドの Bot）。system_default は不可。
+    let raw_bot = body
+        .get("botId")
+        .and_then(Value::as_str)
+        .or(q.bot_id.as_deref());
+    let scope = match resolve_scope(&user.0, &state.db, raw_bot).await {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
     let enc = match encrypt_secret(crypto.as_deref(), &secret) {
         Ok(e) => e,
         Err(_) => return server_error(),
@@ -181,26 +203,26 @@ async fn create(
         name,
         secret: Some(enc),
         notify_target_type: target_type(&body),
-        notify_target_id: opt_trimmed(&body, "notifyTargetId"),
-        template: string_or_null(&body, "template"),
-        filter_keyword: string_or_null(&body, "filterKeyword"),
+        notify_target_id: arg_str(&body, "notifyTargetId"),
+        template: arg_str(&body, "template"),
+        filter_keyword: arg_str(&body, "filterKeyword"),
         create_todo: bool_field(&body, "createTodo"),
         create_reminder: bool_field(&body, "createReminder"),
     };
-    let endpoint = match repo::create_endpoint(&state.db, &user.0.discord_id, input).await {
-        Ok(e) => e,
-        Err(_) => return server_error(),
-    };
+    let endpoint =
+        match repo::create_endpoint(&state.db, &user.0.user_id, scope.bot_id().as_str(), input)
+            .await
+        {
+            Ok(e) => e,
+            Err(DbError::LimitReached(message)) => return bad_request(&message),
+            Err(_) => return server_error(),
+        };
     let base = state.config.base_url.as_deref();
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "endpoint": endpoint_view(&endpoint, base),
-            "message": format!("Webhookエンドポイント「{}」を作成しました。発行されたURLを外部サービスに登録してください。", endpoint.name),
-        })),
-    )
-        .into_response()
+    json_ok(json!({
+        "success": true,
+        "endpoint": endpoint_view(&endpoint, base),
+        "message": format!("Webhookエンドポイント「{}」を作成しました。発行されたURLを外部サービスに登録してください。", endpoint.name),
+    }))
 }
 
 // ─── POST /api/webhooks/update（更新・auth:user） ────────────────────────────
@@ -216,7 +238,7 @@ async fn update(
     };
     // シークレットを更新する場合は 16 文字以上（空へのクリアは許可しない）。
     let secret_present = body.get("secret").is_some();
-    let secret_value = str_field(&body, "secret");
+    let secret_value = arg_str(&body, "secret").unwrap_or_default();
     if secret_present && secret_value.chars().count() < 16 {
         return bad_request(
             "Webhookシークレットは16文字以上が必要です（署名検証のため空にはできません）。",
@@ -237,13 +259,11 @@ async fn update(
         notify_target_type: body.get("notifyTargetType").map(|_| target_type(&body)),
         notify_target_id: body
             .get("notifyTargetId")
-            .map(|_| opt_trimmed(&body, "notifyTargetId")),
-        template: body
-            .get("template")
-            .map(|_| string_or_null(&body, "template")),
+            .map(|_| arg_str(&body, "notifyTargetId")),
+        template: body.get("template").map(|_| arg_str(&body, "template")),
         filter_keyword: body
             .get("filterKeyword")
-            .map(|_| string_or_null(&body, "filterKeyword")),
+            .map(|_| arg_str(&body, "filterKeyword")),
         create_todo: body
             .get("createTodo")
             .map(|_| bool_field(&body, "createTodo")),
@@ -253,7 +273,7 @@ async fn update(
         enabled: body.get("enabled").map(|_| bool_field(&body, "enabled")),
     };
 
-    let ok = match repo::update_endpoint(&state.db, &user.0.discord_id, id, patch).await {
+    let ok = match repo::update_endpoint(&state.db, &user.0.user_id, id, patch).await {
         Ok(v) => v,
         Err(_) => return server_error(),
     };
@@ -261,7 +281,7 @@ async fn update(
     let mut payload = serde_json::Map::new();
     payload.insert("success".to_owned(), json!(ok));
     if ok {
-        if let Ok(Some(fresh)) = repo::get_endpoint(&state.db, &user.0.discord_id, id).await {
+        if let Ok(Some(fresh)) = repo::get_endpoint(&state.db, &user.0.user_id, id).await {
             payload.insert("endpoint".to_owned(), endpoint_view(&fresh, base));
         }
     }
@@ -286,26 +306,24 @@ async fn delete(
     let Some(id) = int_field(&body, "id") else {
         return bad_request("id は必須です。");
     };
-    let ok = match repo::delete_endpoint(&state.db, &user.0.discord_id, id).await {
+    let ok = match repo::delete_endpoint(&state.db, &user.0.user_id, id).await {
         Ok(v) => v,
         Err(_) => return server_error(),
     };
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": ok,
-            "message": if ok { "Webhookエンドポイントを削除しました。" } else { "エンドポイントが見つかりません。" },
-        })),
-    )
-        .into_response()
+    json_ok(json!({
+        "success": ok,
+        "message": if ok { "Webhookエンドポイントを削除しました。" } else { "エンドポイントが見つかりません。" },
+    }))
 }
 
-// ─── GET /api/webhooks/deliveries（受信履歴・auth:user） ─────────────────────
+// ─── GET /api/webhooks/deliveries（受信履歴・auth:user・選択中 Bot） ─────────────
 
 #[derive(Debug, Deserialize)]
 struct DeliveriesQuery {
     #[serde(default, rename = "endpointId")]
     endpoint_id: Option<String>,
+    #[serde(default, rename = "botId")]
+    bot_id: Option<String>,
 }
 
 async fn deliveries(
@@ -315,7 +333,19 @@ async fn deliveries(
 ) -> Response {
     // Node: `endpointId ? Number(endpointId) : undefined`・整数のみ有効。
     let endpoint_id = q.endpoint_id.as_deref().and_then(|s| s.parse::<i64>().ok());
-    let list = match repo::list_deliveries(&state.db, &user.0.discord_id, endpoint_id, 50).await {
+    let scope = match resolve_scope(&user.0, &state.db, q.bot_id.as_deref()).await {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
+    let list = match repo::list_deliveries(
+        &state.db,
+        &user.0.user_id,
+        scope.bot_id().as_str(),
+        endpoint_id,
+        50,
+    )
+    .await
+    {
         Ok(v) => v,
         Err(_) => return server_error(),
     };
@@ -333,11 +363,7 @@ async fn deliveries(
             })
         })
         .collect();
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "deliveries": views })),
-    )
-        .into_response()
+    json_ok(json!({ "success": true, "deliveries": views }))
 }
 
 // ─── ヘルパ ──────────────────────────────────────────────────────────────────
@@ -346,6 +372,7 @@ async fn deliveries(
 fn endpoint_view(e: &WebhookEndpoint, base_url: Option<&str>) -> Value {
     json!({
         "id": e.id,
+        "bot_id": e.bot_id,
         "name": e.name,
         "token": e.token,
         "has_secret": e.has_secret(),
@@ -392,34 +419,8 @@ fn target_type(body: &Value) -> String {
     }
 }
 
-fn str_field(body: &Value, key: &str) -> String {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_owned()
-}
-
 fn present_string(body: &Value, key: &str) -> Option<String> {
     body.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-/// `typeof x === "string" && x.trim() ? x.trim() : null`。
-fn opt_trimmed(body: &Value, key: &str) -> Option<String> {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// `typeof x === "string" ? x.trim() || null : null`（template/filterKeyword）。
-fn string_or_null(body: &Value, key: &str) -> Option<String> {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 fn bool_field(body: &Value, key: &str) -> bool {
@@ -435,119 +436,62 @@ fn int_field(body: &Value, key: &str) -> Option<i64> {
     }
 }
 
-fn status_json(status: StatusCode, message: &str) -> Response {
-    (
-        status,
-        Json(json!({ "success": false, "message": message })),
-    )
-        .into_response()
-}
-
-fn bad_request(message: &str) -> Response {
-    status_json(StatusCode::BAD_REQUEST, message)
-}
-
-fn server_error() -> Response {
-    status_json(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "内部エラーが発生しました。",
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
-    use axum::body::{to_bytes, Body};
-    use axum::http::{Request, StatusCode};
+    use std::sync::Arc;
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
+
+    use axum::http::StatusCode;
     use secrecy::SecretString;
     use serde_json::Value;
-    use tower::ServiceExt;
-    use yuuka_core::AuthError;
+
     use yuuka_crypto::SystemCrypto;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
+    use yuuka_web::WebConfig;
 
-    struct FakeAuth;
-
-    #[async_trait::async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| SessionUser {
-                discord_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            }))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_webhook_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            conn.execute(
-                "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt) \
-                 VALUES ('u', 'u', 'x', 'x')",
-                [],
-            )
-            .expect("seed user");
-        }
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&["u"]);
+        let conn = db.conn();
+        conn.execute_batch(
+            "INSERT INTO bots (id, user_id, name) VALUES ('b1', 'u', 'Bot 1'), ('b2', 'u', 'Bot 2');",
+        )
+        .expect("seed bots");
         db
     }
 
-    fn app() -> axum::Router {
+    fn app() -> TestApp {
+        app_with(seed_db())
+    }
+
+    fn app_with(db: TestDb) -> TestApp {
         let crypto = Arc::new(SystemCrypto::new(SecretString::from("test-secret-xyz")).unwrap());
         let config = WebConfig {
             base_url: Some("https://x.test/".to_owned()),
             ..WebConfig::default()
         };
-        let state = AppState::new(Arc::new(FakeAuth), config, seed_db());
-        super::routes_with(Some(crypto), Arc::new(super::NullWebhookProcessor)).with_state(state)
+        TestApp::with_config(
+            super::routes_with(Some(crypto), Arc::new(super::NullWebhookProcessor)),
+            FakeAuth::default(),
+            config,
+            db,
+        )
     }
 
     async fn send(
-        app: &axum::Router,
+        app: &TestApp,
         method: &str,
         uri: &str,
         cookie: bool,
         body: &str,
     ) -> (StatusCode, Value) {
-        let mut req = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header("content-type", "application/json");
-        if cookie {
-            req = req.header("cookie", "__Host-yuuka-session=good");
-        }
-        let resp = app
-            .clone()
-            .oneshot(req.body(Body::from(body.to_owned())).unwrap())
-            .await
-            .unwrap();
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let json = if bytes.is_empty() {
-            Value::Null
+        let token = if cookie {
+            yuuka_test_support::GOOD_TOKEN
         } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+            ""
         };
-        (status, json)
+        yuuka_test_support::send(app, method, uri, token, body).await
     }
 
     #[tokio::test]
@@ -567,19 +511,28 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
+        // 帰属 Bot（選択中 Bot）が無い・system_default は拒否。
+        for body in [
+            r#"{"name":"CI","secret":"abcdef0123456789xyz"}"#,
+            r#"{"name":"CI","secret":"abcdef0123456789xyz","botId":"system_default"}"#,
+        ] {
+            let (st, _) = send(&app, "POST", "/api/webhooks/create", true, body).await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+        }
 
-        // 作成。
+        // 作成（選択中 Bot b2 へ帰属）。
         let (st, j) = send(
             &app,
             "POST",
             "/api/webhooks/create",
             true,
-            r#"{"name":"CI","secret":"abcdef0123456789xyz","createTodo":true}"#,
+            r#"{"name":"CI","secret":"abcdef0123456789xyz","createTodo":true,"botId":"b2"}"#,
         )
         .await;
         assert_eq!(st, StatusCode::OK);
         let ep = &j["endpoint"];
         assert_eq!(ep["name"], "CI");
+        assert_eq!(ep["bot_id"], "b2");
         assert_eq!(ep["has_secret"], true);
         assert_eq!(ep["create_todo"], true);
         assert_eq!(ep["enabled"], true);
@@ -588,9 +541,13 @@ mod tests {
         assert_eq!(ep["url"], format!("https://x.test/hook/{token}"));
         let id = ep["id"].as_i64().unwrap();
 
-        // 一覧に出る。
-        let (_st, j) = send(&app, "GET", "/api/webhooks", true, "").await;
+        // 一覧は選択中 Bot の分だけ（b2 には出る・b1 には出ない・未指定は 403）。
+        let (_st, j) = send(&app, "GET", "/api/webhooks?botId=b2", true, "").await;
         assert_eq!(j["endpoints"].as_array().unwrap().len(), 1);
+        let (_st, j) = send(&app, "GET", "/api/webhooks?botId=b1", true, "").await;
+        assert_eq!(j["endpoints"].as_array().unwrap().len(), 0);
+        let (st, _) = send(&app, "GET", "/api/webhooks", true, "").await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
 
         // 更新: id 必須。
         let (st, _) = send(&app, "POST", "/api/webhooks/update", true, "{}").await;
@@ -620,7 +577,7 @@ mod tests {
         assert_eq!(j["endpoint"]["enabled"], false);
 
         // deliveries は空。
-        let (st, j) = send(&app, "GET", "/api/webhooks/deliveries", true, "").await;
+        let (st, j) = send(&app, "GET", "/api/webhooks/deliveries?botId=b2", true, "").await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(j["deliveries"].as_array().unwrap().len(), 0);
 
@@ -660,7 +617,7 @@ mod tests {
             "POST",
             "/api/webhooks/create",
             true,
-            r#"{"name":"H","secret":"abcdefghij0123456789"}"#,
+            r#"{"name":"H","secret":"abcdefghij0123456789","botId":"b1"}"#,
         )
         .await;
         let token = j["endpoint"]["token"].as_str().unwrap().to_owned();
@@ -689,5 +646,18 @@ mod tests {
         .await;
         let (st, _) = send(&app, "POST", &format!("/hook/{token}"), false, "{}").await;
         assert_eq!(st, StatusCode::GONE);
+    }
+
+    #[tokio::test]
+    async fn create_is_refused_at_the_limit_across_bots() {
+        let app = app_with(seed_db().with_limits(yuuka_core::Limits {
+            webhooks: Some(1),
+            ..Default::default()
+        }));
+        for (bot, want) in [("b1", StatusCode::OK), ("b2", StatusCode::BAD_REQUEST)] {
+            let body = format!(r#"{{"name":"CI","secret":"abcdef0123456789xyz","botId":"{bot}"}}"#);
+            let (st, res) = send(&app, "POST", "/api/webhooks/create", true, &body).await;
+            assert_eq!(st, want, "{res}");
+        }
     }
 }

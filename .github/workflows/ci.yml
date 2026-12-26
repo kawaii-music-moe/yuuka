@@ -1,72 +1,139 @@
-name: CI
+name: PR validation
 
 on:
   pull_request:
+    branches: [develop, main]
   push:
     branches: [develop, main]
-
-# 同一ブランチ/PR で新しい push があれば古い実行をキャンセル
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
 
+# Cancel only superseded runs for the same PR/ref. Unrelated PRs use separate VMs.
+concurrency:
+  group: pr-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: 1
+
+# 軽量ゲート: 整形・依存ポリシー・フロントの型検査/lint/テスト・スキーマ回帰だけを見る。
+# Rust の clippy/test/build、Android、フロントの本番ビルドは CI では実行しない。
+# マージ後に develop で scripts/run-build.sh 経由で確認する。
+# リリース用のビルドは release.yml（必須チェックではない）。
+#
+# develop への PR では、変更に関係ないステップを省く（判定は scripts/ci-scope.sh）。
+# push と main への PR では全部実行する。workflow の paths やジョブの if は使わない。
+# pr-gate が起動しない・validate が skipped になると、PR をマージできなくなるため。
+# 条件は `!= 'false'` と書き、判定結果が欠けたときは実行する側に倒す。
 jobs:
-  frontend:
-    name: Frontend (svelte-check / release build)
-    runs-on: ubuntu-latest
+  validate:
+    name: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
+      # The default PR checkout tests refs/pull/<n>/merge, not just the PR head.
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # 変更ファイルの判定に、仮マージコミットの親（ベースブランチ）が要る。
+          fetch-depth: 2
+      - name: Record validation commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Validated commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Validate gate and build-runner behavior
+        run: bash scripts/test-pr-validation.sh
+      # 版は複数の生態系のファイルに書くので、どれを変えた PR でも毎回確かめる（ランナー標準の Node.js で動く）。
+      - name: Version consistency
+        run: node scripts/release.mjs check
+      - name: Select validations for the changed files
+        id: scope
+        run: |
+          result=$(bash scripts/ci-scope.sh detect)
+          echo "$result" >> "$GITHUB_OUTPUT"
+          { echo 'Selected validations:'; echo '```'; echo "$result"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: pnpm/action-setup@v4
+        if: ${{ steps.scope.outputs.frontend != 'false' || steps.scope.outputs.lint != 'false' || steps.scope.outputs.dev != 'false' }}
         with:
           version: 9
+          run_install: false
       - uses: actions/setup-node@v4
+        if: ${{ steps.scope.outputs.frontend != 'false' || steps.scope.outputs.lint != 'false' || steps.scope.outputs.pwa != 'false' || steps.scope.outputs.schema != 'false' || steps.scope.outputs.dev != 'false' }}
         with:
           node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck:front
-      # リリース用の重いビルドは develop -> main の PR でのみ実行する。
-      - name: Build for release
-        if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'develop'
-        run: pnpm build:front
+          # pnpm を入れない実行でキャッシュを指定すると失敗する。
+          cache: ${{ (steps.scope.outputs.frontend != 'false' || steps.scope.outputs.lint != 'false' || steps.scope.outputs.dev != 'false') && 'pnpm' || '' }}
+      - name: Install Rust toolchain
+        if: ${{ steps.scope.outputs.rust != 'false' || steps.scope.outputs.deny != 'false' }}
+        run: scripts/run-build.sh rustup show active-toolchain
+      - name: Install management UI dependencies
+        if: ${{ steps.scope.outputs.frontend != 'false' || steps.scope.outputs.lint != 'false' || steps.scope.outputs.dev != 'false' }}
+        run: scripts/run-build.sh pnpm install --frozen-lockfile
+      - name: Install PWA dependencies
+        if: ${{ steps.scope.outputs.pwa != 'false' }}
+        run: scripts/run-build.sh npm --prefix clients/pwa ci
+      - name: Format workspace
+        if: ${{ steps.scope.outputs.rust != 'false' }}
+        run: scripts/run-build.sh cargo fmt --all -- --check
+      - name: Format desktop client
+        if: ${{ steps.scope.outputs.rust != 'false' }}
+        run: scripts/run-build.sh cargo fmt --manifest-path clients/desktop/Cargo.toml --all -- --check
+      # 公式の cargo-deny-action は Docker 版で、if で省いてもイメージの準備に毎回約20秒かかる。
+      # そのため配布バイナリを使う。更新時は版とハッシュを一緒に書き換える。
+      - name: Dependency policy
+        if: ${{ steps.scope.outputs.deny != 'false' }}
+        env:
+          DENY_VERSION: 0.22.2
+          DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
+        run: |
+          archive="$RUNNER_TEMP/cargo-deny.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/cargo-deny-$DENY_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          echo "$DENY_SHA256  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/cargo-deny"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/cargo-deny" --strip-components=1
+          scripts/run-build.sh "$RUNNER_TEMP/cargo-deny/cargo-deny" \
+            --log-level warn --manifest-path ./Cargo.toml --all-features check
+      - name: Timeline attachment schema regression
+        if: ${{ steps.scope.outputs.schema != 'false' }}
+        run: scripts/run-build.sh node scripts/verify-r13.mjs
+      - name: SQLite migration regression
+        if: ${{ steps.scope.outputs.schema != 'false' }}
+        run: python3 scripts/verify-sd07.py
+      - name: Management UI typecheck
+        if: ${{ steps.scope.outputs.frontend != 'false' }}
+        run: scripts/run-build.sh pnpm typecheck:front
+      - name: Repository lint
+        if: ${{ steps.scope.outputs.lint != 'false' }}
+        run: scripts/run-build.sh pnpm lint
+      - name: Management UI tests
+        if: ${{ steps.scope.outputs.frontend != 'false' }}
+        run: scripts/run-build.sh pnpm test:front --maxWorkers=1
+      - name: Development script tests
+        if: ${{ steps.scope.outputs.dev != 'false' }}
+        run: scripts/run-build.sh pnpm test:dev
+      - name: PWA typecheck
+        if: ${{ steps.scope.outputs.pwa != 'false' }}
+        run: scripts/run-build.sh npm --prefix clients/pwa run check
+      - name: PWA tests
+        if: ${{ steps.scope.outputs.pwa != 'false' }}
+        run: scripts/run-build.sh npm --prefix clients/pwa test
 
-  pwa:
-    name: PWA (vue-tsc / release test and build)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: client/pwa
+  pr-gate:
+    name: pr-gate
+    needs: [validate]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: client/pwa/package-lock.json
-      - run: npm ci
-      - run: npm run check
-      # テストとビルドはリリース前の develop -> main の PR に集約する。
-      - name: Test for release
-        if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'develop'
-        run: npm test
-      - name: Build for release
-        if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'develop'
-        run: npm run build
-
-  lint:
-    name: Lint (biome)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
+      # No checkout or PR code needed to evaluate the validation result.
+      - name: Require completed validation
+        env:
+          VALIDATION_RESULT: ${{ needs.validate.result }}
+        run: |
+          if [ "$VALIDATION_RESULT" != success ]; then
+            echo "Required validation did not succeed: $VALIDATION_RESULT" >&2
+            exit 1
+          fi

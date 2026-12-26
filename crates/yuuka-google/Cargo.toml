@@ -1,6 +1,6 @@
 [package]
 name = "yuuka-google"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -19,14 +19,16 @@ serde.workspace = true
 serde_json.workspace = true
 getrandom.workspace = true
 hex.workspace = true
-# バックアップ（BackupPort live 実装）: 一時 SQLite エクスポート + ZIP 化 + Drive multipart アップロード。
+base64.workspace = true              # Bot のバックアップファイルの暗号文
+# バックアップ（BackupPort live 実装）: 一時 SQLite エクスポート + ZIP 化 + Drive への分割アップロード。
 tracing.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 zip.workspace = true
 tempfile.workspace = true
+tokio.workspace = true               # カレンダー一覧の裏での取り直し
 
 [dev-dependencies]
-tokio.workspace = true
+yuuka-test-support.workspace = true
 
 [lints]
 workspace = true

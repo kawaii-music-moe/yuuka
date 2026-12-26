@@ -1,6 +1,6 @@
 [package]
 name = "yuuka-timeline"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -23,9 +23,11 @@ base64.workspace = true                   # メディア base64 アップロー�
 getrandom.workspace = true                # メディアファイル名 suffix の CSPRNG（推測不能化）
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 tower = { workspace = true, features = ["util"] }
 tempfile = "3"
+yuuka-web = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

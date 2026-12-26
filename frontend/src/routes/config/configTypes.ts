@@ -6,7 +6,7 @@
 // 共通の $lib/api/types に無い、この2タブ固有の形状をここに集約する（芋づる fetch のためのユーティリティ含む）。
 // ─────────────────────────────────────────────────────────────────────────────
 
-import type { Bot } from "$lib/stores/activeBot";
+import type { SessionUser } from "$lib/stores/session";
 
 /** system_default / bot_default_* は属性系カードを owner/Admin 限定表示にするための判定。 */
 export function isSystemDefaultBot(botId: string | undefined | null): boolean {
@@ -52,10 +52,13 @@ export interface DiscordTokenResponse {
 	success: boolean;
 	message?: string;
 	tokenMasked?: string;
+	/** トークンが登録済みか（本体は返さない） */
+	hasToken?: boolean;
 }
 
 // ── /api/bots（属性カードが現在の Bot を探す） ───────────────────────────────
 export interface BotAttrView {
+	name_linked_to_discord?: boolean;
 	id: string;
 	user_id: string;
 	name: string;
@@ -64,24 +67,11 @@ export interface BotAttrView {
 	discord_username?: string | null;
 	discord_application_id?: string | null;
 	recommended_persona_id?: number | null;
-	[k: string]: unknown;
 }
 export interface BotListResp {
 	success: boolean;
 	message?: string;
 	bots?: BotAttrView[];
-}
-
-// ── /api/bots/presets ─────────────────────────────────────────────────────────
-export interface PresetItem {
-	id: string;
-	displayName: string;
-	capabilities: string[];
-}
-export interface PresetsResp {
-	success: boolean;
-	message?: string;
-	presets?: PresetItem[];
 }
 
 // ── /api/bots/modules ─────────────────────────────────────────────────────────
@@ -144,6 +134,9 @@ export interface AssistantRateLimits {
 	guildPerDay: number;
 }
 export interface AssistantConfigResp {
+	llm?: { provider: string; model: string };
+	llm_defaults?: { provider: string; model: string };
+	llm_models?: string[];
 	success: boolean;
 	message?: string;
 	has_gemini_key?: boolean;
@@ -171,6 +164,7 @@ export interface GuildOptionsResp {
 	message?: string;
 	available?: boolean;
 	members?: GuildOptionItem[];
+	channels?: GuildOptionItem[];
 	roles?: GuildOptionItem[];
 }
 
@@ -229,17 +223,21 @@ export function guildLabel(guilds: AssistantGuild[], guildId: string): string {
 	return g?.guild_name ? g.guild_name : `ギルド ${guildId}`;
 }
 
-/** owner/Admin 判定用のヘルパ。activeBot には user_id が無いため /api/bots の結果と突き合わせる。 */
-export function isOwnerOrAdmin(
-	bot: BotAttrView | undefined,
-	activeUserId: string,
-	role: "user" | "admin" | undefined,
-): boolean {
-	if (role === "admin") return true;
-	return !!bot && bot.user_id === activeUserId;
+/** ギルドを選ぶプルダウン（Select）の選択肢 */
+export function guildOptions(
+	guilds: AssistantGuild[],
+): { value: string; label: string }[] {
+	return guilds.map((g) => ({
+		value: g.guild_id,
+		label: g.guild_name ?? `ギルド ${g.guild_id}`,
+	}));
 }
 
-/** activeBot ストアの Bot（null 可）から id を安全に取り出す。 */
-export function botIdOf(b: Bot): string | undefined {
-	return b?.id;
+/** owner/Admin 判定用のヘルパ。activeBot には user_id が無いため /api/bots の結果と突き合わせる。 */
+export function isOwnerOrAdmin(
+	bot: BotAttrView | null | undefined,
+	user: SessionUser,
+): boolean {
+	if (user?.role === "admin") return true;
+	return !!bot && bot.user_id === (user?.discordId ?? "");
 }

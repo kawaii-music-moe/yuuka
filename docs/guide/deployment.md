@@ -1,121 +1,275 @@
-# Docker デプロイ・複数インスタンス運用
+# 本番デプロイ（systemd）
 
-同一ホスト上で Yuuka を複数インスタンス（本番 `prod` / 開発 `dev` / 任意の `<name>`）として互いに隔離して起動するための運用ガイドです。1 つの `Dockerfile` / `docker-compose.yml` をインスタンスごとの設定で使い回します。
+Yuuka の本番を、ユーザー systemd のサービスとしてホストで直接動かす手順です。立て方は 2 つあります。
 
-スクリプトの詳細リファレンスは [../../deploy/README.md](../../deploy/README.md) を参照。ローカル/開発で直接動かす場合は [setup.md](setup.md)。
+| 立て方 | 向いている人 | 更新 |
+|---|---|---|
+| [リリースから立てる](#リリースから立てる) | 使うだけの人（標準）。ビルド環境は要りません | [リリースから更新する](#リリースから更新する) |
+| [ソースから立てる](#ソースから立てる) | コードを変える人、develop の最新版を追う人 | [デプロイ・更新](#デプロイ更新ソースから立てた場合) |
+
+どちらもディレクトリの配置は同じで、バックアップや外部公開などの説明は共通です。dev や日々のデプロイの細かい挙動は
+[deploy/README.md](../../deploy/README.md)、ローカルで試すだけなら [setup.md](setup.md) を参照してください。
 
 ---
 
 ## 前提
 
-- Docker Engine + Docker Compose v2 以上
-- ホストユーザーが `docker` グループに所属（`sudo` なしで `docker` を使える）
+- Linux（ユーザー systemd が使えること。ログアウト後も動かすなら `loginctl enable-linger "$USER"`）
+- Redis（`redis-server`）、Chromium（ブラウザ操作を使う場合）、fonts-noto-cjk（グラフの日本語）
+- ログインに使う OIDC プロバイダー（Google・Keycloak・Authentik など）
+- 外部公開する場合はトンネル（Cloudflare Tunnel 等）かリバースプロキシ
+- **リリースから立てる場合**: x86_64 で、glibc 2.39 以降の Linux（Ubuntu 24.04・Debian 13 以降など。`ldd --version` で確認できます）。
+  NixOS や Alpine（musl）、ARM では動かないので、ソースから立ててください
+- **ソースから立てる場合**: Rust（`rust-toolchain.toml` の版）、Node.js 24 + pnpm 9、npm
 
-各インスタンスは `COMPOSE_PROJECT_NAME` で名前空間が分離され、専用のネットワーク・Redis コンテナ・データ（bind マウント）・ホストポートを持ちます。
+> パッケージで入れた Redis が自動で起動している場合（Ubuntu・Debian の `redis-server` など）は、下の `yuuka-redis.service` と
+> ポート 6379 が重なります。`sudo systemctl disable --now redis-server` で止めるか、`yuuka-redis.service` を使わず、
+> `yuuka.service` の `Requires=` と `After=` から `yuuka-redis.service` を外してください。
 
 ---
 
-## 初期セットアップ
+## リリースから立てる
 
-インスタンスごとに `deploy/<name>/` を用意します（`*.example` をコピーして編集）。
+`~/yuuka` に置く例です（別の場所に置くなら、ユニットの例の `%h/yuuka` を書き換えます）。
+
+### 1. ダウンロードして展開する
+
+[リリースの一覧](https://github.com/kawaii-music-moe/yuuka/releases)で版を選び、`yuuka-<版>-linux-x86_64.tar.gz` と
+`.sha256` をダウンロードします。同じディレクトリで次を実行します。
 
 ```bash
-cp deploy/prod/instance.env.example deploy/prod/instance.env
-cp deploy/prod/config.yaml.example  deploy/prod/config.yaml
-openssl rand -base64 48 | tr -d '\n' > deploy/prod/secret.key
-chmod 600 deploy/prod/secret.key
-# instance.env（ポート/パス/プロジェクト名）と config.yaml（招待コード/OAuth/BASE_URL 等）を編集
+VERSION=<版>                                            # 例: β2.0.0 なら 2.0.0
+sha256sum -c "yuuka-$VERSION-linux-x86_64.tar.gz.sha256"   # OK と出ることを確かめる
+mkdir ~/yuuka
+tar -xzf "yuuka-$VERSION-linux-x86_64.tar.gz" -C ~/yuuka --strip-components=1
+cd ~/yuuka
+deploy/prod/bin/yuuka --version
 ```
 
-- `instance.env` — 非機密の起動パラメータ（`COMPOSE_PROJECT_NAME` / `HOST_PORT` / `BIND_ADDR` / `DATA_DIR` / `CONFIG_FILE` / `PUID` / `PGID` / `YUUKA_IMAGE_TAG` / `DOCKER_NET_SUBNET` / `TRUSTED_PROXIES`）。値に `$` を含めないこと。
-  - `YUUKA_IMAGE_TAG` — このインスタンス専用の Docker イメージタグ（例: prod=`latest` / dev=`dev`）。他インスタンスと共有すると `update` が互いのイメージを巻き込んで壊す。
-  - `DOCKER_NET_SUBNET` / `TRUSTED_PROXIES` — 下記「外部公開」を参照。他インスタンスと重複しない値にすること。
-- `secret.key` — 暗号化シークレット（`YUUKA_ENCRYPTION_SECRET`）。生値のみを 1 行で保存。
-- `config.yaml` — システム共通設定。`*.example` を参照。
+入っているのは、実行ファイル（`deploy/prod/bin/yuuka`）、画面（管理画面と PWA。`dist/public`）、設定とユニットの雛形、手順書です。
+次のものは入っていません。使う場合は、同じ版のタグのソースから各自でビルドします。
 
-> いずれも git 管理外（`*.example` だけが追跡されます）。
+- Android・Wear OS（[clients/android](https://github.com/kawaii-music-moe/yuuka/blob/main/clients/android/README.md)）と、デスクトップ（`clients/desktop`）のクライアント
+- 音声モデルと音声生成サーバー（[deploy/README.md](../../deploy/README.md#音声モデルpwa-の音声チャット)）。無ければ、読み上げは端末の標準の声になります
+
+### 2. 設定する
+
+```bash
+cp deploy/prod/config.yaml.example deploy/prod/config.yaml
+ln -s deploy/prod/config.yaml config.yaml                     # yuuka は作業ディレクトリの config.yaml を読む
+openssl rand -base64 48 | tr -d '\n' > deploy/prod/secret.key
+chmod 600 deploy/prod/config.yaml deploy/prod/secret.key
+mkdir -p data
+```
+
+`deploy/prod/config.yaml` を編集します。ログインするまでに必要なのは次の項目です。
+
+1. `BASE_URL`: ブラウザで開く URL（[外部公開](#外部公開リバースプロキシ--cloudflare-tunnel)）。
+2. `OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET`: プロバイダーにクライアントを登録し、戻り先を
+   `{BASE_URL}/api/auth/oidc/callback` にします（[設定の例](setup.md#discord-を使わずに立てる最小構成)）。
+3. `ADMIN_EMAILS`・`ADMIN_OIDC_SUBJECTS`・`ADMIN_DISCORD_IDS` のどれか: 最初の管理者です。既定は招待制なので、
+   指定しないと誰も登録できません。
+
+`secret.key` は、失くすと保存済みのトークンや API キーを読めなくなります。別の場所にも控えてください。
+
+### 3. 起動する
+
+日本以外で使う場合は、先に `yuuka.service` の `TZ` を書き換えます。使い始めてからの変更には注意が要ります
+（[タイムゾーン](setup.md#タイムゾーン)）。`YUUKA_INIT_DB=1` は、DB を新しく作る初回だけ渡します。
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/systemd/yuuka.service.example       ~/.config/systemd/user/yuuka.service
+cp deploy/systemd/yuuka-redis.service.example ~/.config/systemd/user/yuuka-redis.service
+# Ubuntu 23.10 以降だけ: 下の「Ubuntu で動かすとき」のコマンドを、ここで実行する
+systemctl --user daemon-reload
+systemctl --user enable --now yuuka-redis.service
+systemctl --user set-environment YUUKA_INIT_DB=1
+systemctl --user enable --now yuuka.service
+curl -s -o /dev/null -w '%{http_code}\n' --retry 10 --retry-connrefused http://127.0.0.1:3402/   # 200 なら起動している
+systemctl --user unset-environment YUUKA_INIT_DB
+```
+
+起動しないときは `journalctl --user -u yuuka.service -n 100` を見ます。`{BASE_URL}/manage/` を開き、管理者に指定した
+アカウントでログインしたら完了です。ほかの人は、管理画面「招待コード」で発行したリンクから登録します。
+毎日の[バックアップ](#db-のバックアップ)も設定してください。
+
+### Ubuntu で動かすとき
+
+Ubuntu 23.10 以降は、一般ユーザーが名前空間を作ることを制限しています（`sysctl kernel.apparmor_restrict_unprivileged_userns`
+が `1`）。ユニットの隔離の設定がこれに当たり、`status=218/CAPABILITIES` か `226/NAMESPACE` で起動しません。
+名前空間が要る隔離だけを外す追加の設定を置きます。
+
+```bash
+for unit in yuuka yuuka-redis yuuka-backup; do
+  mkdir -p ~/.config/systemd/user/$unit.service.d
+  cp deploy/systemd/no-userns.conf.example ~/.config/systemd/user/$unit.service.d/no-userns.conf
+done
+systemctl --user daemon-reload
+```
+
+外すと、yuuka は実行ユーザーのホーム全体を読み書きできます。ほかの用途のファイルを置いていない、yuuka 専用の OS ユーザーで
+動かしてください。隔離を残したい場合は、代わりにホスト側の制限を外す方法もあります
+（`kernel.apparmor_restrict_unprivileged_userns=0`）。ただし、ホストのすべてのプログラムに影響します。
 
 ---
 
-## デプロイ・更新
+## リリースから更新する
 
-コードを変更したら `pnpm run deploy` だけで反映できます。内部で「現行イメージ退避 → ビルド（Rust バイナリ + SPA）→ コンテナ再作成 → ヘルスチェック」を実行します。DB マイグレーションは起動時に自動適用されます。
+先に [CHANGELOG.md](https://github.com/kawaii-music-moe/yuuka/blob/main/CHANGELOG.md) かリリースのページで、今の版（`deploy/prod/bin/yuuka --version`）より
+新しいすべての版の「更新時の注意」を読みます。マイグレーションは前方専用で、起動時に自動で当たります。
 
-| コマンド | 動作 |
-|---|---|
-| `pnpm run deploy` | 本番(prod)をビルドして反映 |
-| `pnpm run deploy:rollback` | 直前イメージ（`yuuka:prev-prod`）へ戻す |
-| `pnpm run deploy:verify` | ヘルスチェックのみ（HTTP / Bot ログイン / エラー件数） |
-| `pnpm run deploy:logs` | 本番ログ追従 |
-| `pnpm run deploy:ps` / `deploy:down` | 状態確認 / 停止・撤去 |
+新しい版をダウンロードしたディレクトリで `sha256sum -c` まで済ませ、`ARCHIVE` に tar.gz の絶対パスを入れて実行します。
+
+```bash
+ARCHIVE=/path/to/yuuka-<版>-linux-x86_64.tar.gz
+cd ~/yuuka
+systemctl --user stop yuuka.service
+deploy/prod/bin/yuuka backup --to data/before-update        # 失敗したら、ここで止める
+rm -rf previous && mkdir previous
+mv deploy/prod/bin/yuuka dist/public previous/               # 前の版を残す
+tar -xzf "$ARCHIVE" -C ~/yuuka --strip-components=1
+systemctl --user start yuuka.service
+curl -s -o /dev/null -w '%{http_code}\n' --retry 10 --retry-connrefused http://127.0.0.1:3402/   # 200 なら起動している
+```
+
+- `config.yaml`・`secret.key`・`data/` は配布物に入っていないので、そのまま残ります。`run-yuuka.sh` と `redis.conf`、
+  雛形、手順書は新しい版で上書きされます。
+- 設定キーやユニットが変わった版では、`config.yaml` と `~/.config/systemd/user/` のユニットを手で直します（自動では変わりません）。
+
+### 前の版へ戻す
+
+マイグレーションが当たった DB は、前の版では開けません。DB も更新前に戻すので、**更新した後の書き込みは消えます。**
+
+```bash
+cd ~/yuuka
+systemctl --user stop yuuka.service
+mkdir -p data/after-update && mv data/yuuka.db* data/after-update/   # 今の DB を残す
+rm -rf deploy/prod/bin/yuuka dist/public
+cp -a previous/yuuka deploy/prod/bin/yuuka && cp -a previous/public dist/public
+cp "$(ls data/before-update/yuuka-*.db | tail -1)" data/yuuka.db   # 更新の直前のバックアップ
+systemctl --user start yuuka.service
+```
+
+---
+
+## ソースから立てる
+
+チェックアウトを `~/yuuka` に置く例です（ユニットの例の `%h/yuuka` を、置いた場所に合わせて書き換えます）。
+
+```bash
+git clone https://github.com/kawaii-music-moe/yuuka.git ~/yuuka && cd ~/yuuka
+git switch develop
+
+# 設定とシークレット（どちらも git 管理外）
+cp deploy/prod/config.yaml.example deploy/prod/config.yaml   # BASE_URL・OIDC・Google 等を編集
+ln -s deploy/prod/config.yaml config.yaml                     # yuuka は作業ディレクトリの config.yaml を読む
+openssl rand -base64 48 | tr -d '\n' > deploy/prod/secret.key
+chmod 600 deploy/prod/config.yaml deploy/prod/secret.key
+
+# ユニット
+mkdir -p ~/.config/systemd/user
+cp deploy/systemd/yuuka.service.example       ~/.config/systemd/user/yuuka.service
+cp deploy/systemd/yuuka-redis.service.example ~/.config/systemd/user/yuuka-redis.service
+systemctl --user daemon-reload
+systemctl --user enable --now yuuka-redis.service
+systemctl --user enable yuuka.service
+```
+
+- `secret.key` — 暗号化シークレット（`YUUKA_ENCRYPTION_SECRET`）。生値のみを 1 行で保存。失くすと保存済みのトークン・
+  API キー等を読めなくなるので、別の場所にも控えておきます。
+- `config.yaml` — キーの一覧は [.env.example](../../.env.example)。
+- Android アプリも配るなら、JDK 17・Android SDK と FCM の設定（[android_fcm.md](android_fcm.md)）を用意します。無ければ APK なしでデプロイします
+  （[clients/android/README.md](../../clients/android/README.md#配布pwa-からダウンロード)）。
+- サーバーでの音声生成を使うなら `deploy/systemd/yuuka-tts.service.example` も置きます（[deploy/README.md](../../deploy/README.md#音声モデルpwa-の音声チャット)）。
+- ユニットの例はメモリの上限（`MemoryHigh` / `MemoryMax`、Chromium も含む）と隔離を設定しています。ホームは空に見え、
+  チェックアウトは読み取りのみで、書き込めるのは `data/` だけです（無いと起動しないので先に作ります）。メモリの上限は
+  ホストに合わせて変えてください。Chromium の同時起動数は `YUUKA_BROWSER_MAX_PROCESSES` で制限できます（未設定なら上限なし）。
+
+### 初回のデプロイ
+
+DB がまだ無いので、初回だけ `YUUKA_INIT_DB=1` を渡して新規作成させます。
+
+```bash
+mkdir -p data
+systemctl --user set-environment YUUKA_INIT_DB=1
+pnpm run deploy            # ビルド → deploy/prod/bin/yuuka と dist/public を置いて起動 → 確認
+systemctl --user unset-environment YUUKA_INIT_DB
+```
+
+初回ログイン前に `ADMIN_DISCORD_IDS` に管理者の Discord ID を設定してください。指定した ID の新規利用者だけが管理者になります。未設定なら、最初のログイン者も一般利用者になります。既存の権限は維持され、設定を後から追加しても既存利用者は自動昇格しません。既存の一般利用者を管理者にする場合は、既存管理者が管理画面から権限を変更してください。
+
+> **既存の DB を持ってくるとき**: `data/yuuka.db` に置きます。V22 以前の DB は V25 で sk-account に紐付いていない利用者が
+> 所有データごと削除されるので、[setup.md](setup.md) の「既存 DB を新しい版で開くとき」を先に確認してください。
+
+---
+
+## デプロイ・更新（ソースから立てた場合）
+
+```bash
+pnpm run deploy                       # origin/develop を fast-forward → ビルド → 退避 → 入れ替え → 確認
+pnpm run deploy:verify                # 確認だけ
+pnpm run deploy:rollback -- <退避先>  # 退避した状態（バイナリ・画面・DB）へ戻す
+pnpm run deploy:logs                  # journal を追う
+```
+
+- 止めている数秒の間にバイナリ・画面・DB・設定を `deploy/prod/backups/` へ退避します（直近 3 件を残す）。
+- DB マイグレーションは起動時に自動で当たります。前方専用なので、古い版へ戻すときは DB ごと戻ります（`rollback`）。
+- 入れ替えの間は数秒止まり、Bot は自動で再ログインします。
 
 > `pnpm deploy`（`run` 無し）は pnpm 組込みコマンドと衝突するため、必ず `pnpm run deploy` を使います。
-
-開発(dev)インスタンスは pnpm スクリプトを介さず `deploy/instance.sh dev update`（ロールバックは `dev rollback`、ログは `pnpm run deploy:logs:dev` または `dev logs -f`）で操作します。dev は `YUUKA_IMAGE_TAG=dev`（`yuuka:dev`）で prod の `yuuka:latest` と分離されているため、prod と同じ手順で安全に更新できます（`deploy/dev/instance.env` に `YUUKA_IMAGE_TAG=dev` が必要。詳細は [deploy/README.md](../../deploy/README.md#dev-インスタンス)）。
-
-低レベルには `deploy/instance.sh <name> <update|rollback|verify|up -d|down|logs -f|build|ps>` でも操作できます。
-
-再作成時は数秒のダウンタイムが発生し、Bot は自動で再ログインします。
-
-### dev のフロント（Vite dev server・HMR）
-
-dev のフロントは、Vite dev server を Docker で常駐させる `deploy/dev/vite.compose.yml`（API とは別の compose プロジェクト `yuuka-dev-vite`）で動かします。`/api`・`/ws/chat` は dev API（`HOST_PORT`=7856）へ proxy されます。dev API を先に起動しておいてください。
-
-```bash
-# 起動（初回）: パラメータは deploy/dev/.env（未設定でも既定値で動く。変数一覧は deploy/dev/.env.example）
-cp deploy/dev/.env.example deploy/dev/.env
-docker compose -f deploy/dev/vite.compose.yml up -d
-docker compose -f deploy/dev/vite.compose.yml logs -f vite
-
-# 更新: ソース変更は HMR で自動反映。lockfile / 依存が変わったときだけ再起動（pnpm install が走る）
-docker compose -f deploy/dev/vite.compose.yml restart vite
-
-# 停止
-docker compose -f deploy/dev/vite.compose.yml down
-```
-
-既定は `127.0.0.1:7855` で待受、proxy 先は `http://127.0.0.1:7856`、公開ホスト名（トンネル）は `yuuka-dev.kawaii-music.moe` です。使うソースツリー・実行ユーザー・ポート・proxy 先は `deploy/dev/.env` の `VITE_*` で変更できます（変数の一覧・デバッグ用の一時プロキシは [deploy/README.md](../../deploy/README.md#dev-インスタンス) の「フロント（Vite dev server・HMR）」を参照）。
-
----
-
-## 新しいインスタンスを追加する
-
-1. `deploy/<name>/` を作成し `instance.env` / `config.yaml` / `secret.key` を用意（`COMPOSE_PROJECT_NAME` / `HOST_PORT` / `YUUKA_IMAGE_TAG` / `DOCKER_NET_SUBNET` は他インスタンスと重複させない）。
-2. `openssl rand -base64 48 | tr -d '\n' > deploy/<name>/secret.key && chmod 600 deploy/<name>/secret.key`
-3. `deploy/instance.sh <name> update`
 
 ---
 
 ## 暗号化シークレットのローテーション
 
-1. `deploy/<name>/secret.key.new` に新しい鍵を置く（`instance.sh` が `YUUKA_ENCRYPTION_SECRET_NEW` として渡す）。
-2. `deploy/instance.sh <name> up -d` → 起動時に全暗号化データが新鍵で再暗号化される。
-3. 完了後 `secret.key` を新鍵に置き換え、`secret.key.new` を削除して再起動。
+1. `deploy/prod/secret.key.new` に新しい鍵を置く（`run-yuuka.sh` が `YUUKA_ENCRYPTION_SECRET_NEW` として渡す）。
+2. `systemctl --user restart yuuka.service` → 起動時に全暗号化データが新しい鍵で再暗号化される。
+3. 完了後 `secret.key` を新しい鍵に置き換え、`secret.key.new` を削除して再起動。
 
 ---
 
+## DB のバックアップ
+
+サーバー全体のデータは `data/yuuka.db` の 1 ファイルにある（利用者ごとの Google Drive バックアップとは別）。
+`yuuka backup` が、稼働中のサービスを止めずに一貫したコピーを書く。
+
+```bash
+deploy/prod/bin/yuuka backup                      # data/backups/yuuka-<日時>.db に書き、新しい 14 件を残す
+deploy/prod/bin/yuuka backup --to /mnt/backup/yuuka --keep 30
+```
+
+- `VACUUM INTO` で WAL の内容も含めた読み取りスナップショットを取り、`PRAGMA integrity_check` を通してから保存する。
+  検査に失敗したコピーは残さない。保存したファイルは持ち主だけが読める（0600）。
+- DB のパスは `--db` か、サーバーと同じ `config.yaml` / 環境変数の `DB_PATH` から読む（作業ディレクトリで実行する）。
+- 定期実行は `deploy/systemd/yuuka-backup.service.example` と `yuuka-backup.timer.example`（毎日 04:00）を
+  `~/.config/systemd/user/` に置いて `systemctl --user enable --now yuuka-backup.timer`。
+- **`deploy/prod/secret.key` は一緒に控える。** 暗号化された値（Gemini キー・Discord トークン・Google の
+  リフレッシュトークン・Webhook シークレット等）は、同じ鍵が無いと戻しても読めない。鍵は DB とは別の場所に
+  保管し、`yuuka backup` はコピーしない。
+- 保存先を同じディスクに置くなら、別のホストやオブジェクトストレージへも写す（`rsync` など）。`data/backups/`
+  は `data/` ごと git 管理外。
+
+### 戻し方
+
+1. `systemctl --user stop yuuka.service`
+2. 今の DB を退避する: `mv data/yuuka.db data/yuuka.db.broken`（`data/yuuka.db-wal` / `-shm` があれば一緒に）
+3. 戻したい世代をコピーする: `cp data/backups/yuuka-<日時>.db data/yuuka.db`
+4. `systemctl --user start yuuka.service`。バックアップより新しいバイナリで起動すると、不足分のマイグレーションが
+   起動時に当たる（前方専用。古いバイナリへ戻すときは、そのバイナリの時点のバックアップを使う）。
+5. 別のホストへ移すときは `secret.key` と `config.yaml` も同じ内容で置く。鍵が違うと保存済みのトークン類は読めない
+   （利用者に再登録してもらう）。
+
 ## 外部公開（リバースプロキシ / Cloudflare Tunnel）
 
-`instance.env` の `BIND_ADDR` で公開バインドアドレスを切り替えます。
-
-- プロキシ/トンネルがホスト LAN IP へ接続する構成では `0.0.0.0`。
-- 完全にローカル（`127.0.0.1`）からのみ受ける場合は `127.0.0.1` にし、プロキシ側も `localhost` を向けます。
-
-ホスト公開ポートは `HOST_PORT`、コンテナ内待受は固定で `7854` です。
+yuuka は `config.yaml` の `HOST` / `PORT`（例: `127.0.0.1:3402`）で待ち受けます。トンネル / プロキシはこのポートへ
+向け、`BASE_URL` をブラウザで開く公開 URL（`https://...`）にします（OAuth の戻り先・Cookie・CSRF 判定に使います）。
 
 ### 信頼するプロキシ（`TRUSTED_PROXIES`）
 
-cloudflared / nginx 等のプロキシ経由では、Rust から見た直前の接続元は常に Docker ブリッジの
-ゲートウェイ IP になります。`X-Forwarded-For` から実クライアント IP を取り出すには、この
-ゲートウェイ IP を `TRUSTED_PROXIES`（カンマ区切り）に設定する必要があります（未設定だと
-ログイン試行のレート制限キーが実質 IP 単位でなくなり、第三者が特定ユーザーの試行枠を
-使い切ってロックアウトさせられる可能性があります）。
-
-ゲートウェイ IP は Docker がネットワークを再作成するたびに変わりうるため、
-`DOCKER_NET_SUBNET` で bridge のサブネットを固定してください（サブネットの先頭アドレスが
-既定でゲートウェイ IP になります。例: `172.28.0.0/24` → `172.28.0.1`）。複数インスタンスを
-同一ホストで動かす場合は、インスタンスごとに重複しないサブネットを割り当てます
-（`deploy/prod/instance.env.example` / `deploy/dev/instance.env.example` 参照）。
+プロキシ経由では、yuuka から見た直前の接続元はプロキシになります。`X-Forwarded-For` から実クライアント IP を
+取り出すには、そのプロキシの IP を `TRUSTED_PROXIES`（カンマ区切り）に設定します。同じホストで動かすなら
+`127.0.0.1` です（未設定だと X-Forwarded-For を信頼せず、デバイスフロー等のレート制限がプロキシの IP 単位になります）。
 
 ### WebSocket（`/ws/chat`）の透過設定
 
@@ -125,7 +279,7 @@ cloudflared / nginx 等のプロキシ経由では、Rust から見た直前の�
 
   ```nginx
   location /ws/chat {
-      proxy_pass http://127.0.0.1:7854;
+      proxy_pass http://127.0.0.1:3402;
       proxy_http_version 1.1;
       proxy_set_header Upgrade $http_upgrade;
       proxy_set_header Connection "upgrade";
@@ -139,21 +293,90 @@ cloudflared / nginx 等のプロキシ経由では、Rust から見た直前の�
 
 ---
 
-## ロールバック
+## AI プロバイダとモデル
 
-デプロイのたびに `yuuka:prev-<name>` タグへ自動退避されます。問題があれば直前イメージへ即戻せます。
+プロセスの作業ディレクトリにある `.env` に次の既定値を指定できます。
+現在対応するプロバイダは `gemini` のみです。
 
-```bash
-pnpm run deploy:rollback        # = deploy/instance.sh prod rollback
+```dotenv
+LLM_PROVIDER=gemini
+LLM_MODEL=gemini-3.5-flash-lite
 ```
 
----
+この2項目だけは起動時に自動読込され、同名の環境変数がある場合は環境変数を優先します。
+不正なプロバイダ・モデルは起動時に拒否します。本番では作業ディレクトリ（チェックアウト）の `.env` に書きます。
+既定値の変更には再起動が必要です。
 
-## systemd からの移行（レガシー）
+汎用モードの Bot は、「Bot設定」→「LLM機能」で Bot ごとのプロバイダ・モデルを保存できます。
+画面で保存した値を優先し、「既定値に戻す」で環境の既定値を再び使います。
+画面での変更は次のメッセージから有効になり、APIキーは変更・削除されません。
+秘書モードは「あなたの設定」→「AI モデル」で指定した個人モデルを使います。
+既存の個人モデルは維持し、NULL/空の場合だけ環境の既定値へフォールバックします。
+モデルの無料枠・利用上限はGoogle AI Studioで確認してください。
 
-旧構成は systemd ユニット（`yuuka.service`）で常駐していましたが、現在は Docker 運用へ移行済みです。systemd へ一時的に戻す場合は、コンテナと systemd が同じデータを共有するため**同時起動は不可**（SQLite WAL 単一ライター）である点に注意してください。
+## 外部サービスを使う運営者の確認事項
 
-```bash
-deploy/instance.sh prod down
-sudo systemctl enable --now yuuka
-```
+各インスタンスの運営者が、自分の Google Cloud プロジェクト・API キー・Discord アプリについて確認します。以下は 2026-11-11 に公式資料を確認した内容です。公開前や規模が変わる際はリンク先と各管理コンソールの最新案内を確認してください。
+
+### 規約とプライバシーポリシーの用意
+
+ほかの人に使ってもらう前に、利用規約とプライバシーポリシーを用意してください。組み込みのページ（`/manage/terms`・`/manage/privacy`）は、Yuuka の機能に合わせたテンプレートです。法的な確認を受けたものではありません。
+
+- **テンプレートを使う**: 内容が自分の運営に合うかを読んで確かめ、`OPERATOR_NAME`（運営者名）と `OPERATOR_CONTACT`（連絡先の URL・メールアドレスなど）を設定します。未設定の項目は「未設定」と表示されます。どちらも未ログインの人に見えます。
+- **自分のページを使う**: `TERMS_URL` と `PRIVACY_POLICY_URL` に URL を設定します。ログイン画面のリンクがそのページに変わり、組み込みのページを開いた人も移ります。管理画面の「全体設定」で保存した値があれば、そちらを優先します。
+
+次の点は運営者ごとに違うため、テンプレートには書いていません。必要なら自分のページに書いてください。
+
+- 利用できる年齢の条件（下の「Gemini API」の条件も確認してください）
+- 準拠法と、争いになったときの裁判所
+- ログの保存期間、リバースプロキシやアクセス解析など、Yuuka の外で使っているサービス
+
+テンプレートには、会話の記録に保存期限が無いことと、アカウントを削除しても残るもの（操作の記録、自動操作ブラウザの画面の画像、サーバーのバックアップなど）を書いています。アカウントを登録していない Discord の利用者の発言は、その Bot の持ち主がアカウントを削除するまで残ります。利用者から削除を頼まれたときは、運営者が対応します。
+
+### Google OAuth（カレンダー・Drive）
+
+Yuuka は `calendar` と `drive.file` に加えてプロフィール用のスコープを要求します（`crates/yuuka-google/src/http.rs` の `OAUTH_SCOPES`）。Gmail の読み取りは、「メールの要約」を使う利用者にだけ追加で求めます（下の「Gmail」）。公開するプロジェクトには同意画面の運営者情報・ドメイン・規約・プライバシーポリシーと、実際に要求するスコープを登録し、必要な審査を受けてください。
+
+- External / Testing は登録済みのテストユーザー最大 100 人に限られ、認可とリフレッシュトークンは原則 7 日で失効します。Yuuka の Calendar / Drive スコープは基本プロフィールだけの例外に該当しません。継続運用で Testing のままにすると同期やバックアップが止まり、再連携が必要になります。
+- 連携が切れると、利用者本人へ 1 度だけ通知します（`YUUKA_RUST_CRON=1` のとき）。管理画面の「連携サービス › 外部アカウント連携」にも表示され、そこから連携し直せます。切れているあいだは、Google へ確かめ直すのは 1 日 1 回です。通信エラーなどの一時的な失敗では通知しません。
+- In production への公開と、機密・制限付きスコープの審査完了は別です。未承認スコープで未確認アプリの警告が出る場合は、プロジェクトの累計新規利用者数にも上限があります。
+
+公式: [利用対象・公開状態・上限](https://support.google.com/cloud/answer/15549945?hl=en)、[OAuth 2.0 のトークン失効条件](https://developers.google.com/identity/protocols/oauth2/)、[本番公開と審査](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview)。
+
+### Gmail（メールの要約）
+
+「メールの要約」は既定で無効です。使わせる場合だけ、次を準備します。準備しなくても、カレンダーと Drive の連携には影響しません。以下は 2026-12-23 に公式資料を確認した内容です。
+
+1. OAuth クライアントと同じ Google Cloud プロジェクトで Gmail API を有効にする。
+2. 同意画面のスコープに `https://www.googleapis.com/auth/gmail.readonly` を加える。戻り先の URL は、いまの連携と同じです。
+3. 利用者が管理画面の Bot設定 › 自動化 › メールの要約 で Gmail の読み取りを許可し、説明に同意して有効にする。Gmail の権限を求めるのは、この操作をした利用者だけです。
+
+定期処理なので、`YUUKA_RUST_CRON=1` のときだけ動きます。Pub/Sub の設定は要りません。
+
+- **審査**: `gmail.readonly` は制限付きスコープです。サーバーに保存して扱う公開アプリには、審査に加えて第三者によるセキュリティ評価が毎年必要です。個人利用や、知り合いだけの少人数（100 人未満）の利用などは審査の例外ですが、その場合も [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy) は適用されます。
+- **連携の失効**: External / Testing のままだと、リフレッシュトークンは 7 日で失効します。Gmail の権限を含むトークンは、利用者が Google のパスワードを変えたときにも失効します。失効すると、上の「Google OAuth」のとおり利用者へ 1 度だけ通知します。管理画面から連携し直すと、止まっていた間のメールから続けます（長く止まったときは直近 7 日分まで）。
+- **Gemini の無料枠**: 無料枠に送った内容は、製品の改善と人によるレビューに使われることがあり、規約は個人情報や機密情報を送らないよう求めています。メール本文を無料枠へ送ると、上のポリシーの制限（人による閲覧やモデルの学習への利用の禁止）に合わないおそれがあります。有効にする画面でも警告しますが、Yuuka は API キーが無料枠かどうかを判定できません。有料の API キーだけで使うよう案内してください。
+- **保存**: メールの本文は、`data/yuuka.db` に暗号化せずに保存します。保存日数（はじめは 30 日）が過ぎるか、Google の連携を解除すると消えます。Bot 単位のバックアップにメールは入りませんが、届いた通知の文面は会話の記録として入ります。サーバー全体のバックアップには、メールも通知も入ります。
+
+公式: [Gmail API のスコープ](https://developers.google.com/workspace/gmail/api/auth/scopes)、[制限付きスコープの審査](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification)。
+
+### Gemini API（入力データ・年齢・地域）
+
+API キーは利用者が登録しますが、運営者は、会話、予定・タスク、家計やレシート、連絡先、音声・画像などが、利用する機能に応じて Google に送信されることを利用者に説明してください。
+
+無料サービスでは入力・出力が製品改善や人によるレビューに使われる場合があり、規約は機微情報・機密情報・個人情報を送らないよう求めています。家計・連絡先などを扱う運用は無料枠を前提にせず、課金状態とデータ取扱条件を確認してください。有料サービスにも不正利用監視等の取扱いがあり、「保存されない」とは案内しないでください。
+
+Gemini API の規約には 18 歳以上という条件、18 歳未満がアクセスしうる API クライアントへの制限、提供地域・用途の条件があります。EEA・スイス・英国の利用者向け提供は有料サービスの条件も確認してください。用途と対象者が条件に適合するか、公開前に判断してください。
+
+公式: [Gemini API 追加利用規約](https://ai.google.dev/gemini-api/terms)、[提供地域](https://ai.google.dev/gemini-api/docs/available-regions)。
+
+### Discord（アプリ認証と特権 Intent は別）
+
+Discord は任意です。Discord を使わない構成（Bot を動かさない・`YUUKA_RUST_DISCORD` を設定しない）は、[セットアップの最小構成](setup.md#discord-を使わずに立てる最小構成)を参照してください。以下は Discord の Bot を動かす場合の注意です。
+
+Yuuka の Gateway 接続は `MESSAGE_CONTENT` を要求します（`crates/yuuka-discord/src/tenant.rs`）。Developer Portal の Bot 設定でも必要な Intent を有効にしてください。未設定・未承認なら接続が拒否される場合があります。
+
+- **アプリ認証**: 100 サーバーを超えて Bot を導入するには認証が必要です。Developer Portal の App Verification の要件を満たしてください。
+- **特権 Intent の審査**: 2026-06-10 から、サーバー数ではなく、導入先全体で Bot にアクセスできるユニークユーザー数が基準です。10,000 人のしきい値に近づいたら Portal の通知と申請案内を確認してください。承認済みでも毎年の再申請が必要です。
+
+公式: [アプリ認証](https://support-dev.discord.com/hc/en-us/articles/23926564536471-How-Do-I-Get-My-App-Verified)、[特権 Intent の審査](https://docs.discord.com/developers/gateway/getting-started-with-privileged-intent-review)、[特権 Intent の申請案内](https://support-dev.discord.com/hc/en-us/articles/6205754771351-How-do-I-get-Privileged-Intents-for-my-bot)。

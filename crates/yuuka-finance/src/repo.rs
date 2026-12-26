@@ -7,12 +7,14 @@
 use rusqlite::{params, Row};
 use yuuka_core::scope::ScopedRepo;
 use yuuka_core::{DbError, UserScope};
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{
+    execute_changed, map_sqlite, query_all, query_opt, scope_keys, ReadPool, WriterHandle,
+};
 use yuuka_web::Db;
 
 use crate::dto::{
-    BudgetLimit, CategoryTotal, Expense, MonthlyTrendPoint, NewExpense, NewPlannedPayment,
-    PlannedPayment,
+    BudgetLimit, CategoryTotal, Expense, ExpenseUpdate, MonthlyTrendPoint, NewExpense,
+    NewPlannedPayment, PlannedPayment,
 };
 
 /// 返却列（クリーンビュー・内部列 user_id/bot_id は含めない）。
@@ -24,6 +26,24 @@ const PLAN_COLUMNS: &str = "id, title, amount, category, memo, due_date, repeat_
 
 /// 一覧のデフォルト取得件数（Node financeRoutes: listRecentExpenses(.., 30)）。
 const DEFAULT_LIMIT: i64 = 30;
+
+/// 支払い予定の消込結果（[`ExpenseRepo::settle_plan`] / [`ExpenseRepo::settle_plan_with_expense`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettledPlan {
+    /// 消込に使った支出記録の id（新規に記帳した支出、または指定した記帳済みの支出）。
+    pub expense_id: i64,
+    /// 自動完了した紐付き ToDo の件数。
+    pub completed_todos: i64,
+    /// 止めた紐付きリマインドの id（pending の紐付きリマインドが無ければ `None`）。
+    pub cancelled_reminder_id: Option<i64>,
+}
+
+/// 支払い予定のキャンセル結果（[`ExpenseRepo::cancel_plan`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelledPlan {
+    /// 止めた紐付きリマインドの id（pending の紐付きリマインドが無ければ `None`）。
+    pub cancelled_reminder_id: Option<i64>,
+}
 
 /// finance リポジトリ（DB ハンドルを借用する軽量ラッパ・per-request 構築）。
 pub struct ExpenseRepo<'a> {
@@ -56,23 +76,15 @@ impl<'a> ExpenseRepo<'a> {
                      WHERE user_id = ?1 AND bot_id = ?2 \
                      ORDER BY date DESC, created_at DESC, id DESC LIMIT ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, DEFAULT_LIMIT], row_to_expense)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid, DEFAULT_LIMIT], row_to_expense)
             })
             .await
     }
 
-    /// 指定月（JST 暦月・`date LIKE 'YYYY-MM%'`）の収支を新しい順に全件返す
+    /// 指定月（ローカル暦の月・`date LIKE 'YYYY-MM%'`）の収支を新しい順に全件返す
     /// （PWA `GET /api/client/finance/transactions?month=`・issue #47: Node は `month` を無視し
     /// 常に直近 100 件を返すバグだった）。`date` 列は既にローカル暦日文字列のため、`LIKE` 前方一致は
-    /// JST の月境界と一致する（UTC 変換は不要・issue #43 の対象外）。
+    /// 月境界と一致する（UTC 変換は不要・issue #43 の対象外）。
     ///
     /// # Errors
     /// クエリ失敗時 [`DbError`]。
@@ -91,15 +103,7 @@ impl<'a> ExpenseRepo<'a> {
                      WHERE user_id = ?1 AND bot_id = ?2 AND date LIKE ?3 \
                      ORDER BY date DESC, created_at DESC, id DESC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, like], row_to_expense)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid, like], row_to_expense)
             })
             .await
     }
@@ -116,19 +120,12 @@ impl<'a> ExpenseRepo<'a> {
                     "SELECT {EXPENSE_COLUMNS} FROM expenses \
                      WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![id, uid, bid], row_to_expense)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![id, uid, bid], row_to_expense)
             })
             .await
     }
 
-    /// 収支を記録し、作成後の行を返す（source は常に `manual`）。
+    /// 収支を記録し、作成後の行を返す（source は `manual`）。
     ///
     /// date/time 未指定時は SQLite の localtime を採用（Node 既定と一致）。
     /// type は `income` 以外を `expense` に正規化する（Node financeRoutes parity）。
@@ -136,6 +133,24 @@ impl<'a> ExpenseRepo<'a> {
     /// # Errors
     /// 挿入失敗・作成後の取得失敗時 [`DbError`]。
     pub async fn add(&self, scope: &UserScope, input: NewExpense) -> Result<Expense, DbError> {
+        self.add_with_source(scope, input, "manual").await
+    }
+
+    /// 既存の記帳ツール用。OCR source 以外は manual に正規化する。
+    ///
+    /// # Errors
+    /// 挿入・取得失敗時 [`DbError`]。
+    pub async fn add_with_source(
+        &self,
+        scope: &UserScope,
+        input: NewExpense,
+        source: &str,
+    ) -> Result<Expense, DbError> {
+        let source = if source == "receipt_ocr" {
+            "receipt_ocr"
+        } else {
+            "manual"
+        };
         let (uid, bid) = scope_keys(scope);
         let id = self
             .writer
@@ -152,7 +167,7 @@ impl<'a> ExpenseRepo<'a> {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, \
                              COALESCE(?7, date('now', 'localtime')), \
                              COALESCE(?8, time('now', 'localtime')), \
-                             'manual', datetime('now', 'localtime'))",
+                             ?9, datetime('now', 'localtime'))",
                     params![
                         uid,
                         bid,
@@ -162,6 +177,7 @@ impl<'a> ExpenseRepo<'a> {
                         input.description,
                         input.date,
                         input.time,
+                        source,
                     ],
                 )
                 .map_err(map_sqlite)?;
@@ -173,6 +189,50 @@ impl<'a> ExpenseRepo<'a> {
             .ok_or_else(|| DbError::Operation("inserted expense not found".to_owned()))
     }
 
+    /// 収支を部分更新し、更新後の行を返す（対象がスコープ内に無ければ `None`）。`None` の項目は変更しない。
+    ///
+    /// # Errors
+    /// 更新失敗・更新後の取得失敗時 [`DbError`]。
+    pub async fn update(
+        &self,
+        scope: &UserScope,
+        id: i64,
+        update: ExpenseUpdate,
+    ) -> Result<Option<Expense>, DbError> {
+        let (uid, bid) = scope_keys(scope);
+        let updated = self
+            .writer
+            .transaction(move |tx| {
+                execute_changed(
+                    tx,
+                    "UPDATE expenses SET \
+                           amount = COALESCE(?4, amount), \
+                           category = COALESCE(?5, category), \
+                           memo = COALESCE(?6, memo), \
+                           date = COALESCE(?7, date), \
+                           time = COALESCE(?8, time), \
+                           type = COALESCE(?9, type) \
+                         WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
+                    params![
+                        id,
+                        uid,
+                        bid,
+                        update.amount,
+                        update.category,
+                        update.memo,
+                        update.date,
+                        update.time,
+                        update.r#type,
+                    ],
+                )
+            })
+            .await?;
+        if !updated {
+            return Ok(None);
+        }
+        self.get(scope, id).await
+    }
+
     /// 収支を削除する（削除できたら `true`）。
     ///
     /// # Errors
@@ -181,13 +241,11 @@ impl<'a> ExpenseRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM expenses WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
-                        params![id, uid, bid],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                execute_changed(
+                    tx,
+                    "DELETE FROM expenses WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3",
+                    params![id, uid, bid],
+                )
             })
             .await
     }
@@ -260,28 +318,21 @@ impl<'a> ExpenseRepo<'a> {
         let etype = etype.to_owned();
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT category, SUM(amount) AS total, COUNT(*) AS count \
+                query_all(
+                    conn,
+                    "SELECT category, SUM(amount) AS total, COUNT(*) AS count \
                          FROM expenses \
                          WHERE user_id = ?1 AND bot_id = ?2 AND type = ?3 AND date LIKE ?4 \
                          GROUP BY category ORDER BY total DESC",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid, etype, like], |row| {
+                    params![uid, bid, etype, like],
+                    |row| {
                         Ok(CategoryTotal {
                             category: row.get("category")?,
                             total: row.get("total")?,
                             count: row.get("count")?,
                         })
-                    })
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    },
+                )
             })
             .await
     }
@@ -322,30 +373,23 @@ impl<'a> ExpenseRepo<'a> {
         let rows: Vec<MonthlyTrendPoint> = self
             .read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT substr(date, 1, 7) AS month, \
+                query_all(
+                    conn,
+                    "SELECT substr(date, 1, 7) AS month, \
                                 COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income, \
                                 COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense \
                          FROM expenses \
                          WHERE user_id = ?1 AND bot_id = ?2 AND substr(date, 1, 7) >= ?3 \
                          GROUP BY month",
-                    )
-                    .map_err(map_sqlite)?;
-                let mapped = stmt
-                    .query_map(params![uid, bid, oldest], |row| {
+                    params![uid, bid, oldest],
+                    |row| {
                         Ok(MonthlyTrendPoint {
                             month: row.get("month")?,
                             income: row.get("income")?,
                             expense: row.get("expense")?,
                         })
-                    })
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in mapped {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    },
+                )
             })
             .await?;
 
@@ -375,20 +419,13 @@ impl<'a> ExpenseRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT category, limit_amount FROM budget_limits \
+                query_all(
+                    conn,
+                    "SELECT category, limit_amount FROM budget_limits \
                          WHERE user_id = ?1 AND bot_id = ?2 ORDER BY category",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], row_to_budget_limit)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    params![uid, bid],
+                    row_to_budget_limit,
+                )
             })
             .await
     }
@@ -432,14 +469,12 @@ impl<'a> ExpenseRepo<'a> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
-                let n = tx
-                    .execute(
-                        "DELETE FROM budget_limits \
+                execute_changed(
+                    tx,
+                    "DELETE FROM budget_limits \
                          WHERE user_id = ?1 AND bot_id = ?2 AND category = ?3",
-                        params![uid, bid, category],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![uid, bid, category],
+                )
             })
             .await
     }
@@ -462,14 +497,7 @@ impl<'a> ExpenseRepo<'a> {
                     "SELECT {PLAN_COLUMNS} FROM planned_payments \
                      WHERE user_id = ?1 AND bot_id = ?2 AND id = ?3"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![uid, bid, id], row_to_plan)
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                    None => Ok(None),
-                }
+                query_opt(conn, &sql, params![uid, bid, id], row_to_plan)
             })
             .await
     }
@@ -504,15 +532,7 @@ impl<'a> ExpenseRepo<'a> {
                          ORDER BY due_date ASC, id ASC"
                     )
                 };
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, bid], row_to_plan)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, &sql, params![uid, bid], row_to_plan)
             })
             .await
     }
@@ -557,13 +577,20 @@ impl<'a> ExpenseRepo<'a> {
             .ok_or_else(|| DbError::Operation("inserted planned_payment not found".to_owned()))
     }
 
-    /// 支払い予定をキャンセルする（pending のみ対象・キャンセルできたら `true`）。
+    /// 支払い予定をキャンセルする（pending のみ対象）。
     ///
-    /// Node `cancelPlannedPayment` parity（`plans/delete` は成否 bool だけを返す）。
+    /// Node `cancelPlannedPayment` parity。同じトランザクションで紐付く期日前リマインドも止める
+    /// （R15・[`cancel_linked_reminder`]）。`plans/delete` は成否 bool だけを返す。
+    ///
+    /// 返り値: キャンセルできたら [`CancelledPlan`]、pending の予定が無ければ `None`。
     ///
     /// # Errors
     /// 更新失敗時 [`DbError`]。
-    pub async fn cancel_plan(&self, scope: &UserScope, id: i64) -> Result<bool, DbError> {
+    pub async fn cancel_plan(
+        &self,
+        scope: &UserScope,
+        id: i64,
+    ) -> Result<Option<CancelledPlan>, DbError> {
         let (uid, bid) = scope_keys(scope);
         self.writer
             .transaction(move |tx| {
@@ -575,7 +602,13 @@ impl<'a> ExpenseRepo<'a> {
                         params![uid, bid, id],
                     )
                     .map_err(map_sqlite)?;
-                Ok(n > 0)
+                if n == 0 {
+                    return Ok(None);
+                }
+                let cancelled_reminder_id = cancel_linked_reminder(tx, &uid, &bid, id)?;
+                Ok(Some(CancelledPlan {
+                    cancelled_reminder_id,
+                }))
             })
             .await
     }
@@ -611,18 +644,12 @@ impl<'a> ExpenseRepo<'a> {
                                   - julianday(date(COALESCE(?3, date('now','localtime'))))) ASC, \
                               ABS(amount - ?7) ASC"
                 );
-                let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(
-                        params![uid, bid, date, category, lower, upper, amount],
-                        row_to_plan,
-                    )
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(
+                    conn,
+                    &sql,
+                    params![uid, bid, date, category, lower, upper, amount],
+                    row_to_plan,
+                )
             })
             .await
     }
@@ -738,11 +765,14 @@ impl<'a> ExpenseRepo<'a> {
     /// Node `plans/pay` の手順を1つの writer トランザクションで再現する:
     /// (1) 実支払いを Expense（source=manual・type=expense）として記録、
     /// (2) 予定を `status='settled'` + `settled_expense_id` へ更新、
-    /// (3) 紐付く未完了 ToDo（`linked_payment_id` = 予定 id・status='open'）を `done` へ自動完了。
+    /// (3) 紐付く未完了 ToDo（`linked_payment_id` = 予定 id・status='open'）を `done` へ自動完了、
+    /// (4) 紐付く期日前リマインドを止める（R15・[`cancel_linked_reminder`]）。
+    /// (4) は Node では LLM 経路（`settlePlannedPayment`）だけが行っていたが、支払済みの予定の
+    /// 通知が残らないよう HTTP 経路でも行う。
     /// Node は繰り返し予定の次回自動生成を **HTTP 経路では行わない**（cron/LLM 経路のみ）ため、
     /// ここでも `advance_recurring` 相当は行わない（厳密 parity）。
     ///
-    /// 返り値: 記録した Expense の id と、自動完了した ToDo 件数。
+    /// 返り値: 記録した Expense の id・自動完了した ToDo 件数・止めたリマインド（[`SettledPlan`]）。
     ///
     /// # Errors
     /// 各更新失敗時 [`DbError`]。
@@ -750,7 +780,7 @@ impl<'a> ExpenseRepo<'a> {
         &self,
         scope: &UserScope,
         plan: &PlannedPayment,
-    ) -> Result<(i64, i64), DbError> {
+    ) -> Result<SettledPlan, DbError> {
         let (uid, bid) = scope_keys(scope);
         let plan_id = plan.id;
         let amount = plan.amount;
@@ -782,28 +812,127 @@ impl<'a> ExpenseRepo<'a> {
                 .map_err(map_sqlite)?;
 
                 // (3) 紐付く未完了 ToDo を自動完了（§3.4.3 手順4）。件数を返す。
-                let completed = tx
+                let completed_todos = complete_linked_todos(tx, &uid, &bid, plan_id)?;
+
+                // (4) 支払済みになったので紐付く期日前リマインドを止める（R15）。
+                let cancelled_reminder_id = cancel_linked_reminder(tx, &uid, &bid, plan_id)?;
+
+                Ok(SettledPlan {
+                    expense_id,
+                    completed_todos,
+                    cancelled_reminder_id,
+                })
+            })
+            .await
+    }
+
+    /// pending の支払い予定を **記帳済みの支出** で消込する（Node `settlePlannedPayment` の
+    /// `expense_id` 指定・R14）。
+    ///
+    /// [`Self::settle_plan`] と違い Expense を新規に記録しない（レシート等で先に記帳した支払いを
+    /// 消込んでも二重計上にならない）。1 つの writer トランザクションで:
+    /// (1) 予定を `status='settled'` + `settled_expense_id`=`expense_id` へ更新、
+    /// (2) 紐付く未完了 ToDo を `done` へ自動完了、(3) 紐付く期日前リマインドを止める（R15）。
+    /// (1) は予定が pending で、かつ `expense_id` がスコープ内の `type='expense'` の記録である
+    /// 場合だけ行う。支出の存在・種別は tool 層が先に確かめて個別のメッセージを返すが、その後の
+    /// 削除・別経路の消込と競合しても誤って紐付けないよう、更新条件にも含める。
+    ///
+    /// 返り値: 消込できたら [`SettledPlan`]（`expense_id` は指定した支出）、条件を満たさず何も
+    /// 変更しなかったら `None`。
+    ///
+    /// # Errors
+    /// 各更新失敗時 [`DbError`]。
+    pub async fn settle_plan_with_expense(
+        &self,
+        scope: &UserScope,
+        plan_id: i64,
+        expense_id: i64,
+    ) -> Result<Option<SettledPlan>, DbError> {
+        let (uid, bid) = scope_keys(scope);
+        self.writer
+            .transaction(move |tx| {
+                // (1) 予定を消込（pending のみ・スコープ内の支出記録に限り settled_expense_id を記録）。
+                let n = tx
                     .execute(
-                        "UPDATE todos \
-                         SET status = 'done', updated_at = datetime('now', 'localtime') \
-                         WHERE user_id = ?1 AND bot_id = ?2 \
-                           AND linked_payment_id = ?3 AND status = 'open'",
-                        params![uid, bid, plan_id],
+                        "UPDATE planned_payments \
+                         SET status = 'settled', settled_expense_id = ?1, \
+                             updated_at = datetime('now', 'localtime') \
+                         WHERE user_id = ?2 AND bot_id = ?3 AND id = ?4 AND status = 'pending' \
+                           AND EXISTS (SELECT 1 FROM expenses \
+                                       WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3 \
+                                         AND type = 'expense')",
+                        params![expense_id, uid, bid, plan_id],
                     )
                     .map_err(map_sqlite)?;
+                if n == 0 {
+                    return Ok(None);
+                }
 
-                Ok((expense_id, i64::try_from(completed).unwrap_or(i64::MAX)))
+                // (2) 紐付く未完了 ToDo を自動完了（§3.4.3 手順4）。
+                let completed_todos = complete_linked_todos(tx, &uid, &bid, plan_id)?;
+
+                // (3) 支払済みになったので紐付く期日前リマインドを止める（R15）。
+                let cancelled_reminder_id = cancel_linked_reminder(tx, &uid, &bid, plan_id)?;
+
+                Ok(Some(SettledPlan {
+                    expense_id,
+                    completed_todos,
+                    cancelled_reminder_id,
+                }))
             })
             .await
     }
 }
 
-/// スコープから所有 String キーを取り出す（`spawn_blocking` の `'static` クロージャ用）。
-fn scope_keys(scope: &UserScope) -> (String, String) {
-    (
-        scope.user_id().as_str().to_owned(),
-        scope.bot_id().as_str().to_owned(),
-    )
+/// 支払い予定に紐付く未完了 ToDo（`linked_payment_id` = 予定 id・status='open'）を `done` へ
+/// 更新し、件数を返す（消込時の自動完了・§3.4.3 手順4）。
+fn complete_linked_todos(
+    tx: &rusqlite::Transaction,
+    uid: &str,
+    bid: &str,
+    plan_id: i64,
+) -> Result<i64, DbError> {
+    let completed = tx
+        .execute(
+            "UPDATE todos \
+             SET status = 'done', updated_at = datetime('now', 'localtime') \
+             WHERE user_id = ?1 AND bot_id = ?2 \
+               AND linked_payment_id = ?3 AND status = 'open'",
+            params![uid, bid, plan_id],
+        )
+        .map_err(map_sqlite)?;
+    Ok(i64::try_from(completed).unwrap_or(i64::MAX))
+}
+
+/// 支払い予定に紐付く期日前リマインド（`planned_payments.linked_reminder_id`）が pending なら
+/// `cancelled` にして通知を止め、その id を返す（消込・キャンセル時・R15・Node
+/// `reminderRepo.cancelReminder` 相当）。紐付きが無い、または送信済み・取消済み・削除済みなら
+/// 何もせず `None`。リマインドもスコープ（user_id/bot_id）で絞る。
+fn cancel_linked_reminder(
+    tx: &rusqlite::Transaction,
+    uid: &str,
+    bid: &str,
+    plan_id: i64,
+) -> Result<Option<i64>, DbError> {
+    let reminder_id: Option<i64> = query_opt(
+        tx,
+        "SELECT linked_reminder_id FROM planned_payments \
+             WHERE user_id = ?1 AND bot_id = ?2 AND id = ?3",
+        params![uid, bid, plan_id],
+        |r| r.get(0),
+    )?
+    .flatten();
+    let Some(reminder_id) = reminder_id else {
+        return Ok(None);
+    };
+    let n = tx
+        .execute(
+            "UPDATE reminders SET status = 'cancelled' \
+             WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3 AND status = 'pending'",
+            params![reminder_id, uid, bid],
+        )
+        .map_err(map_sqlite)?;
+    Ok((n > 0).then_some(reminder_id))
 }
 
 /// SQLite 行を [`Expense`] へ変換する。

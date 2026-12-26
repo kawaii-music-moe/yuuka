@@ -6,7 +6,7 @@
 
 use rusqlite::{params, Row};
 use yuuka_core::{CrossUserAccess, DbError};
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all};
 
 use crate::repo::ScheduleRepo;
 
@@ -39,13 +39,7 @@ impl ScheduleRepo<'_> {
                      AND datetime(start_at, '-' || remind_before_minutes || ' minutes') \
                          <= datetime('now', 'localtime') \
                      AND start_at >= datetime('now', 'localtime', '-2 minutes')";
-                let mut stmt = conn.prepare(sql).map_err(map_sqlite)?;
-                let rows = stmt.query_map([], row_to_due).map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, sql, [], row_to_due)
             })
             .await
     }

@@ -10,6 +10,8 @@
 //! GCM は 12 バイト IV・16 バイト authTag。RustCrypto の `encrypt` は `ciphertext||tag` を返すため、
 //! 末尾 16 バイトを tag として分離して Node のカラム分割（`iv`/`auth_tag`）に合わせる。
 //!
+//! 生の値を残さずに照合するためのハッシュ（[`sha256_hex`]）もここに置く。
+//!
 //! DAG: `crypto → core`（config から秘密を受け取る）。DB 依存はローテーション（[`rotate`]）のみ。
 
 use std::collections::HashMap;
@@ -20,6 +22,7 @@ use aes_gcm::{Aes256Gcm, Key, Nonce};
 use argon2::{Algorithm, Argon2, Params as Argon2Params, Version};
 use scrypt::{scrypt, Params as ScryptParams};
 use secrecy::{ExposeSecret, SecretString};
+use sha2::{Digest, Sha256};
 
 pub mod rotate;
 
@@ -89,6 +92,16 @@ pub struct Encrypted {
     pub auth_tag: String,
 }
 
+/// AES-256-GCM の暗号化結果（バイト列のまま）。バックアップのような大きいデータに使う。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptedBytes {
+    pub ciphertext: Vec<u8>,
+    /// IV / ノンス（12 バイト）。
+    pub iv: Vec<u8>,
+    /// authTag（16 バイト）。
+    pub auth_tag: Vec<u8>,
+}
+
 /// システム鍵を導出する（`scrypt(secret, SYSTEM_SALT, N=16384/r=8/p=1, 32)`）。
 ///
 /// # Errors
@@ -130,23 +143,41 @@ pub fn derive_user_key(secret: &str, salt_hex: &str) -> Result<[u8; KEY_LEN], Cr
 /// # Errors
 /// 乱数取得失敗で [`CryptoError::Random`]、暗号化失敗で [`CryptoError::Encrypt`]。
 pub fn encrypt_with_key(key: &[u8; KEY_LEN], plaintext: &str) -> Result<Encrypted, CryptoError> {
+    let sealed = encrypt_bytes_with_key(key, plaintext.as_bytes())?;
+    Ok(Encrypted {
+        encrypted: hex::encode(sealed.ciphertext),
+        iv: hex::encode(sealed.iv),
+        auth_tag: hex::encode(sealed.auth_tag),
+    })
+}
+
+/// 導出済み鍵で任意のバイト列を AES-256-GCM 暗号化する（IV は毎回 CSPRNG で生成）。
+///
+/// Bot パッケージの SQLite/ZIP のような非 UTF-8 ペイロード向け。認証タグにより改ざんも検出できる。
+///
+/// # Errors
+/// 乱数取得失敗で [`CryptoError::Random`]、暗号化失敗で [`CryptoError::Encrypt`]。
+pub fn encrypt_bytes_with_key(
+    key: &[u8; KEY_LEN],
+    plaintext: &[u8],
+) -> Result<EncryptedBytes, CryptoError> {
     let mut iv = [0u8; IV_LEN];
     getrandom::getrandom(&mut iv).map_err(|e| CryptoError::Random(e.to_string()))?;
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
     let nonce = Nonce::from_slice(&iv);
     // RustCrypto の encrypt は ciphertext||tag を返す。末尾 TAG_LEN を tag として分離。
-    let ct_and_tag = cipher
-        .encrypt(nonce, plaintext.as_bytes())
+    let mut ciphertext = cipher
+        .encrypt(nonce, plaintext)
         .map_err(|_| CryptoError::Encrypt)?;
-    if ct_and_tag.len() < TAG_LEN {
+    let Some(tag_at) = ciphertext.len().checked_sub(TAG_LEN) else {
         return Err(CryptoError::Encrypt);
-    }
-    let (ciphertext, tag) = ct_and_tag.split_at(ct_and_tag.len() - TAG_LEN);
-    Ok(Encrypted {
-        encrypted: hex::encode(ciphertext),
-        iv: hex::encode(iv),
-        auth_tag: hex::encode(tag),
+    };
+    let auth_tag = ciphertext.split_off(tag_at);
+    Ok(EncryptedBytes {
+        ciphertext,
+        iv: iv.to_vec(),
+        auth_tag,
     })
 }
 
@@ -161,23 +192,38 @@ pub fn decrypt_with_key(
     auth_tag_hex: &str,
 ) -> Result<String, CryptoError> {
     let iv = hex::decode(iv_hex).map_err(|_| CryptoError::BadIv)?;
+    let auth_tag = hex::decode(auth_tag_hex).map_err(|_| CryptoError::BadAuthTag)?;
+    let ciphertext = hex::decode(encrypted_hex).map_err(|_| CryptoError::BadCiphertext)?;
+    let plain = decrypt_bytes_with_key(key, ciphertext, &iv, &auth_tag)?;
+    String::from_utf8(plain).map_err(|_| CryptoError::NotUtf8)
+}
+
+/// 導出済み鍵で任意のバイト列を復号・認証する（[`encrypt_bytes_with_key`] の逆）。
+///
+/// # Errors
+/// IV・authTag の長さ不正で [`CryptoError::BadIv`] / [`CryptoError::BadAuthTag`]、認証失敗で
+/// [`CryptoError::Decrypt`]。
+pub fn decrypt_bytes_with_key(
+    key: &[u8; KEY_LEN],
+    ciphertext: Vec<u8>,
+    iv: &[u8],
+    auth_tag: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
     if iv.len() != IV_LEN {
         return Err(CryptoError::BadIv);
     }
-    let tag = hex::decode(auth_tag_hex).map_err(|_| CryptoError::BadAuthTag)?;
-    if tag.len() != TAG_LEN {
+    if auth_tag.len() != TAG_LEN {
         return Err(CryptoError::BadAuthTag);
     }
-    let mut buf = hex::decode(encrypted_hex).map_err(|_| CryptoError::BadCiphertext)?;
     // RustCrypto の decrypt は ciphertext||tag を 1 バッファで受ける。
-    buf.extend_from_slice(&tag);
+    let mut buf = ciphertext;
+    buf.extend_from_slice(auth_tag);
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    let nonce = Nonce::from_slice(&iv);
-    let plain = cipher
+    let nonce = Nonce::from_slice(iv);
+    cipher
         .decrypt(nonce, buf.as_ref())
-        .map_err(|_| CryptoError::Decrypt)?;
-    String::from_utf8(plain).map_err(|_| CryptoError::NotUtf8)
+        .map_err(|_| CryptoError::Decrypt)
 }
 
 /// ユーザー登録時のソルト生成（CSPRNG・16 バイト hex＝Node `generateUserSalt` と同一形式）。
@@ -188,6 +234,18 @@ pub fn generate_user_salt() -> Result<String, CryptoError> {
     let mut salt = [0u8; 16];
     getrandom::getrandom(&mut salt).map_err(|e| CryptoError::Random(e.to_string()))?;
     Ok(hex::encode(salt))
+}
+
+/// 文字列(UTF-8) の SHA-256 を**小文字 hex**で返す（Node `sha256Hex` と一致）。
+///
+/// 端末トークン（`desktop_tokens.token_hash`）とセッション（Redis の `session:{hash}`）のキーになるので、
+/// 書く側（yuuka-auth）と引く側（yuuka-auth・yuuka-device）で同じものを使う。
+#[must_use]
+pub fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// システム鍵を保持し、システム／ユーザー両方の暗号化を提供するハンドル。
@@ -312,6 +370,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sha256_hex_matches_node() {
+        // Node: crypto.createHash("sha256").update("abc").digest("hex")
+        assert_eq!(
+            sha256_hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // 空文字の既知ベクタ。
+        assert_eq!(
+            sha256_hex(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
     fn system_key_is_deterministic_and_secret_dependent() {
         let a = derive_system_key("hunter2").unwrap();
         let b = derive_system_key("hunter2").unwrap();
@@ -330,6 +402,16 @@ mod tests {
         assert_eq!(enc.auth_tag.len(), 32);
         let back = decrypt_with_key(&key, &enc.encrypted, &enc.iv, &enc.auth_tag).unwrap();
         assert_eq!(back, "gemini-api-key-XYZ");
+    }
+
+    #[test]
+    fn binary_roundtrip() {
+        let key = derive_user_key("123456", "00112233445566778899aabbccddeeff").unwrap();
+        let input = [0_u8, 255, 83, 81, 76, 105, 116, 101, 0, 128];
+        let enc = encrypt_bytes_with_key(&key, &input).unwrap();
+        assert_eq!(enc.ciphertext.len(), input.len());
+        let back = decrypt_bytes_with_key(&key, enc.ciphertext, &enc.iv, &enc.auth_tag).unwrap();
+        assert_eq!(back, input);
     }
 
     #[test]

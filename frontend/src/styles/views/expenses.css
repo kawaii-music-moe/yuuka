@@ -1,0 +1,39 @@
+/* 2 カラムの並び・説明文・小さなバッジ（元は家計の画面用。リマインダー・Playbook・各設定ページで使う）。 */
+
+/* 2 カラムの並び */
+.expense-actions-columns {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 24px;
+	margin-bottom: 30px;
+}
+
+.action-column {
+	display: flex;
+	flex-direction: column;
+	background-color: transparent;
+	border: none;
+	border-radius: 0;
+	padding: 16px 0;
+}
+
+.description-text {
+	font-size: 0.75rem;
+	color: var(--color-zinc-muted);
+	line-height: 1.4;
+	margin-top: 8px;
+	margin-bottom: 12px;
+}
+
+.badge {
+	font-size: 0.65rem;
+	font-weight: 700;
+	padding: 2px 6px;
+	border-radius: var(--radius);
+}
+
+.badge-accent {
+	background-color: transparent;
+	color: var(--color-white);
+	border: 1px solid var(--border-matte);
+}

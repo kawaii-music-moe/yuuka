@@ -2,7 +2,7 @@
 //!
 //! 認可は [`AuthenticatedUser`] extractor で型強制、DB は `State<Db>` サブステートで取得、
 //! スコープは **共通の [`resolve_scope`]**（`?botId=` を bot アクセス認可つきで解決・
-//! 未アクセスは system_default にフォールバック）で束ねて repo に渡す。
+//! 未指定・system_default は 403、未アクセスは 404）で束ねて repo に渡す。
 //! 本ルータは supervisor 側で共通レイヤ（CSRF/body 上限）配下にマージされる。
 //!
 //! **機密ドメイン**: 返す DTO は暗号化列・鍵材料を持たない（[`crate::dto`] のクリーンビュー）。
@@ -139,7 +139,7 @@ async fn register(
         return Err(ApiError(WebError::Validation(msg)));
     }
 
-    let user_id = user.0.discord_id.clone();
+    let user_id = user.0.user_id.clone();
     let repo = CredentialRepo::new(&db);
     // ユーザー鍵導出ソルト（未登録ユーザーはパスワードマネージャを利用できない・Node `requireUserSalt`）。
     let Some(salt) = repo.user_salt(&user_id).await? else {

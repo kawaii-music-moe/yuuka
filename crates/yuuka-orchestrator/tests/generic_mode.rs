@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::{Arc, Mutex};
+use yuuka_test_support::TestDb;
 
 use async_trait::async_trait;
 use secrecy::SecretString;
@@ -21,18 +22,23 @@ use yuuka_orchestrator::{ChatEngine, GeminiFactory};
 use yuuka_tools::ToolRegistry;
 use yuuka_web::Db;
 
-static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 事前計画（R06）の呼び出しか。計画は本編の応答・記録の対象にしない。
+fn is_planner_call(system_instruction: Option<&str>) -> bool {
+    system_instruction
+        .is_some_and(|s| s.starts_with(yuuka_orchestrator::turn_plan::PLANNER_INSTRUCTION))
+}
 
-fn fresh_db() -> (Db, std::path::PathBuf) {
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "yuuka_generic_it_{}_{n}.sqlite",
-        std::process::id()
-    ));
-    {
-        rusqlite::Connection::open(&path).expect("seed file");
-    }
-    let db = Db::open(&path).expect("open db");
+/// 計画に失敗した応答（計画なし＝能力で絞ったツールのまま本編を進める）。
+fn no_plan() -> GenerateContentResponse {
+    serde_json::from_value(json!({
+        "candidates": [ { "content": { "role": "model", "parts": [ { "text": "{}" } ] } } ]
+    }))
+    .unwrap()
+}
+
+fn fresh_db() -> (TestDb, std::path::PathBuf) {
+    let db = TestDb::migrated();
+    let path = db.path().to_path_buf();
     (db, path)
 }
 
@@ -48,11 +54,11 @@ fn seed_guild_bot(
     owner: &str,
     with_key: bool,
 ) {
-    // bots.user_id は users(discord_id) を FK 参照する → オーナーを先に seed。
+    // bots.user_id は users(id) を FK 参照する → オーナーを先に seed。
     conn(path)
         .execute(
-            "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt, role) \
-             VALUES (?1, ?1, 'x', '00', 'user')",
+            "INSERT OR IGNORE INTO users (id, username, salt, role) \
+             VALUES (?1, ?1, '00', 'user')",
             rusqlite::params![owner],
         )
         .expect("seed owner");
@@ -104,11 +110,14 @@ struct FakeBackend {
 impl GenerateBackend for FakeBackend {
     async fn generate(
         &self,
-        _system_instruction: Option<&str>,
+        system_instruction: Option<&str>,
         _declarations: &[FunctionDeclaration],
         _contents: &[Content],
         _tool_config: Option<ToolConfig>,
     ) -> Result<GenerateContentResponse, GeminiError> {
+        if is_planner_call(system_instruction) {
+            return Ok(no_plan());
+        }
         Ok(self
             .responses
             .lock()
@@ -120,14 +129,22 @@ impl GenerateBackend for FakeBackend {
 
 struct FakeFactory {
     text: String,
+    expected_model: Option<String>,
 }
 
 impl GeminiFactory for FakeFactory {
     fn build(
         &self,
-        _model: &str,
+        model: &str,
         _api_key: SecretString,
     ) -> Result<Arc<dyn GenerateBackend>, GeminiError> {
+        if self
+            .expected_model
+            .as_deref()
+            .is_some_and(|expected| model != expected)
+        {
+            return Err(GeminiError::Transport(format!("unexpected model: {model}")));
+        }
         let resp: GenerateContentResponse = serde_json::from_value(json!({
             "candidates": [ { "content": { "role": "model", "parts": [ { "text": self.text } ] } } ]
         }))
@@ -155,6 +172,7 @@ fn engine_with(db: Db, crypto: Arc<SystemCrypto>, text: &str) -> ChatEngine {
         ToolRegistry::new(),
         Arc::new(FakeFactory {
             text: text.to_owned(),
+            expected_model: None,
         }),
         None,
         Arc::new(yuuka_mcp::NullMcpClient),
@@ -174,11 +192,46 @@ fn speaker(user: &str, name: &str) -> Speaker {
 }
 
 #[tokio::test]
+async fn guild_uses_saved_bot_model() {
+    let (db, path) = fresh_db();
+    let crypto = Arc::new(SystemCrypto::new(SecretString::from("gen-secret")).unwrap());
+    seed_guild_bot(&path, &crypto, "botG", "owner1", true);
+    conn(&path).execute("UPDATE bots SET llm_provider = 'gemini', llm_model = 'gemini-3.5-flash-lite' WHERE id = 'botG'", []).unwrap();
+    let engine = ChatEngine::new(
+        db.db(),
+        Some(crypto),
+        ToolRegistry::new(),
+        Arc::new(FakeFactory {
+            text: "ok".to_owned(),
+            expected_model: Some("gemini-3.5-flash-lite".to_owned()),
+        }),
+        None,
+        Arc::new(yuuka_mcp::NullMcpClient),
+        None,
+    );
+    let reply = engine
+        .process_guild(
+            &BotId::new("botG"),
+            &GuildId::new("g1"),
+            speaker("mem1", "test"),
+            IncomingChat {
+                text: "hello".to_owned(),
+                ..IncomingChat::default()
+            },
+            null_sink(),
+            Arc::new(NoopDelivery),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.text, "ok");
+}
+
+#[tokio::test]
 async fn process_guild_persists_prefixed_and_replies() {
     let (db, path) = fresh_db();
     let crypto = Arc::new(SystemCrypto::new(SecretString::from("gen-secret".to_owned())).unwrap());
     seed_guild_bot(&path, &crypto, "botG", "owner1", true);
-    let engine = engine_with(db, crypto, "こんにちは、メンバーさん！");
+    let engine = engine_with(db.db(), crypto, "こんにちは、メンバーさん！");
 
     let reply = engine
         .process_guild(
@@ -216,7 +269,7 @@ async fn embed_only_guild_reply_does_not_persist_empty_string() {
     let crypto = Arc::new(SystemCrypto::new(SecretString::from("gen-secret".to_owned())).unwrap());
     seed_guild_bot(&path, &crypto, "botG", "owner1", true);
     let engine = engine_with(
-        db,
+        db.db(),
         crypto,
         "```json\n{\"title\":\"天気\",\"description\":\"晴れ\"}\n```",
     );
@@ -260,7 +313,7 @@ async fn process_bot_dm_uses_separate_context() {
     let (db, path) = fresh_db();
     let crypto = Arc::new(SystemCrypto::new(SecretString::from("gen-secret".to_owned())).unwrap());
     seed_guild_bot(&path, &crypto, "botG", "owner1", true);
-    let engine = engine_with(db, crypto, "動作確認 OK です。");
+    let engine = engine_with(db.db(), crypto, "動作確認 OK です。");
 
     let reply = engine
         .process_bot_dm(
@@ -294,11 +347,14 @@ struct CapturingBackend {
 impl GenerateBackend for CapturingBackend {
     async fn generate(
         &self,
-        _system_instruction: Option<&str>,
+        system_instruction: Option<&str>,
         _declarations: &[FunctionDeclaration],
         contents: &[Content],
         _tool_config: Option<ToolConfig>,
     ) -> Result<GenerateContentResponse, GeminiError> {
+        if is_planner_call(system_instruction) {
+            return Ok(no_plan());
+        }
         self.seen.lock().unwrap().push(contents.to_vec());
         Ok(serde_json::from_value(json!({
             "candidates": [ { "content": { "role": "model", "parts": [ { "text": self.text } ] } } ]
@@ -341,7 +397,7 @@ async fn guild_context_is_scoped_per_channel() {
     seed_guild_bot(&path, &crypto, "botG", "owner1", true);
     let seen: Arc<Mutex<Vec<Vec<Content>>>> = Arc::new(Mutex::new(Vec::new()));
     let engine = ChatEngine::new(
-        db,
+        db.db(),
         Some(crypto),
         ToolRegistry::new(),
         Arc::new(CapturingFactory {
@@ -407,7 +463,7 @@ async fn missing_bot_key_degrades_by_scope() {
     let (db, path) = fresh_db();
     let crypto = Arc::new(SystemCrypto::new(SecretString::from("gen-secret".to_owned())).unwrap());
     seed_guild_bot(&path, &crypto, "botNoKey", "owner1", false);
-    let engine = engine_with(db, crypto, "使われない");
+    let engine = engine_with(db.db(), crypto, "使われない");
 
     // owner DM: キー未設定は ⚠️ テキストで案内。
     let dm = engine
@@ -456,7 +512,7 @@ async fn non_llm_error_returns_bot_persona_reply() {
     conn(&path)
         .execute_batch("ALTER TABLE message_logs RENAME TO message_logs_broken")
         .expect("break table");
-    let engine = engine_with(db, crypto, "すみません、ちょっと調子が悪いみたいです…");
+    let engine = engine_with(db.db(), crypto, "すみません、ちょっと調子が悪いみたいです…");
 
     let reply = engine
         .process_guild(

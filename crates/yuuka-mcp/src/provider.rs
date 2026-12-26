@@ -7,26 +7,37 @@
 //! を済ませ、[`ToolProvider::list`] は生成済み宣言を（露出ゲート越しに）返すだけにする。Node が FC ループ
 //! 前に `getMcpFunctionModuleForBot` で FunctionModule を組むのと同じ分業。
 //!
-//! **スコープ規約（Node v5/v7）**: 共有秘書（`system_default`）は発話者本人が付与した許可分 + システム
-//! レベル登録のみ（[`repo::list_servers_granted_to_bot_scoped`]・クロステナント露出防止）。単一所有 Bot は
-//! owner の許可をそのまま使う（[`repo::list_servers_granted_to_bot`]）。呼び出し時の再検証も同一スコープ。
+//! **ターンで外部サーバーを待たない**（issue #331 項目 1）: TTL を過ぎたキャッシュはそのまま使い、
+//! `tools/list` の再取得は `tokio::spawn` で裏に回す（stale-while-revalidate。結果は次のターンから使う）。
+//! 同じサーバーの再取得は同時に 1 本だけにし、失敗したサーバーは [`TOOLS_REFRESH_FAILURE_BACKOFF`] の間
+//! 再試行しない（[`RefreshGate`]）。一度も取得できていないサーバーだけはその場で取りに行くが、
+//! サーバー間は並行で、ターンが待つのは全体で [`INITIAL_TOOLS_FETCH_WAIT`] まで（間に合わなければ
+//! 取得は裏で続け、次のターンから使う）。
+//!
+//! **スコープ規約**: Bot へ許可されたサーバー + システムレベル登録（[`repo::list_servers_granted_to_bot`]）。
+//! 呼び出し時の再検証も同一スコープ。システムデフォルト Bot（`system_default`）は案内役でツールを
+//! 使わないため、常に空 provider にする（issue #143）。
 //!
 //! **露出ゲート**: MCP 動的ツールは秘書ツール（Node は `caps.has("mcp")` 経路のみ・秘書経路）。
 //! [`ToolExposure`] を `mcp` 能力 + 秘書経路で構成し、`list` で `is_visible(ctx)` を通す。
 //!
 //! **live 検証は実環境へ延期**: 実 MCP サーバーへの `tools/list`/`tools/call` HTTP はネットワークを要する
-//! ためユニットテスト対象外（[`crate::HttpMcpClient`] 同様）。ユニットテストは純ロジック（動的ツール名の
+//! ためユニットテスト対象外（[`crate::RmcpClient`] 同様）。ユニットテストは純ロジック（動的ツール名の
 //! 生成/衝突退避、fake `McpClient` からの `list` 組み立て、`invoke` の dispatch 経路と `tools/call` 形状、
-//! キャッシュ TTL、露出ゲート）に限定する。
+//! キャッシュ TTL と裏での再取得、露出ゲート）に限定する。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use jiff::ZonedDateTime;
 use serde_json::{json, Value};
+use yuuka_core::datetime::db_to_zoned;
+use yuuka_core::refresh::{RefreshGate, RefreshTicket};
+use yuuka_core::text::truncate_chars;
 use yuuka_core::tool::{FunctionDeclaration, ToolExposure};
-use yuuka_core::{ToolContext, ToolError, ToolName, ToolOutcome, ToolProvider};
+use yuuka_core::{BotId, ToolContext, ToolError, ToolName, ToolOutcome, ToolProvider};
 use yuuka_web::Db;
 
 use crate::repo::{self, McpServerRecord};
@@ -37,6 +48,14 @@ const MAX_FUNCTION_NAME_LENGTH: usize = 63;
 
 /// ツールキャッシュの TTL（Node `TOOLS_CACHE_TTL_MS` = 1 時間ごとに再取得・§4.4.2）。
 pub const TOOLS_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+
+/// ツール一覧の再取得に失敗したサーバーを、次に試すまで空ける時間（issue #331 項目 1）。
+///
+/// 応答しないサーバーへ毎ターン接続を試みて、そのたびにタイムアウトまで待つことを避ける。
+pub const TOOLS_REFRESH_FAILURE_BACKOFF: Duration = Duration::from_secs(5 * 60);
+
+/// 一度も取得できていないサーバーの `tools/list` を、ターンの中で待つ上限（全サーバー合計）。
+pub const INITIAL_TOOLS_FETCH_WAIT: Duration = Duration::from_secs(5);
 
 /// 名前空間接頭辞（Node `mcp{serverId}_...`）。ここでは接頭辞だけを定数化し名前生成は関数で行う。
 const MCP_PREFIX: &str = "mcp";
@@ -57,7 +76,7 @@ pub fn mcp_function_name(server_id: i64, tool_name: &str) -> String {
         })
         .collect();
     let name = format!("{MCP_PREFIX}{server_id}_{sanitized}");
-    truncate_chars(&name, MAX_FUNCTION_NAME_LENGTH)
+    truncate_chars(&name, MAX_FUNCTION_NAME_LENGTH).to_owned()
 }
 
 /// 名前衝突時に決定的な短ハッシュを付与して 63 文字以内で一意化する（Node `disambiguateFunctionName`）。
@@ -80,18 +99,13 @@ fn disambiguate_function_name(server_id: i64, tool_name: &str, used: &HashSet<St
     candidate
 }
 
-/// 文字数（char 単位・Node `slice` パリティ）で切り詰める。
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    s.chars().take(max_chars).collect()
-}
-
 /// `sha1(serverId:toolName)` の先頭 6 桁 hex（Node `createHash("sha1")...digest("hex").slice(0,6)`）。
 fn short_hash(server_id: i64, tool_name: &str) -> String {
     use sha1::{Digest, Sha1};
     let digest = Sha1::digest(format!("{server_id}:{tool_name}").as_bytes());
     // hex 文字列の先頭 6 桁（= 3 バイト分）。
     let hex = hex::encode(digest);
-    truncate_chars(&hex, 6)
+    truncate_chars(&hex, 6).to_owned()
 }
 
 /// dispatch 表の 1 エントリ（Function 名 → 所有サーバー + ツール名）。
@@ -103,15 +117,6 @@ struct DispatchEntry {
     tool_name: String,
     /// 表示名（監査 target・成功応答の `server`）。
     server_name: String,
-}
-
-/// スコープ解決の 2 モード（Node v7）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
-    /// 共有秘書（`system_default`）: 発話者本人が付与した許可 + システムレベルのみ。
-    SharedSecretary,
-    /// 単一所有 Bot: owner の許可 + システムレベル。
-    OwnedBot,
 }
 
 /// 各ユーザーの MCP サーバー群から動的登録した provider。会話 1 ターンごとに [`Self::discover`] で作る。
@@ -128,8 +133,6 @@ pub struct McpProvider {
     db: Db,
     /// この provider を組んだ Bot ID（再検証スコープの鍵）。
     bot_id: String,
-    /// スコープモード（共有秘書 or 単一所有 Bot）。
-    scope: Scope,
 }
 
 impl McpProvider {
@@ -146,43 +149,47 @@ impl McpProvider {
 
     /// 会話 1 ターンの MCP 動的ツールを探索して provider を構築する（Node `getMcpFunctionModuleForBot`）。
     ///
-    /// 手順: (1) スコープ解決（`system_default` は発話者スコープ）→ enabled 絞り込み。(2) キャッシュが古い
-    /// サーバーは `tools/list` で再取得（失敗はキャッシュ続行）。(3) 各ツールを `mcp{id}_{name}` へ命名
-    /// （衝突は退避名で一意化）し宣言 + dispatch 表を組む。サーバー取得自体が失敗しても空 provider を返す
-    /// （FC ループを落とさない・Node の try/catch パリティ）。
+    /// 手順: (1) Bot へ許可されたサーバーを解決 → enabled 絞り込み。(2) 各サーバーのツール定義を
+    /// 集める（[`Self::collect_tools`]。古いキャッシュは裏で再取得し、このターンは既存キャッシュを使う）。
+    /// (3) 各ツールを `mcp{id}_{name}` へ命名（衝突は退避名で一意化）し宣言 + dispatch 表を組む。
+    /// サーバー取得自体が失敗しても空 provider を返す（FC ループを落とさない・Node の try/catch パリティ）。
     ///
-    /// `bot_id == "system_default"` を共有秘書とみなす（Node `isSharedSecretary`）。
-    pub async fn discover(
+    /// `bot_id == "system_default"`（案内役）は探索せず空 provider を返す。
+    pub async fn discover(db: Db, client: Arc<dyn McpClient>, bot_id: &str) -> Self {
+        Self::discover_with_wait(db, client, bot_id, INITIAL_TOOLS_FETCH_WAIT).await
+    }
+
+    /// [`Self::discover`] の本体。`initial_wait` は未取得サーバーの `tools/list` を待つ上限（テストで短くする）。
+    async fn discover_with_wait(
         db: Db,
         client: Arc<dyn McpClient>,
         bot_id: &str,
-        speaker_user_id: &str,
+        initial_wait: Duration,
     ) -> Self {
-        let scope = if bot_id == "system_default" {
-            Scope::SharedSecretary
-        } else {
-            Scope::OwnedBot
-        };
+        if bot_id == BotId::SYSTEM_DEFAULT {
+            return Self::empty(db, client, bot_id);
+        }
 
         // (1) サーバー解決（失敗は空 provider・Node catch）。
-        let servers = match Self::resolve_servers(&db, bot_id, speaker_user_id, scope).await {
+        let servers = match Self::resolve_servers(&db, bot_id).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(bot = %bot_id, error = %e, "MCP サーバー一覧の取得に失敗（動的ツールをスキップ）");
-                return Self::empty(db, client, bot_id, scope);
+                return Self::empty(db, client, bot_id);
             }
         };
+
+        // (2) ツール定義（サーバーの並び順のまま）。
+        let tool_sets = Self::collect_tools(&db, &client, &servers, initial_wait).await;
 
         let mut declarations = Vec::new();
         let mut dispatch = HashMap::new();
         let mut used_names: HashSet<String> = HashSet::new();
 
-        for server in &servers {
-            // (2) キャッシュ鮮度: 古ければ再取得（失敗は既存キャッシュで続行・Node ensureFreshToolsCache）。
-            let tools = Self::ensure_fresh_tools(&db, client.as_ref(), server).await;
-
+        for (server, tools) in servers.iter().zip(tool_sets) {
             for tool in tools {
-                if tool.name.is_empty() {
+                // 画面専用（`_meta.ui.visibility` に "model" が無い）ツールは AI に見せない（MCP Apps の MUST）。
+                if tool.name.is_empty() || !tool.visible_to_model() {
                     continue;
                 }
                 // (3) Function 名（衝突は退避名で一意化・Node buildMcpFunctionModule）。
@@ -234,12 +241,29 @@ impl McpProvider {
             client,
             db,
             bot_id: bot_id.to_owned(),
-            scope,
         }
     }
 
+    /// 応答待ち表示用のツール名（Function 名 → `mcp:{サーバー名}_{ツール名}`）。
+    ///
+    /// Function 名（`mcp:mcp{id}_...`）はサーバー ID しか含まず利用者には読めないため、PWA / Android の
+    /// 「`notion_search` を呼び出し中...」表示では利用者が付けたサーバー名と上流ツール名に置き換える。
+    /// 名前空間（`mcp:`）は残し、表示側が組み込みツールと同じく先頭の名前空間だけを落とす。
+    #[must_use]
+    pub fn activity_labels(&self) -> HashMap<String, String> {
+        self.dispatch
+            .iter()
+            .map(|(name, entry)| {
+                (
+                    name.as_str().to_owned(),
+                    format!("{MCP_PREFIX}:{}_{}", entry.server_name, entry.tool_name),
+                )
+            })
+            .collect()
+    }
+
     /// 空 provider（サーバー未解決・取得失敗時）。
-    fn empty(db: Db, client: Arc<dyn McpClient>, bot_id: &str, scope: Scope) -> Self {
+    fn empty(db: Db, client: Arc<dyn McpClient>, bot_id: &str) -> Self {
         Self {
             declarations: Vec::new(),
             dispatch: HashMap::new(),
@@ -247,62 +271,143 @@ impl McpProvider {
             client,
             db,
             bot_id: bot_id.to_owned(),
-            scope,
         }
     }
 
-    /// スコープに応じてサーバー一覧を解決し enabled のみへ絞る（Node の filter(enabled===1)）。
+    /// Bot へ許可されたサーバー一覧を解決し enabled のみへ絞る（Node の filter(enabled===1)）。
     async fn resolve_servers(
         db: &Db,
         bot_id: &str,
-        speaker_user_id: &str,
-        scope: Scope,
     ) -> Result<Vec<McpServerRecord>, yuuka_core::DbError> {
-        let servers = match scope {
-            Scope::SharedSecretary => {
-                repo::list_servers_granted_to_bot_scoped(db, bot_id, speaker_user_id).await?
-            }
-            Scope::OwnedBot => repo::list_servers_granted_to_bot(db, bot_id).await?,
-        };
+        let servers = repo::list_servers_granted_to_bot(db, bot_id).await?;
         Ok(servers.into_iter().filter(|s| s.enabled == 1).collect())
     }
 
-    /// キャッシュが TTL 超過なら `tools/list` で再取得して DB を更新する（Node `ensureFreshToolsCache`）。
+    /// 各サーバーのツール定義を、`servers` と同じ順で集める（Node `ensureFreshToolsCache` の置き換え）。
     ///
-    /// `tools_cache_updated` が null/不正日時は「未取得」とみなし必ず再取得する。再取得失敗は既存キャッシュ
-    /// で続行する（FC ループを落とさない）。返り値は最新（または既存）キャッシュの完全ツール定義。
-    async fn ensure_fresh_tools(
+    /// - キャッシュが新しい: そのまま使う。
+    /// - TTL を過ぎている: 既存キャッシュを使い、再取得は裏に回す（このターンは待たない）。
+    /// - 一度も取得できていない: その場で取りに行く。サーバー間は並行で、待つのは全体で `initial_wait`
+    ///   まで。間に合わない・失敗したサーバーは既存キャッシュ（通常は空）で続ける。
+    ///
+    /// どの場合も、同じサーバーの再取得が既に動いているときと、直近に失敗してバックオフ中のときは
+    /// 新しく取りに行かない（[`RefreshGate`]）。
+    async fn collect_tools(
         db: &Db,
-        client: &dyn McpClient,
-        server: &McpServerRecord,
-    ) -> Vec<McpTool> {
-        if cache_is_stale(server.tools_cache_updated.as_deref()) {
-            match client.refresh_tools(server).await {
-                Ok(tools) => {
-                    // キャッシュを永続化（inputSchema 込み）。取得後のレコードから再パースして返す。
-                    let json_str = tools_to_cache_json(&tools);
-                    if let Err(e) = repo::update_tools_cache(db, server.id, &json_str).await {
-                        tracing::warn!(server = %server.name, error = %e, "MCP tools_cache の更新に失敗");
+        client: &Arc<dyn McpClient>,
+        servers: &[McpServerRecord],
+        initial_wait: Duration,
+    ) -> Vec<Vec<McpTool>> {
+        // 状態を持たないクライアント（未配線・テスト用）では、このターン限りの状態で済ませる。
+        let state = client.tools_refresh_state().unwrap_or_default();
+        let now = ZonedDateTime::now();
+        let deadline = tokio::time::Instant::now() + initial_wait;
+
+        // 先に全サーバーの取得を起こしてから待つ（未取得のサーバー同士を並行にする）。
+        let pending: Vec<Option<RefreshHandle>> = servers
+            .iter()
+            .map(|server| {
+                match cache_freshness(server.tools_cache_updated.as_deref(), &now) {
+                    CacheFreshness::Fresh => None,
+                    CacheFreshness::Stale => {
+                        // JoinHandle を捨てても取得は続く。結果は DB に保存され、次のターンから使う。
+                        drop(start_refresh(db, client, server, &state));
+                        None
                     }
-                    return tools;
+                    CacheFreshness::Missing => start_refresh(db, client, server, &state),
                 }
-                Err(e) => {
-                    tracing::warn!(
-                        server = %server.name,
-                        error = %e,
-                        "MCP Tool キャッシュの更新に失敗（既存キャッシュで続行）"
-                    );
+            })
+            .collect();
+
+        let mut tool_sets = Vec::with_capacity(servers.len());
+        for (server, handle) in servers.iter().zip(pending) {
+            let fetched = match handle {
+                Some(handle) => match tokio::time::timeout_at(deadline, handle).await {
+                    Ok(Ok(tools)) => tools,
+                    Ok(Err(e)) => {
+                        tracing::warn!(server = %server.name, error = %e, "MCP Tool の取得タスクが異常終了");
+                        None
+                    }
+                    Err(_) => {
+                        tracing::info!(
+                            server = %server.name,
+                            "MCP Tool の初回取得が待ち時間内に終わらなかった（取得は裏で続け、次のターンから使う）"
+                        );
+                        None
+                    }
+                },
+                None => None,
+            };
+            // 取得できなかった（または取りに行かなかった）サーバーは既存キャッシュを完全パース。
+            tool_sets.push(fetched.unwrap_or_else(|| repo::parse_tools_cache_full(server)));
+        }
+        tool_sets
+    }
+}
+
+/// 裏で動かす `tools/list` 再取得タスク（成功ならツール定義・失敗は `None`）。
+type RefreshHandle = tokio::task::JoinHandle<Option<Vec<McpTool>>>;
+
+/// `tools/list` の再取得をタスクとして起こす。成功したら tools_cache を更新する。
+///
+/// 同じサーバーの再取得が動いている・バックオフ中なら何もせず `None`。
+fn start_refresh(
+    db: &Db,
+    client: &Arc<dyn McpClient>,
+    server: &McpServerRecord,
+    state: &Arc<RefreshGate<i64>>,
+) -> Option<RefreshHandle> {
+    let Some(ticket) = RefreshTicket::acquire(
+        state,
+        server.id,
+        TOOLS_REFRESH_FAILURE_BACKOFF,
+        Instant::now(),
+    ) else {
+        tracing::debug!(
+            server = %server.name,
+            "MCP Tool の再取得は実行中かバックオフ中のため見送り"
+        );
+        return None;
+    };
+    let db = db.clone();
+    let client = Arc::clone(client);
+    let server = server.clone();
+    Some(tokio::spawn(async move {
+        match client.refresh_tools(&server).await {
+            Ok(tools) => {
+                // 取得の途中で URL や認証情報が変わっていたら、前の設定の一覧なので使わない。
+                if !ticket.is_current() {
+                    return None;
                 }
+                // キャッシュを永続化（inputSchema 込み）。保存に失敗すると次も古いままなので失敗扱いにする
+                // （毎ターン取り直さないように）。
+                let json_str = tools_to_cache_json(&tools);
+                let saved = match repo::update_tools_cache(&db, server.id, &json_str).await {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::warn!(server = %server.name, error = %e, "MCP tools_cache の更新に失敗");
+                        false
+                    }
+                };
+                ticket.finish(saved);
+                Some(tools)
+            }
+            Err(e) => {
+                tracing::warn!(
+                    server = %server.name,
+                    error = %e,
+                    "MCP Tool キャッシュの更新に失敗（既存キャッシュで続行・しばらく再試行しない）"
+                );
+                ticket.finish(false);
+                None
             }
         }
-        // キャッシュヒット（または再取得失敗）: 既存キャッシュを完全パース。
-        repo::parse_tools_cache_full(server)
-    }
+    }))
 }
 
 /// `refresh_tools` の結果を tools_cache 用 JSON（`{name, description?, inputSchema?}[]`）へ整形する。
 /// routes.rs の `tools_to_cache_json` と同形（Node `updateToolsCache` パリティ）。
-fn tools_to_cache_json(tools: &[McpTool]) -> String {
+pub(crate) fn tools_to_cache_json(tools: &[McpTool]) -> String {
     let arr: Vec<Value> = tools
         .iter()
         .map(|t| {
@@ -314,66 +419,45 @@ fn tools_to_cache_json(tools: &[McpTool]) -> String {
             if let Some(schema) = &t.input_schema {
                 obj.insert("inputSchema".to_owned(), schema.clone());
             }
+            // MCP Apps の `_meta.ui`（画面の URI と公開先）。ツール定義と同じ形で持つ。
+            if let Some(ui) = &t.ui {
+                obj.insert("_meta".to_owned(), json!({ "ui": ui }));
+            }
             Value::Object(obj)
         })
         .collect();
     serde_json::to_string(&arr).unwrap_or_else(|_| "[]".to_owned())
 }
 
-/// キャッシュが TTL 超過（または未取得）か（Node の `cacheAge > TOOLS_CACHE_TTL_MS`）。
+/// ツールキャッシュの鮮度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CacheFreshness {
+    /// TTL 内。そのまま使う。
+    Fresh,
+    /// TTL 超過（Node の `cacheAge > TOOLS_CACHE_TTL_MS`）。既存キャッシュを使いつつ裏で取り直す。
+    Stale,
+    /// 一度も取得できていない（null / パース不能）。その場で取りに行く。
+    Missing,
+}
+
+/// キャッシュの鮮度を判定する。
 ///
-/// `tools_cache_updated` は `datetime('now','localtime')` 形式（`YYYY-MM-DD HH:MM:SS`・ローカル時刻）。
-/// null/パース不能は「未取得」とみなし常に stale（Node `Number.isFinite(parsedTs) ? ... : Infinity`）。
-fn cache_is_stale(updated: Option<&str>) -> bool {
-    let Some(raw) = updated else {
-        return true; // 未取得 → 常に再取得。
+/// `tools_cache_updated` は DB が `datetime('now','localtime')` で書くローカル時刻なので、`now` の
+/// タイムゾーンの時刻として読み、時差込みで比べる。null/パース不能は「未取得」とみなす
+/// （Node `Number.isFinite(parsedTs) ? ... : Infinity`）。
+fn cache_freshness(updated: Option<&str>, now: &ZonedDateTime) -> CacheFreshness {
+    let updated =
+        updated.and_then(|raw| db_to_zoned(&raw.trim().replace('T', " "), now.time_zone().clone()));
+    let Some(updated) = updated else {
+        return CacheFreshness::Missing;
     };
-    match parse_local_datetime_secs(raw) {
-        Some(then) => {
-            let now = now_unix_secs();
-            // now < then（時計巻き戻し等）でも stale 扱いにはしない（差が TTL 未満なら fresh）。
-            now.saturating_sub(then) > TOOLS_CACHE_TTL.as_secs() as i64
-        }
-        None => true, // 不正日時 → 未取得扱い。
+    let age_secs = now.timestamp().as_second() - updated.timestamp().as_second();
+    // now < updated（時計巻き戻し等）でも stale 扱いにはしない（差が TTL 未満なら fresh）。
+    if age_secs > TOOLS_CACHE_TTL.as_secs() as i64 {
+        CacheFreshness::Stale
+    } else {
+        CacheFreshness::Fresh
     }
-}
-
-/// 現在時刻の Unix 秒（ローカルとの整合のため実時間で比較する）。
-fn now_unix_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// `YYYY-MM-DD HH:MM:SS`（ローカル時刻）を Unix 秒へ変換する。
-///
-/// `tools_cache_updated` は DB がローカルタイムゾーンで書く。TTL 比較には現在時刻もローカル基準で得た
-/// Unix 秒を使うため、ここではローカル時刻の壁時計を「そのまま」秒へ換算し、同じローカル基準の now と
-/// 引き算する（両者が同一 TZ オフセットのため差分は正しい）。DST 境界の 1 時間ずれは TTL=1h の再取得を
-/// 高々 1 回早める/遅らせるだけで実害はない（Node も `Date.parse(local)` で同等の近似）。
-fn parse_local_datetime_secs(raw: &str) -> Option<i64> {
-    let raw = raw.trim().replace('T', " ");
-    let (date, time) = raw.split_once(' ')?;
-    let mut d = date.split('-');
-    let year: i64 = d.next()?.parse().ok()?;
-    let month: i64 = d.next()?.parse().ok()?;
-    let day: i64 = d.next()?.parse().ok()?;
-    let mut t = time.split(':');
-    let hour: i64 = t.next()?.parse().ok()?;
-    let min: i64 = t.next()?.parse().ok()?;
-    let sec: i64 = t.next().unwrap_or("0").parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    // 民間暦 → 通算日数（Howard Hinnant days_from_civil）。ローカル壁時計を「UTC とみなす」秒へ。
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
 }
 
 /// MCP ツールの宣言 description を組む（Node `[MCP拡張: {name}] {desc} {confirmNote}`・1000 字切り詰め）。
@@ -385,14 +469,14 @@ fn build_description(server: &McpServerRecord, tool_description: Option<&str>) -
         ""
     };
     let text = format!("[MCP拡張: {}] {base} {confirm_note}", server.name);
-    truncate_chars(text.trim(), 1000)
+    truncate_chars(text.trim(), 1000).to_owned()
 }
 
 /// MCP `inputSchema` を FC ループの `parametersJsonSchema`（フル JSON Schema）へ正規化する。
 ///
 /// **Node との差分（意図的）**: Node は `jsonSchemaToGeminiSchema` で旧 `Schema` 型へ変換し、空プロパティの
 /// object は `parameters` 自体を省く。Rust コアの [`FunctionDeclaration::parameters_json_schema`] は「フル
-/// JSON Schema を `parametersJsonSchema` へ直送」する契約（[`crate::HttpMcpClient`] 同様に生スキーマを尊重）
+/// JSON Schema を `parametersJsonSchema` へ直送」する契約（[`crate::RmcpClient`] 同様に生スキーマを尊重）
 /// なので、MCP の `inputSchema` をそのまま載せる（Gemini は JSON Schema を直接受け付ける）。schema 欠落は
 /// 空 object（`{"type":"object"}`）へフォールバックする。
 fn normalize_schema(input_schema: Option<Value>) -> Value {
@@ -427,10 +511,7 @@ impl ToolProvider for McpProvider {
         };
 
         // セキュリティ: 呼び出し時点でも可用性を再検証する（無効化/削除・スコープ・§4.4.3）。発話者は ctx.user_id。
-        if !self
-            .is_still_available(entry.server_id, ctx.user_id.as_str())
-            .await
-        {
+        if !self.is_still_available(entry.server_id).await {
             return Ok(ToolOutcome::from_payload(json!({
                 "success": false,
                 "message": "このMCPサーバーは現在利用できません（無効化または削除されています）。",
@@ -490,15 +571,8 @@ impl McpProvider {
     /// 呼び出し時点の可用性再検証（Node `isStillAvailable` クロージャ）。
     ///
     /// スコープ内の可視サーバーに当該 ID があり、かつ enabled なら true。DB エラーは false（安全側）。
-    async fn is_still_available(&self, server_id: i64, speaker_user_id: &str) -> bool {
-        let servers = match self.scope {
-            Scope::SharedSecretary => {
-                repo::list_servers_granted_to_bot_scoped(&self.db, &self.bot_id, speaker_user_id)
-                    .await
-            }
-            Scope::OwnedBot => repo::list_servers_granted_to_bot(&self.db, &self.bot_id).await,
-        };
-        match servers {
+    async fn is_still_available(&self, server_id: i64) -> bool {
+        match repo::list_servers_granted_to_bot(&self.db, &self.bot_id).await {
             Ok(list) => list.iter().any(|s| s.id == server_id && s.enabled == 1),
             Err(e) => {
                 tracing::warn!(error = %e, "MCP 可用性の再検証に失敗（利用不可扱い）");
@@ -510,6 +584,10 @@ impl McpProvider {
 
 #[cfg(test)]
 mod tests {
+    use jiff::tz::{Offset, TimeZone};
+    use jiff::{SignedDuration, Timestamp};
+    use yuuka_core::datetime::local_to_db;
+
     use super::*;
 
     // ── 動的ツール名の生成・衝突退避 ─────────────────────────────────────────────
@@ -616,52 +694,55 @@ mod tests {
 
     // ── キャッシュ TTL 判定 ───────────────────────────────────────────────────
 
-    #[test]
-    fn cache_stale_for_null_and_bad_dates() {
-        assert!(cache_is_stale(None), "未取得は stale");
-        assert!(cache_is_stale(Some("not-a-date")), "不正日時は stale");
-        assert!(cache_is_stale(Some("")), "空は stale");
+    /// UTC・UTC より進んだ／遅れたタイムゾーンの同じ瞬間。
+    fn now_in_zones() -> Vec<ZonedDateTime> {
+        [0, 9, -5]
+            .map(|hours| {
+                Timestamp::from_second(1_800_000_000)
+                    .unwrap()
+                    .to_zoned_datetime(TimeZone::fixed(Offset::constant(hours)))
+            })
+            .to_vec()
+    }
+
+    /// `now` から `secs` 秒ずらした時刻を、DB が書く形（ローカル時刻）にする。
+    fn db_time(now: &ZonedDateTime, secs: i64) -> String {
+        local_to_db(&now.checked_add(SignedDuration::from_secs(secs)).unwrap())
     }
 
     #[test]
-    fn cache_fresh_when_recent_stale_when_old() {
-        // 現在時刻（ローカル壁時計を Unix 秒換算した基準）から数秒前 → fresh。
-        let now = now_unix_secs();
-        let recent = secs_to_local_string(now - 10);
-        assert!(!cache_is_stale(Some(&recent)), "10 秒前は fresh: {recent}");
-        // TTL(1h) + 余裕を超えて過去 → stale。
-        let old = secs_to_local_string(now - (TOOLS_CACHE_TTL.as_secs() as i64) - 120);
-        assert!(cache_is_stale(Some(&old)), "TTL 超過は stale: {old}");
+    fn cache_missing_for_null_and_bad_dates() {
+        for now in now_in_zones() {
+            for updated in [None, Some("not-a-date"), Some("")] {
+                assert_eq!(cache_freshness(updated, &now), CacheFreshness::Missing);
+            }
+        }
     }
 
     #[test]
-    fn datetime_parse_roundtrip() {
-        // parse → 文字列化 → parse が一致（換算の可逆性）。
-        let secs = 1_700_000_000;
-        let s = secs_to_local_string(secs);
-        assert_eq!(parse_local_datetime_secs(&s), Some(secs));
-        // `T` 区切りも受ける（Node は " " を "T" へ置換して Date.parse）。
-        let with_t = s.replace(' ', "T");
-        assert_eq!(parse_local_datetime_secs(&with_t), Some(secs));
-    }
-
-    /// テスト用: Unix 秒を `YYYY-MM-DD HH:MM:SS` へ（`parse_local_datetime_secs` の逆写像）。
-    fn secs_to_local_string(secs: i64) -> String {
-        let days = secs.div_euclid(86_400);
-        let rem = secs.rem_euclid(86_400);
-        let (h, mi, s) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
-        // days_from_civil の逆（civil_from_days）。
-        let z = days + 719_468;
-        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-        let y = yoe + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let year = if m <= 2 { y + 1 } else { y };
-        format!("{year:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+    fn cache_ttl_is_one_hour_in_any_time_zone() {
+        let ttl = TOOLS_CACHE_TTL.as_secs() as i64;
+        for now in now_in_zones() {
+            for (offset, expected) in [
+                (-10, CacheFreshness::Fresh),
+                (-ttl, CacheFreshness::Fresh),
+                (-ttl - 1, CacheFreshness::Stale),
+                // 未来の日時（時計の巻き戻し）は fresh。
+                (3_600, CacheFreshness::Fresh),
+            ] {
+                let updated = db_time(&now, offset);
+                assert_eq!(
+                    cache_freshness(Some(&updated), &now),
+                    expected,
+                    "now={now} updated={updated}"
+                );
+                // `T` 区切りも受ける（Node は " " を "T" へ置換して Date.parse）。
+                assert_eq!(
+                    cache_freshness(Some(&updated.replace(' ', "T")), &now),
+                    expected
+                );
+            }
+        }
     }
 }
 
@@ -669,17 +750,15 @@ mod tests {
 #[cfg(test)]
 mod provider_tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Mutex;
 
-    use axum::body::Bytes;
+    use std::sync::Mutex;
+    use yuuka_test_support::TestDb;
+
     use rusqlite::{params, Connection};
     use yuuka_core::{BotId, CapabilitySet, TurnMode, UserId};
 
     use super::*;
-    use crate::ProxyResponse;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
+    use crate::{AuthorizationCallback, AuthorizationStart};
 
     /// call_tool の呼び出しを記録し、名前ごとに固定応答を返す fake クライアント。
     #[derive(Default)]
@@ -688,23 +767,43 @@ mod provider_tests {
         calls: Mutex<Vec<(String, Value)>>,
         /// tool_name → 応答（無ければ空文字を返す）。`Err` を返させたい場合は特別名 "boom"。
         replies: Mutex<HashMap<String, String>>,
+        /// `refresh_tools` が返すツール名（`None` は失敗）。
+        refreshed: Option<Vec<String>>,
+        /// `refresh_tools` が応答するまでの遅延（応答しないサーバーの再現）。
+        refresh_delay: Option<Duration>,
+        /// `refresh_tools` が呼ばれた回数。
+        refresh_calls: std::sync::atomic::AtomicUsize,
+        /// ターンをまたいで共有する再取得の状態（`RmcpClient` と同じく自分で持つ）。
+        refresh_state: Arc<RefreshGate<i64>>,
+    }
+
+    impl FakeMcpClient {
+        fn refresh_calls(&self) -> usize {
+            self.refresh_calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
     }
 
     #[async_trait]
     impl McpClient for FakeMcpClient {
-        async fn probe_dashboard(&self, _s: &McpServerRecord) -> bool {
-            false
-        }
-        async fn fetch_dashboard_html(
-            &self,
-            _s: &McpServerRecord,
-        ) -> Result<(u16, String), String> {
-            Err("unused".to_owned())
-        }
         async fn refresh_tools(&self, _s: &McpServerRecord) -> Result<Vec<McpTool>, String> {
-            // discover はキャッシュ鮮度で分岐する。ここでは常に「再取得」できるが、テストは
-            // tools_cache_updated を新鮮にしてキャッシュヒット経路（DB 由来）で検証する。
-            Err("refresh not used in these tests".to_owned())
+            self.refresh_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(delay) = self.refresh_delay {
+                tokio::time::sleep(delay).await;
+            }
+            match &self.refreshed {
+                Some(names) => Ok(names
+                    .iter()
+                    .map(|name| McpTool {
+                        name: name.clone(),
+                        ..McpTool::default()
+                    })
+                    .collect()),
+                None => Err("refresh failed".to_owned()),
+            }
+        }
+        fn tools_refresh_state(&self) -> Option<Arc<RefreshGate<i64>>> {
+            Some(Arc::clone(&self.refresh_state))
         }
         async fn call_tool(
             &self,
@@ -722,26 +821,33 @@ mod provider_tests {
             let replies = self.replies.lock().unwrap();
             Ok(replies.get(tool_name).cloned().unwrap_or_default())
         }
-        async fn proxy(
+        async fn call_tool_result(
             &self,
             _s: &McpServerRecord,
-            _b: Bytes,
-            _a: Option<&str>,
-        ) -> Result<ProxyResponse, String> {
+            _t: &str,
+            _a: Value,
+        ) -> Result<Value, String> {
+            Err("unused".to_owned())
+        }
+        async fn read_resource(&self, _s: &McpServerRecord, _u: &str) -> Result<Value, String> {
+            Err("unused".to_owned())
+        }
+        async fn start_authorization(
+            &self,
+            _s: &McpServerRecord,
+            _a: AuthorizationStart,
+        ) -> Result<String, String> {
+            Err("unused".to_owned())
+        }
+        async fn complete_authorization(&self, _c: AuthorizationCallback) -> Result<i64, String> {
             Err("unused".to_owned())
         }
     }
 
-    fn fresh_db() -> (Db, PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_mcp_provider_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        drop(Connection::open(&path).expect("create db file"));
-        let db = Db::open(&path).expect("open db");
-        // 全テスト共通の FK 充足: alice ユーザー + system_default Bot（owner=alice）。
+    fn fresh_db() -> (TestDb, PathBuf) {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
+        // 全テスト共通の FK 充足: alice ユーザー + alice の Bot。
         seed_base(&path);
         (db, path)
     }
@@ -754,8 +860,8 @@ mod provider_tests {
     fn seed_user(path: &PathBuf, discord_id: &str) {
         raw(path)
             .execute(
-                "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt, role) \
-                 VALUES (?1, ?1, 'h', 'deadbeef', 'user')",
+                "INSERT OR IGNORE INTO users (id, username, salt, role) \
+                 VALUES (?1, ?1, 'deadbeef', 'user')",
                 params![discord_id],
             )
             .expect("seed user");
@@ -771,9 +877,14 @@ mod provider_tests {
             .expect("seed bot");
     }
 
-    /// 共通の下ごしらえ: alice ユーザー + system_default Bot（owner=alice）。
+    /// テストで使う alice の Bot。
+    const BOT: &str = "alice_bot";
+
+    /// 共通の下ごしらえ: alice ユーザー + alice の Bot（owner=alice）。システム Bot 行も alice 持ちで置き、
+    /// 持ち主がいても MCP を出さないことを確かめられるようにする。
     fn seed_base(path: &PathBuf) {
         seed_user(path, "alice");
+        seed_bot(path, BOT, "alice");
         seed_bot(path, "system_default", "alice");
     }
 
@@ -807,8 +918,56 @@ mod provider_tests {
             .unwrap();
     }
 
+    /// `tools_cache_updated` を指定して alice の MCP サーバーを挿入し、BOT へ許可する（鮮度の検証用）。
+    fn seed_server_updated(
+        path: &PathBuf,
+        name: &str,
+        tools_cache: &str,
+        updated: Option<&str>,
+    ) -> i64 {
+        let conn = raw(path);
+        conn.execute(
+            "INSERT INTO mcp_servers (user_id, name, endpoint_url, tools_cache, \
+             tools_cache_updated, requires_confirmation, enabled) \
+             VALUES ('alice', ?1, 'https://mcp.example/mcp', ?2, ?3, 0, 1)",
+            params![name, tools_cache, updated],
+        )
+        .unwrap();
+        let sid = conn.last_insert_rowid();
+        grant(path, BOT, "alice", sid);
+        sid
+    }
+
+    /// TTL を確実に過ぎた更新日時。
+    const LONG_AGO: &str = "2000-01-01 00:00:00";
+
+    /// 秘書経路で見える MCP ツール名（並びは名前順）。
+    fn tool_names(provider: &McpProvider) -> Vec<String> {
+        let mut names: Vec<String> = provider
+            .list(&secretary_ctx())
+            .iter()
+            .map(|d| d.name.as_str().to_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// 裏の再取得が終わる（実行中でなくなる）まで待つ。
+    async fn wait_refresh_idle(client: &FakeMcpClient, sid: i64) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !client.refresh_state.is_refreshing(&sid) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("再取得が終わらない");
+    }
+
     fn secretary_ctx() -> ToolContext {
-        let mut c = ToolContext::new(BotId::system_default(), UserId::new("alice"));
+        let mut c = ToolContext::new(BotId::new(BOT), UserId::new("alice"));
         c.mode = TurnMode::Secretary;
         c.capabilities =
             CapabilitySet::from_granted(vec!["mcp".to_owned(), "secretary".to_owned()]);
@@ -825,10 +984,10 @@ mod provider_tests {
             r#"[{"name":"echo","description":"repeat","inputSchema":{"type":"object","properties":{"x":{"type":"string"}}}},{"name":"","description":"drop-empty-name"}]"#,
             1,
         );
-        grant(&path, "system_default", "alice", sid);
+        grant(&path, BOT, "alice", sid);
 
         let client = Arc::new(FakeMcpClient::default());
-        let provider = McpProvider::discover(db, client, "system_default", "alice").await;
+        let provider = McpProvider::discover(db.db(), client, BOT).await;
 
         let decls = provider.list(&secretary_ctx());
         // name 空は落とす → 1 ツール。名前は `mcp:mcp{id}_echo`。
@@ -839,6 +998,49 @@ mod provider_tests {
         // inputSchema はそのまま parametersJsonSchema へ。
         assert_eq!(decls[0].parameters_json_schema["type"], json!("object"));
         assert!(decls[0].parameters_json_schema["properties"]["x"].is_object());
+        // 応答待ち表示では Function 名をサーバー名 + 上流ツール名へ置き換える。
+        let labels = provider.activity_labels();
+        assert_eq!(labels.len(), 1);
+        assert_eq!(
+            labels.get(&expected).map(String::as_str),
+            Some("mcp:MyMcp_echo")
+        );
+    }
+
+    /// MCP Apps の画面専用ツール（`visibility: ["app"]`）は AI に見せない。画面付きでも
+    /// `"model"` を含むツールは見せる。
+    #[tokio::test]
+    async fn discover_hides_app_only_tools() {
+        let (db, path) = fresh_db();
+        let sid = seed_server(
+            &path,
+            Some("alice"),
+            "Apps",
+            r#"[{"name":"show","_meta":{"ui":{"resourceUri":"ui://apps/show"}}},{"name":"save","_meta":{"ui":{"resourceUri":"ui://apps/show","visibility":["app"]}}}]"#,
+            1,
+        );
+        grant(&path, BOT, "alice", sid);
+
+        let provider =
+            McpProvider::discover(db.db(), Arc::new(FakeMcpClient::default()), BOT).await;
+        let names: Vec<String> = provider
+            .list(&secretary_ctx())
+            .iter()
+            .map(|d| d.name.as_str().to_owned())
+            .collect();
+        assert_eq!(names, vec![format!("mcp:mcp{sid}_show")]);
+    }
+
+    /// tools_cache へは `_meta.ui` も保存し、読み戻せる。
+    #[test]
+    fn tools_cache_json_keeps_ui_meta() {
+        let tools = vec![McpTool {
+            name: "show".to_owned(),
+            ui: Some(json!({ "resourceUri": "ui://apps/show", "visibility": ["app"] })),
+            ..McpTool::default()
+        }];
+        let cached: Value = serde_json::from_str(&tools_to_cache_json(&tools)).unwrap();
+        assert_eq!(cached[0]["_meta"]["ui"]["resourceUri"], "ui://apps/show");
     }
 
     #[tokio::test]
@@ -851,7 +1053,7 @@ mod provider_tests {
             r#"[{"name":"echo","description":"d"}]"#,
             1,
         );
-        grant(&path, "system_default", "alice", sid);
+        grant(&path, BOT, "alice", sid);
 
         let client = Arc::new(FakeMcpClient::default());
         client
@@ -860,7 +1062,7 @@ mod provider_tests {
             .unwrap()
             .insert("echo".to_owned(), "hello-from-tool".to_owned());
 
-        let provider = McpProvider::discover(db, client.clone(), "system_default", "alice").await;
+        let provider = McpProvider::discover(db.db(), client.clone(), BOT).await;
         let ctx = secretary_ctx();
         let name = ToolName::namespaced("mcp", &format!("mcp{sid}_echo")).unwrap();
 
@@ -884,10 +1086,10 @@ mod provider_tests {
     async fn invoke_tool_error_returns_failure_shape() {
         let (db, path) = fresh_db();
         let sid = seed_server(&path, Some("alice"), "MyMcp", r#"[{"name":"boom"}]"#, 1);
-        grant(&path, "system_default", "alice", sid);
+        grant(&path, BOT, "alice", sid);
 
         let client = Arc::new(FakeMcpClient::default());
-        let provider = McpProvider::discover(db, client, "system_default", "alice").await;
+        let provider = McpProvider::discover(db.db(), client, BOT).await;
         let name = ToolName::namespaced("mcp", &format!("mcp{sid}_boom")).unwrap();
         let out = provider
             .invoke(&name, json!({}), &secretary_ctx())
@@ -904,9 +1106,9 @@ mod provider_tests {
     async fn invoke_gated_off_for_generic_mode_and_missing_cap() {
         let (db, path) = fresh_db();
         let sid = seed_server(&path, Some("alice"), "MyMcp", r#"[{"name":"echo"}]"#, 1);
-        grant(&path, "system_default", "alice", sid);
+        grant(&path, BOT, "alice", sid);
         let client = Arc::new(FakeMcpClient::default());
-        let provider = McpProvider::discover(db, client.clone(), "system_default", "alice").await;
+        let provider = McpProvider::discover(db.db(), client.clone(), BOT).await;
         let name = ToolName::namespaced("mcp", &format!("mcp{sid}_echo")).unwrap();
 
         // 汎用モードでは MCP ツールは list に出ない。
@@ -932,47 +1134,34 @@ mod provider_tests {
         let (db, path) = fresh_db();
         // enabled=0 のサーバーは discover の解決時点で除外される（Node filter enabled===1）。
         let sid = seed_server(&path, Some("alice"), "Off", r#"[{"name":"echo"}]"#, 0);
-        grant(&path, "system_default", "alice", sid);
+        grant(&path, BOT, "alice", sid);
         let client = Arc::new(FakeMcpClient::default());
-        let provider = McpProvider::discover(db, client, "system_default", "alice").await;
+        let provider = McpProvider::discover(db.db(), client, BOT).await;
         assert_eq!(provider.list(&secretary_ctx()).len(), 0);
     }
 
     #[tokio::test]
-    async fn shared_secretary_scopes_to_speaker_but_includes_system_level() {
+    async fn system_default_gets_no_mcp_tools() {
         let (db, path) = fresh_db();
-        seed_user(&path, "bob");
-        // alice が付与した owner サーバー・bob が付与した owner サーバー・システムレベル(user_id NULL)。
-        let alice_sid = seed_server(&path, Some("alice"), "AliceMcp", r#"[{"name":"a"}]"#, 1);
-        let bob_sid = seed_server(&path, Some("bob"), "BobMcp", r#"[{"name":"b"}]"#, 1);
-        let sys_sid = seed_server(&path, None, "SysMcp", r#"[{"name":"s"}]"#, 1);
-        grant(&path, "system_default", "alice", alice_sid);
-        grant(&path, "system_default", "bob", bob_sid);
-        // システムレベルは grant 不要（user_id IS NULL は全 Bot 利用可）。
+        // 許可が残っていても、システムレベル登録があっても、案内役のシステム Bot には出さない（issue #143）。
+        let sid = seed_server(&path, Some("alice"), "AliceMcp", r#"[{"name":"a"}]"#, 1);
+        seed_server(&path, None, "SysMcp", r#"[{"name":"s"}]"#, 1);
+        grant(&path, "system_default", "alice", sid);
 
         let client = Arc::new(FakeMcpClient::default());
-        // 発話者 alice: 自分の許可 + システムレベルのみ（bob の許可は混ざらない）。
-        let provider = McpProvider::discover(db, client, "system_default", "alice").await;
-        let names: Vec<String> = provider
-            .list(&secretary_ctx())
-            .iter()
-            .map(|d| d.name.as_str().to_owned())
-            .collect();
-        assert!(names.contains(&format!("mcp:mcp{alice_sid}_a")));
-        assert!(names.contains(&format!("mcp:mcp{sys_sid}_s")));
-        assert!(
-            !names.iter().any(|n| n.contains(&format!("mcp{bob_sid}_"))),
-            "他人(bob)が付与したサーバーは発話者(alice)へ露出しない: {names:?}"
-        );
+        let provider = McpProvider::discover(db.db(), client, "system_default").await;
+        let mut ctx = secretary_ctx();
+        ctx.bot_id = BotId::system_default();
+        assert!(provider.list(&ctx).is_empty());
     }
 
     #[tokio::test]
     async fn invoke_rejects_when_server_disabled_after_discovery() {
         let (db, path) = fresh_db();
         let sid = seed_server(&path, Some("alice"), "MyMcp", r#"[{"name":"echo"}]"#, 1);
-        grant(&path, "system_default", "alice", sid);
+        grant(&path, BOT, "alice", sid);
         let client = Arc::new(FakeMcpClient::default());
-        let provider = McpProvider::discover(db, client.clone(), "system_default", "alice").await;
+        let provider = McpProvider::discover(db.db(), client.clone(), BOT).await;
         // 探索後にサーバーを無効化 → 呼び出し時の再検証で弾く（§4.4.3）。
         raw(&path)
             .execute(
@@ -992,5 +1181,148 @@ mod provider_tests {
             .contains("現在利用できません"));
         // 再検証で弾いたので tools/call は呼ばれない。
         assert!(client.calls.lock().unwrap().is_empty());
+    }
+
+    // ── キャッシュ鮮度と再取得（issue #331 項目 1） ─────────────────────────────────
+
+    /// TTL を過ぎたキャッシュは、応答しないサーバーでも待たずにそのまま使う。再取得は裏で 1 本だけ。
+    #[tokio::test]
+    async fn stale_cache_is_served_without_waiting_for_refresh() {
+        let (db, path) = fresh_db();
+        let sid = seed_server_updated(&path, "Slow", r#"[{"name":"old"}]"#, Some(LONG_AGO));
+        let client = Arc::new(FakeMcpClient {
+            refreshed: Some(vec!["new".to_owned()]),
+            refresh_delay: Some(Duration::from_secs(60)),
+            ..FakeMcpClient::default()
+        });
+
+        for _ in 0..2 {
+            let provider = tokio::time::timeout(
+                Duration::from_secs(2),
+                McpProvider::discover(db.db(), client.clone(), BOT),
+            )
+            .await
+            .expect("古いキャッシュのときは再取得を待たない");
+            assert_eq!(tool_names(&provider), vec![format!("mcp:mcp{sid}_old")]);
+        }
+        // 裏のタスクが動き出すのを待ってから数える（2 ターン目は実行中なので重複して取りに行かない）。
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(client.refresh_calls(), 1);
+        assert!(client.refresh_state.is_refreshing(&sid));
+    }
+
+    /// 裏の再取得が成功すると DB のキャッシュが更新され、次のターンから新しいツールを使う。
+    #[tokio::test]
+    async fn background_refresh_is_used_from_next_turn() {
+        let (db, path) = fresh_db();
+        let sid = seed_server_updated(&path, "Mcp", r#"[{"name":"old"}]"#, Some(LONG_AGO));
+        let client = Arc::new(FakeMcpClient {
+            refreshed: Some(vec!["new".to_owned()]),
+            ..FakeMcpClient::default()
+        });
+
+        let first = McpProvider::discover(db.db(), client.clone(), BOT).await;
+        assert_eq!(tool_names(&first), vec![format!("mcp:mcp{sid}_old")]);
+        wait_refresh_idle(&client, sid).await;
+
+        let second = McpProvider::discover(db.db(), client.clone(), BOT).await;
+        assert_eq!(tool_names(&second), vec![format!("mcp:mcp{sid}_new")]);
+        assert_eq!(
+            client.refresh_calls(),
+            1,
+            "キャッシュが新しくなったので取り直さない"
+        );
+    }
+
+    /// 再取得に失敗したサーバーは、バックオフの間は毎ターン取りに行かない。
+    #[tokio::test]
+    async fn failed_refresh_is_not_retried_every_turn() {
+        let (db, path) = fresh_db();
+        let sid = seed_server_updated(&path, "Down", r#"[{"name":"old"}]"#, Some(LONG_AGO));
+        // refreshed = None → refresh_tools は失敗する。
+        let client = Arc::new(FakeMcpClient::default());
+
+        let first = McpProvider::discover(db.db(), client.clone(), BOT).await;
+        assert_eq!(tool_names(&first), vec![format!("mcp:mcp{sid}_old")]);
+        wait_refresh_idle(&client, sid).await;
+        assert_eq!(client.refresh_calls(), 1);
+
+        for _ in 0..3 {
+            let provider = McpProvider::discover(db.db(), client.clone(), BOT).await;
+            assert_eq!(tool_names(&provider), vec![format!("mcp:mcp{sid}_old")]);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(client.refresh_calls(), 1, "バックオフ中は取り直さない");
+    }
+
+    /// 一度も取得できていないサーバーは、そのターンの中で取りに行って使う。
+    #[tokio::test]
+    async fn missing_cache_is_fetched_in_the_turn() {
+        let (db, path) = fresh_db();
+        let sid = seed_server_updated(&path, "New", "[]", None);
+        let client = Arc::new(FakeMcpClient {
+            refreshed: Some(vec!["fresh".to_owned()]),
+            ..FakeMcpClient::default()
+        });
+
+        let first = McpProvider::discover(db.db(), client.clone(), BOT).await;
+        assert_eq!(tool_names(&first), vec![format!("mcp:mcp{sid}_fresh")]);
+        // 取得結果は保存されるので、次のターンは取りに行かない。
+        let second = McpProvider::discover(db.db(), client.clone(), BOT).await;
+        assert_eq!(tool_names(&second), vec![format!("mcp:mcp{sid}_fresh")]);
+        assert_eq!(client.refresh_calls(), 1);
+    }
+
+    /// 未取得のサーバーが複数あっても並行に取りに行き、待つのは全体の上限まで。
+    #[tokio::test]
+    async fn missing_cache_wait_is_bounded_across_servers() {
+        let (db, path) = fresh_db();
+        let a = seed_server_updated(&path, "A", "[]", None);
+        let b = seed_server_updated(&path, "B", "[]", None);
+        let client = Arc::new(FakeMcpClient {
+            refreshed: Some(vec!["late".to_owned()]),
+            refresh_delay: Some(Duration::from_secs(60)),
+            ..FakeMcpClient::default()
+        });
+
+        let started = std::time::Instant::now();
+        let provider = McpProvider::discover_with_wait(
+            db.db(),
+            client.clone(),
+            BOT,
+            Duration::from_millis(200),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "全体の上限で打ち切る"
+        );
+        assert!(tool_names(&provider).is_empty());
+        // 2 台とも同時に取りに行っている（逐次なら 2 台目はまだ始まっていない）。
+        assert_eq!(client.refresh_calls(), 2);
+        // 取得は裏で続いている（次のターンで重複して取りに行かない）。
+        assert!(client.refresh_state.is_refreshing(&a) && client.refresh_state.is_refreshing(&b));
+    }
+
+    /// 取得の途中でサーバーの設定が変わったら、前の設定で取った一覧は保存しない。
+    #[tokio::test]
+    async fn tools_fetched_before_a_settings_change_are_not_saved() {
+        let (db, path) = fresh_db();
+        let sid = seed_server_updated(&path, "Moved", r#"[{"name":"old"}]"#, Some(LONG_AGO));
+        let client = Arc::new(FakeMcpClient {
+            refreshed: Some(vec!["before-change".to_owned()]),
+            refresh_delay: Some(Duration::from_millis(100)),
+            ..FakeMcpClient::default()
+        });
+
+        McpProvider::discover(db.db(), client.clone(), BOT).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(client.refresh_calls(), 1);
+        client.refresh_state.forget(sid);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let provider = McpProvider::discover(db.db(), client.clone(), BOT).await;
+        assert_eq!(tool_names(&provider), vec![format!("mcp:mcp{sid}_old")]);
+        assert!(client.refresh_state.is_refreshing(&sid), "すぐ取り直せる");
     }
 }

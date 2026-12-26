@@ -1,0 +1,12 @@
+.gradle/
+build/
+/local.properties
+/.idea/
+*.iml
+.kotlin/
+/captures/
+*.keystore
+*.jks
+
+# ルートの `data/`（実行時データ）ルールに Android のソースパッケージ `data/` が巻き込まれないようにする。
+!/app/src/**/data/

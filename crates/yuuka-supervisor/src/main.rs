@@ -15,18 +15,21 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
-use yuuka_auth::{AuthRuntime, CompositeAuth, SessionStore};
+use yuuka_auth::{AuthRuntime, CompositeAuth, OidcClient, SessionStore};
 use yuuka_core::secrets::ExposeSecret;
 use yuuka_core::telemetry::init_telemetry;
 use yuuka_core::{Config, DbError};
 use yuuka_crypto::{rotate_secret_key, SystemCrypto, LEGACY_FALLBACK_SECRET};
 use yuuka_discord::{rate_limit_message, DiscordManager, ManagerPorts, Prepared, RateLimiter};
-use yuuka_orchestrator::{ChatEngine, DbBotDirectory, DbMembership, InMemoryRateLimiter};
-use yuuka_services::{MetricsRegistry, ServiceContext};
+use yuuka_orchestrator::{
+    ChatEngine, DbBotDirectory, DbMembership, InMemoryRateLimiter, RecallSettings,
+};
+use yuuka_services::{MetricsRegistry, NotifierDeliveryRunner, ServiceContext};
 use yuuka_supervisor::{
-    build_app, build_supervised_services, build_tool_registry, ws_routes, MessengerRegistrationDm,
-    RegistryBotRuntime, RegistryBotViewRuntime, RegistryDiscordLive, RegistryLifecycle,
-    ServiceError, ShutdownToken, SupervisedService, Supervisor, TenantRegistry,
+    build_app, build_supervised_services, build_tool_registry, ws_routes_with_interactions,
+    GeminiAuxText, ManagedBrowserProfiles, MessengerWebhookNotifier, RegistryBotRuntime,
+    RegistryBotViewRuntime, RegistryDiscordLive, RegistryLifecycle, ServiceError, ShutdownToken,
+    SupervisedService, Supervisor, TenantRegistry,
 };
 use yuuka_web::{AppState, Db, WebConfig};
 
@@ -34,18 +37,37 @@ use yuuka_web::{AppState, Db, WebConfig};
 const CONFIG_PATH: &str = "config.yaml";
 /// ビルド済み SPA の配信元（vite `outDir` = `dist/public`）。
 const DIST_DIR: &str = "dist/public";
-/// PWA（`client/pwa`）のビルド出力（issue #33。`pnpm build:pwa` / Dockerfile の PWA stage が生成する）。
+/// PWA（`clients/pwa`）のビルド出力（issue #33。`pnpm build:pwa` が生成する）。
 /// ビルド成果物はリポジトリにコミットしない（#46）ため、ここが唯一の配信元。
 const PWA_DIST_DIR: &str = "dist/public/pwa";
 
+/// 動いている版（例 `2.0.0 (615cb764)`）。`yuuka --version` と `/api/status` で返す。
+/// リビジョンはビルド時の環境変数 `YUUKA_GIT_SHA` から取り、無ければ版だけにする。
+fn version() -> String {
+    match option_env!("YUUKA_GIT_SHA") {
+        Some(sha) if !sha.is_empty() => format!("{} ({sha})", env!("CARGO_PKG_VERSION")),
+        _ => env!("CARGO_PKG_VERSION").to_owned(),
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    // Docker HEALTHCHECK 用の自己診断（`yuuka --healthcheck`・#54）。ランタイムイメージ
-    // （debian-slim）には curl/wget を同梱していないため、バイナリ自身に最小限の HTTP
-    // クライアントを持たせる。telemetry 初期化や DB/Redis 接続など通常起動の重い処理は
-    // 一切行わず、ループバックへの軽量 GET のみで即座に終了する。
-    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
-        return run_healthcheck().await;
+    // サブコマンド（サーバーを起動しないもの）。引数なしが従来どおりのサーバー起動。
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        None => {}
+        Some("backup") => return run_backup(args.get(1..).unwrap_or(&[])),
+        Some("--version" | "-V" | "version") => {
+            println!("yuuka {}", version());
+            return ExitCode::SUCCESS;
+        }
+        Some(other) => {
+            eprintln!(
+                "不明な引数: {other}\nusage: yuuka [backup ... | --version]\n{}",
+                yuuka_supervisor::backup::USAGE
+            );
+            return ExitCode::FAILURE;
+        }
     }
     init_telemetry();
     match run().await {
@@ -58,33 +80,35 @@ async fn main() -> ExitCode {
     }
 }
 
-/// `yuuka --healthcheck` の実処理。稼働中プロセスと同じ `config.yaml` からポートだけを読み
-/// （読めなければコンテナの既定 7854 にフォールバック）、`127.0.0.1` へ GET `/` を投げて
-/// 2xx/3xx なら成功とする。判定基準は `deploy/instance.sh` の `health_check()` と同じ
-/// （SPA fallback が 200 を返す＝web サービスが応答可能）。
-async fn run_healthcheck() -> ExitCode {
-    const DEFAULT_PORT: u16 = 7854;
-    let port = Config::load_and_validate(Path::new(CONFIG_PATH))
-        .map(|c| c.port)
-        .unwrap_or(DEFAULT_PORT);
-    let url = format!("http://127.0.0.1:{port}/");
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return ExitCode::FAILURE,
-    };
-    match client.get(&url).send().await {
-        Ok(resp) if resp.status().is_success() || resp.status().is_redirection() => {
+/// `yuuka backup`（issue #241）。DB のパスは `--db` か、サーバーと同じ config.yaml / 環境変数から取る。
+fn run_backup(args: &[String]) -> ExitCode {
+    let result = Config::load_and_validate(Path::new(CONFIG_PATH))
+        .map_err(|e| format!("config load failed: {e}"))
+        .and_then(|cfg| yuuka_supervisor::backup::parse_args(args, cfg.db_path))
+        .and_then(|opts| {
+            yuuka_supervisor::backup::run(&opts, jiff::ZonedDateTime::now().datetime())
+        });
+    match result {
+        Ok(report) => {
+            println!(
+                "バックアップを保存しました: {}（整合性検査 ok）",
+                report.written.display()
+            );
+            for old in &report.removed {
+                println!("古い世代を消しました: {}", old.display());
+            }
             ExitCode::SUCCESS
         }
-        _ => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("バックアップに失敗しました: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 
 /// 起動シーケンス本体（起動時 config/DB 不備のみ fail-fast・§5.6/§5.7）。
 async fn run() -> Result<(), String> {
+    yuuka_gemini::init_llm_defaults().map_err(|e| e.to_string())?;
     // 1) config.yaml + 環境変数（欠落は既定へ・壊れた YAML/不正値は致命）。
     let cfg = Config::load_and_validate(Path::new(CONFIG_PATH))
         .map_err(|e| format!("config load failed: {e}"))?;
@@ -97,7 +121,9 @@ async fn run() -> Result<(), String> {
     // 2) SQLite を read pool + 単一 writer actor で開く（writer 起動時に migrations が適用
     //    される）。既定は DB ファイルが事前に用意されていることが前提（無ければ起動失敗）。
     //    新規インスタンスは `YUUKA_INIT_DB=1` で無ければ新規作成させる（issue #55）。
-    let db = Db::open(&cfg.db_path).map_err(|e| format!("open db {:?}: {e}", cfg.db_path))?;
+    let db = Db::open(&cfg.db_path)
+        .map_err(|e| format!("open db {:?}: {e}", cfg.db_path))?
+        .with_limits(cfg.limits);
 
     // 2.5) 鍵ローテーション（P1-5・Node `rotateSecretKey` パリティ）。`YUUKA_ENCRYPTION_SECRET_NEW`
     //      が設定されていれば、サービス起動前に **writer actor 上で 1 回だけ**全暗号化列を
@@ -109,23 +135,45 @@ async fn run() -> Result<(), String> {
     //    （CompositeAuth）で同一ストアを共有する（同じ clone を両者へ渡す）。
     let sessions = SessionStore::connect(&cfg.redis_url).await;
 
+    // 3.5) ログインに使う OIDC プロバイダー。issuer かシークレットが未設定ならログインできない
+    //      （既存のセッションはそのまま使える）。ログインのルートとセッション検証で同じものを共有する。
+    let public_base = cfg
+        .base_url
+        .as_deref()
+        .map(|b| b.trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
+    let oidc = cfg
+        .oidc
+        .as_ref()
+        .and_then(|settings| OidcClient::from_settings(settings, &public_base))
+        .map(Arc::new);
+    if oidc.is_none() {
+        let missing = if cfg.oidc.is_none() {
+            "OIDC_ISSUER"
+        } else {
+            "OIDC_CLIENT_SECRET"
+        };
+        tracing::warn!("{missing} が未設定のためログインできません");
+    }
+
     // 4) 実 AuthBackend（Cookie=Redis / Bearer=SQLite）。
-    let auth = Arc::new(CompositeAuth::new(
-        db.clone(),
-        sessions.clone(),
-        cfg.session_ttl_days,
-    ));
-    let web_config = WebConfig::from_core(&cfg);
+    let auth = Arc::new(
+        CompositeAuth::new(db.clone(), sessions.clone(), cfg.session_ttl_days)
+            .with_desktop_token_ttl_days(cfg.desktop_token_ttl_days)
+            .with_oidc(oidc.clone()),
+    );
+    let web_config = WebConfig {
+        version: version(),
+        ..WebConfig::from_core(&cfg)
+    };
     let state = AppState::new(auth, web_config, db.clone());
 
-    // 4.5) 認証発行ランタイム（P1-1）。セッション発行・Gemini キー暗号化・保留登録・DM ポート・
-    //      レート制限を束ねる。暗号は `YUUKA_ENCRYPTION_SECRET` 未設定なら `None`（setup/verify のみ
-    //      500 に縮退・login 等は動作）。DM は Discord live（P1-3）まで `NullRegistrationDm`（register は
-    //      502）。招待コードは起動時に冪等シードする。
+    // 4.5) 共有暗号（Gemini キー・Bot トークン等の暗号化）。`YUUKA_ENCRYPTION_SECRET` 未設定なら `None`
+    //      （暗号を要する機能のみ縮退）。
     let crypto = match SystemCrypto::from_config(&cfg) {
         Ok(c) => Some(Arc::new(c)),
         Err(e) => {
-            tracing::warn!(error = %e, "SystemCrypto を構築できません（setup/register は 500 に縮退・login 等は動作）");
+            tracing::warn!(error = %e, "SystemCrypto を構築できません（暗号を要する機能のみ縮退）");
             None
         }
     };
@@ -135,23 +183,56 @@ async fn run() -> Result<(), String> {
     //      操作履歴レコーダー（Node actionRecorder の in-memory フォールバック相当）はプロセス内で 1 つ
     //      共有し、FC ループ（書き）とツール `getRecentActionHistory`（読み）へ同じ Arc を渡す。
     let action_recorder = Arc::new(yuuka_core::ActionRecorder::new());
-    let tool_registry = build_tool_registry(&db, crypto.clone(), Some(action_recorder.clone()))
-        .map_err(|e| format!("build tool registry: {e}"))?;
     // Google/MCP の実 HTTP に使う共有 reqwest クライアント（接続プール共有・30s タイムアウト）。MCP 実 HTTP
     // クライアントは ChatEngine（動的ツール探索）と MCP ルート（tools/list・dashboard・proxy）で同一
-    // インスタンスを共有し、`Mcp-Session-Id` のプロセス内キャッシュを 1 つに統一する（A4・SSRF ガード付き）。
+    // インスタンスを共有し、MCP 接続キャッシュを 1 つに統一する（A4・SSRF ガード付き）。
     let http_client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .unwrap_or_default();
-    let mcp_client = Arc::new(yuuka_mcp::HttpMcpClient::new(
-        crypto.clone(),
-        http_client.clone(),
-    ));
+    // 4.55) Android アプリを FCM（Google Play 開発者サービス）で起こす。設定が無ければ端末へは届かない。
+    init_fcm(&cfg, &db, &http_client).await;
+    // 4.56) PWA へのプッシュ通知（Web Push）。設定は要らない（鍵は初回起動時に作って DB に保存する）。
+    init_web_push(&db, crypto.as_deref(), &public_base).await;
+    // Google OAuth/Calendar クライアント（A3・reqwest）。暗号鍵 + GOOGLE_CLIENT_ID/SECRET があれば
+    // GoogleHttpClient、無ければ Null へ縮退する。ChatEngine の systemInstruction（連携カレンダー一覧・
+    // P2-E-2）と settings/integrated ルートで同一 Arc を共有するため、ツールレジストリ（予定の Google 同期）・ChatEngine 構築前にここで 1 度だけ生成する。
+    let GooglePorts {
+        oauth: google_oauth,
+        calendar: google_calendar,
+        events: google_events,
+        mail: google_mail,
+    } = if let Some(crypto) = crypto.clone() {
+        let client = Arc::new(yuuka_google::GoogleHttpClient::new(
+            cfg.google_client_id.clone().unwrap_or_default(),
+            cfg.google_client_secret.clone().unwrap_or_default(),
+            crypto,
+            db.clone(),
+            http_client.clone(),
+        ));
+        GooglePorts {
+            oauth: client.clone(),
+            calendar: client.clone(),
+            events: client.clone(),
+            mail: client,
+        }
+    } else {
+        GooglePorts {
+            oauth: Arc::new(yuuka_google::NullGoogleOAuth),
+            calendar: Arc::new(yuuka_google::NullCalendar),
+            events: Arc::new(yuuka_google::NullCalendarEvents),
+            mail: Arc::new(yuuka_google::NullGmail),
+        }
+    };
+    // runPeriodicReportNow（`deliver: true`）のテスト配信 runner（issue #136）。実 runner が使う Messenger は
+    // 会話エンジン（＝このレジストリ）を受け取る Discord マネージャから作られるため、ここでは空の
+    // LateDeliveryRunner を渡し、Messenger 生成後（配信設定ルータの配線時）に同じ runner を設定する。
+    let briefing_delivery = Arc::new(yuuka_briefing::LateDeliveryRunner::new());
     // 4.6.5) シナプス認知エンジン（in-process・旧 rust_synapse daemon をライブラリ吸収）。起動時に DB を
     //        read-only で読み RAM ベクトル索引を 1 度だけ構築する（Node「DB から N 件のシナプスを RAM
     //        索引へロード」相当）。DB が読めなくても空索引で起動を継続する（想起は "" へデグレード・
-    //        panic 厳禁）。ChatEngine の想起（read）と抽出（write）で単一の索引を Arc<Mutex> 共有する。
+    //        panic 厳禁）。ChatEngine の想起（read）と抽出（write）、forgetMemory ツールと
+    //        /api/memories の削除で単一の索引を Arc<Mutex> 共有する。
     let synapse_engine = {
         let (engine, outcome) =
             yuuka_synapse::SynapseEngine::boot(cfg.db_path.clone(), yuuka_synapse::DEFAULT_DIM);
@@ -165,27 +246,33 @@ async fn run() -> Result<(), String> {
         }
         Arc::new(tokio::sync::Mutex::new(engine))
     };
-    // Google OAuth/Calendar クライアント（A3・reqwest）。暗号鍵 + GOOGLE_CLIENT_ID/SECRET があれば
-    // GoogleHttpClient、無ければ Null へ縮退する。ChatEngine の systemInstruction（連携カレンダー一覧・
-    // P2-E-2）と settings/integrated ルートで同一 Arc を共有するため、ChatEngine 構築前にここで 1 度だけ生成する。
-    let (google_oauth, google_calendar): (
-        Arc<dyn yuuka_google::GoogleOAuthPort>,
-        Arc<dyn yuuka_google::CalendarPort>,
-    ) = if let Some(crypto) = crypto.clone() {
-        let client = Arc::new(yuuka_google::GoogleHttpClient::new(
-            cfg.google_client_id.clone().unwrap_or_default(),
-            cfg.google_client_secret.clone().unwrap_or_default(),
-            crypto,
-            db.clone(),
-            http_client.clone(),
-        ));
-        (client.clone(), client)
-    } else {
-        (
-            Arc::new(yuuka_google::NullGoogleOAuth),
-            Arc::new(yuuka_google::NullCalendar),
-        )
+    // 対話ブラウザの管理。ツールとアカウント削除（プロファイルを消す）で同じものを使う。
+    let browser_manager = Arc::new(yuuka_browser::BrowserManager::new());
+    let tool_registry = build_tool_registry(
+        &db,
+        crypto.clone(),
+        Some(action_recorder.clone()),
+        Some(google_events.clone()),
+        Some(briefing_delivery.clone()),
+        Some(synapse_engine.clone()),
+        browser_manager.clone(),
+    )
+    .map_err(|e| format!("build tool registry: {e}"))?;
+    let mcp_client: Arc<dyn yuuka_mcp::McpClient> = match yuuka_mcp::RmcpClient::new(
+        crypto.clone(),
+        db.clone(),
+    ) {
+        Ok(client) => Arc::new(client),
+        Err(e) => {
+            // MCP は付加機能。構築に失敗しても Discord・Web・cron は止めず、MCP だけ縮退させる。
+            tracing::warn!(error = %e, "MCP クライアントを構築できないため、MCP を無効にして起動を続けます");
+            Arc::new(yuuka_mcp::NullMcpClient)
+        }
     };
+    // 実利用メトリクス（Node `services/metrics.ts`）。会話エンジンが書き込み、cron の定期ログ
+    // （`MetricsLogService`）が同じインスタンスの snapshot を 5 分毎に出す（R23・#120）。
+    let metrics = Arc::new(MetricsRegistry::new());
+    let rate_limiter: Arc<dyn RateLimiter> = Arc::new(InMemoryRateLimiter::new(db.clone()));
     let chat_engine = Arc::new(
         ChatEngine::with_real_gemini(
             db.clone(),
@@ -193,22 +280,20 @@ async fn run() -> Result<(), String> {
             tool_registry,
             Some(action_recorder),
             mcp_client.clone(),
-            Some(synapse_engine),
+            Some(synapse_engine.clone()),
         )
-        .with_calendar(google_calendar.clone()),
+        // L2 想起の取得件数・recency ブースト（config `SYNAPSE_*`・R26）。
+        .with_recall_settings(RecallSettings::from_config(&cfg))
+        .with_calendar(google_events.clone())
+        // ツール実行実績を tool_outcomes へ永続化する（Node `recordToolOutcome`・R22）。
+        .with_tool_outcomes(Arc::new(yuuka_orchestrator::DbToolOutcomeSink::new(
+            db.clone(),
+        )))
+        .with_metrics(metrics.clone())
+        // システム Bot の案内に出すログイン先の名前（config `OIDC_LABEL`）。運用者ごとに違う。
+        .with_login_label(cfg.oidc.as_ref().map(|oidc| oidc.label.clone()))
+        .with_rate_limiter(rate_limiter.clone()),
     );
-    let chat_ws_routes = ws_routes(chat_engine.clone(), cfg.desktop_max_upload_mb);
-
-    // レート制限（issue #41 レビュー・P1）: PWA と Discord/WS で **同一の** `InMemoryRateLimiter`
-    // インスタンス（＝同一の `counters` マップ）を共有する。この実装のユーザー単位窓
-    // （分/日）は `bot_id × user_id` のみで消費され guildId を含まないため、Discord 側の
-    // guild スロット（実ギルド ID）と PWA 側のスロット（"pwa"・finance receipt の "web" と同型）
-    // が違っても、インスタンスさえ同じなら同一ユーザーの利用回数は経路を跨いで正しく合算される。
-    // 別インスタンス（旧実装）だと `counters` マップが分かれ、Discord で分/日上限まで使った
-    // 直後に PWA でも再び上限まで使えてしまう（Bot のレート制限をチャネル切替で迂回できる）。
-    // guild 単位（ギルド日次上限）は `guild_id` を含むキーのままなので、この共有によって
-    // Discord ギルド同士の上限が PWA と混ざることはない（guild スロットは経路ごとに別キー）。
-    let rate_limiter: Arc<dyn RateLimiter> = Arc::new(InMemoryRateLimiter::new(db.clone()));
 
     // PWA チャット送信（issue #41）。上の共有 `rate_limiter` を Discord と同一インスタンスで消費する
     // （guildId スロット="pwa"・finance の ReceiptParserAdapter の "web" と同型）。
@@ -225,11 +310,20 @@ async fn run() -> Result<(), String> {
     //      起動は後述の YUUKA_RUST_DISCORD ゲートで制御する（二重 gateway ＝二重応答の回避）。
     let discord_manager = Arc::new(DiscordManager::new(ManagerPorts {
         directory: Arc::new(DbBotDirectory::new(db.clone(), crypto.clone())),
-        rate_limiter: rate_limiter.clone(),
         processor: chat_engine.clone(),
         membership: Arc::new(DbMembership::new(db.clone())),
     }));
     let Prepared { runners, messenger } = discord_manager.prepare().await;
+    let chat_ws_routes = ws_routes_with_interactions(
+        chat_engine.clone(),
+        cfg.desktop_max_upload_mb,
+        yuuka_discord::interaction::ComponentInteractionDeps {
+            membership: Arc::new(DbMembership::new(db.clone())),
+            directory: Arc::new(DbBotDirectory::new(db.clone(), crypto.clone())),
+            dm: messenger.clone(),
+        },
+        cfg.desktop_demo_components,
+    );
 
     // Discord テナントの live ライフサイクルレジストリ（web ⇄ gateway 配線）。gateway を Rust が
     // 所有する時のみ作る（Node 所有時に web から起動すると二重 gateway＝二重応答になるため、
@@ -241,13 +335,6 @@ async fn run() -> Result<(), String> {
         ))
     });
 
-    match yuuka_auth::invite::seed_initial_codes(&db, &cfg.invite_codes).await {
-        Ok(n) if n > 0 => tracing::info!(seeded = n, "招待コードをシードしました"),
-        Ok(_) => {}
-        Err(e) => tracing::warn!(error = %e, "招待コードのシードに失敗（起動は継続）"),
-    }
-    // 登録コード DM は Discord Messenger 経由（P1-1 の `NullRegistrationDm` を差し替え）。デフォルト Bot
-    // が未起動（トークン未登録）なら送信は false を返し `/api/register` は 502 に縮退する（従来と同挙動）。
     // 管理ルータ（/api/admin/*）。セッション一括失効は auth と同一ストアを共有（ロール変更/削除の
     // 即時反映）、デフォルト Bot トークン暗号化は同じ crypto を使う。runtime 効果（Bot 再起動/停止/
     // 稼働状態）は Rust が gateway を所有する時のみ live（TenantRegistry）、Node 所有時は
@@ -256,12 +343,15 @@ async fn run() -> Result<(), String> {
         Some(reg) => Arc::new(RegistryBotRuntime(reg.clone())),
         None => Arc::new(yuuka_admin::NullBotRuntime),
     };
-    // `http_client`（共有 reqwest）・`mcp_client`（共有 HttpMcpClient）は上（ChatEngine 構築前）で 1 度だけ
+    // `http_client`（共有 reqwest）・`mcp_client`（共有 RmcpClient）は上（ChatEngine 構築前）で 1 度だけ
     // 生成済み。以降の Google クライアント・MCP ルートはそれを再利用する（接続プール/セッションキャッシュ統一）。
+    let browser_profiles: Arc<dyn yuuka_admin::BrowserProfiles> =
+        Arc::new(ManagedBrowserProfiles(browser_manager.clone()));
     let admin_runtime = Arc::new(yuuka_admin::AdminRuntime::new(
         sessions.clone(),
         crypto.clone(),
         bot_runtime.clone(),
+        browser_profiles.clone(),
         cfg.privacy_policy_url.clone(),
         cfg.terms_url.clone(),
     ));
@@ -280,13 +370,16 @@ async fn run() -> Result<(), String> {
     // 同一 Arc を settings ルート（手動 trigger）と cron 常駐サービス（定期実行）へ共有する。
     let google_backup_client: Option<Arc<yuuka_google::GoogleBackupClient>> = match crypto.clone() {
         Some(crypto) if cfg.google_client_id.is_some() && cfg.google_client_secret.is_some() => {
-            Some(Arc::new(yuuka_google::GoogleBackupClient::new(
-                cfg.google_client_id.clone().unwrap_or_default(),
-                cfg.google_client_secret.clone().unwrap_or_default(),
-                crypto,
-                db.clone(),
-                http_client.clone(),
-            )))
+            Some(Arc::new(
+                yuuka_google::GoogleBackupClient::new(
+                    cfg.google_client_id.clone().unwrap_or_default(),
+                    cfg.google_client_secret.clone().unwrap_or_default(),
+                    crypto,
+                    db.clone(),
+                    http_client.clone(),
+                )
+                .with_media_dir(yuuka_web::WebConfig::from_core(&cfg).media_dir),
+            ))
         }
         _ => None,
     };
@@ -300,6 +393,7 @@ async fn run() -> Result<(), String> {
         cfg.session_ttl_days,
         crypto.clone(),
         bot_runtime.clone(),
+        browser_profiles.clone(),
         google_oauth.clone(),
         google_calendar.clone(),
         google_backup.clone(),
@@ -307,15 +401,13 @@ async fn run() -> Result<(), String> {
     ));
     let settings_routes = yuuka_settings::routes(settings_runtime);
 
-    // MCP ルータ（サーバー管理 + ダッシュボードプロキシ）。auth_credential 暗号化に crypto を注入し、
-    // proxy token は in-memory（web 再起動を跨ぐよう main で 1 度生成）。MCP サーバーへの実 HTTP
-    // （tools/list・dashboard・proxy）は HttpMcpClient（A4・SSRF ガード + JSON-RPC/SSE）で処理する。
+    // MCP ルータ（サーバー管理・OAuth 認可・MCP Apps）。auth_credential 暗号化に crypto を注入する。
+    // MCP サーバーへの通信は RmcpClient（rmcp + SSRF ガード付き HTTP）で処理する。
     let mcp_routes = yuuka_mcp::routes(Arc::new(yuuka_mcp::McpRuntime::new(
         crypto.clone(),
-        // ChatEngine と同一の HttpMcpClient を共有（tools/list・dashboard・proxy と動的ツール探索で
-        // `Mcp-Session-Id` キャッシュを 1 つに統一する）。
+        // ChatEngine と同一の RmcpClient を共有（管理 API と動的ツール探索で MCP 接続キャッシュと
+        // OAuth の認可待ちを 1 つに統一する）。
         mcp_client.clone(),
-        Arc::new(yuuka_mcp::ProxyTokenManager::new()),
     )));
 
     // 統合設定ルータ（overview / bot lifecycle / grants / google accounts）。Bot 起動停止は Rust が
@@ -330,16 +422,29 @@ async fn run() -> Result<(), String> {
     ));
 
     // finance ルータ（A1 配線）: upload-receipt を実 ChatEngine の秘書ターン（画像 OCR）へ橋渡す。
-    // レート制限は web 受付専用の in-memory カウンタ（guildId スロット="web"）。
+    // レート制限は Discord/PWA と同じ共有 `rate_limiter` を消費する（guildId スロット="web"）。Node の
+    // `consumeRateLimit` も窓は全経路で共通なので、別インスタンスにするとレシート読み取りで
+    // ユーザー単位の上限を迂回できてしまう（X02 #134）。
     let finance_routes = yuuka_finance::routes_with(Arc::new(ReceiptParserAdapter {
         engine: chat_engine.clone(),
-        rate_limiter: Arc::new(InMemoryRateLimiter::new(db.clone())),
     }));
 
-    // Webhook ルータ（シークレット暗号化に crypto を注入・受信の実処理は未配線のため Null プロセッサへ縮退）。
+    // schedule ルータ: 管理画面からの登録・削除もエージェントと同じく Google カレンダーへ反映する（#127）。
+    let schedule_routes = yuuka_schedule::routes_with_calendar(Some(google_events.clone()));
+
+    // ユーザー本人のキーで行う補助テキスト生成（Webhook 整形・定期報告のニュース要約と活動データのまとめで共有）。
+    let aux_text: Arc<dyn yuuka_core::aux_text::AuxTextGenerator> =
+        Arc::new(GeminiAuxText::new(db.clone(), crypto.clone()));
+
+    // Webhook ルータ（署名検証・通知・ToDo/リマインド化・受信履歴を実処理へ配線）。
     let webhook_routes = yuuka_webhook::routes_with(
         crypto.clone(),
-        Arc::new(yuuka_webhook::NullWebhookProcessor),
+        Arc::new(yuuka_webhook::RealWebhookProcessor::new(
+            db.clone(),
+            crypto.clone(),
+            Arc::new(MessengerWebhookNotifier::new(db.clone(), messenger.clone())),
+            aux_text.clone(),
+        )),
     );
 
     // Discord ライブ照会（sync-discord の Bot ユーザー参照・guild-options のロール/メンバー候補）。
@@ -370,23 +475,56 @@ async fn run() -> Result<(), String> {
         discord_live,
     );
 
-    // デバイスフロー（RFC 8628）ルータ。device_code の一時状態はインメモリ store（web 再起動を跨ぐよう
-    // main で 1 度だけ生成し注入）。承認 URL ベースは base_url（末尾スラッシュ除去）or http://host:port。
-    let verification_base = cfg
-        .base_url
-        .as_deref()
-        .map(|b| b.trim_end_matches('/').to_owned())
-        .unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
-    let device_auth_routes =
-        yuuka_auth::device_auth_routes(yuuka_auth::DeviceAuthStore::new(verification_base));
+    // 定期報告ルータ（issue #99）: 定期報告のテスト配信を、定時配信と同じ生成・送信経路で
+    // Discord Messenger へ送る。REST 送信は gateway 非依存のため YUUKA_RUST_CRON/DISCORD に関わらず live。
+    // 同じ runner を runPeriodicReportNow（`deliver: true`）にも設定する（issue #136）。
+    let delivery_runner: Arc<dyn yuuka_briefing::DeliveryRunner> = Arc::new(
+        NotifierDeliveryRunner::new(db.clone(), messenger.clone()).with_aux_text(aux_text.clone()),
+    );
+    briefing_delivery.set(delivery_runner.clone());
+    let briefing_routes = yuuka_briefing::routes_with(delivery_runner);
 
-    let auth_runtime = Arc::new(AuthRuntime::new(
-        sessions,
-        cfg.session_ttl_days,
-        crypto,
-        Arc::new(MessengerRegistrationDm::new(messenger.clone())),
-        cfg.admin_discord_ids.clone(),
-    ));
+    // 利用申請 + Bot 共有招待ルータ（issue #100/#101）。DM は Discord ボタン経路（interaction）と同じ
+    // messenger（共有デフォルト Bot）から送り、入口（Web / Discord）によらず同じ通知が届くようにする。
+    // gateway ゲート非依存（REST 送信のみ）。デフォルト Bot 未起動なら送信 false → warn のみで応答は成功。
+    let member_share_routes = yuuka_orchestrator::member_request_routes_with(messenger.clone())
+        .merge(yuuka_orchestrator::bot_share_routes_with(messenger.clone()))
+        // 会話記憶の一覧・削除（docs/design/memory_retention.md §4-E）。削除は会話エンジンと同じ RAM 索引からも除く。
+        .merge(yuuka_orchestrator::memory_routes_with(
+            synapse_engine.clone(),
+        ));
+
+    // Discord の後付け連携（DISCORD_OAUTH_CLIENT_ID / _SECRET がそろったときだけ・§5）。戻り先は公開 URL。
+    let discord_link = yuuka_auth::discord_link::DiscordLinkClient::new(
+        cfg.discord_oauth_client_id.as_deref(),
+        cfg.discord_oauth_client_secret.as_ref(),
+        &public_base,
+    );
+
+    // デバイスフロー（RFC 8628）ルータ。device_code の一時状態はインメモリ store（web 再起動を跨ぐよう
+    // main で 1 度だけ生成し注入）。承認 URL ベースは公開 URL（3.5 の public_base）。
+    let device_auth_routes =
+        yuuka_auth::device_auth_routes(yuuka_auth::DeviceAuthStore::with_ttls(
+            public_base,
+            cfg.desktop_device_code_ttl_secs,
+            cfg.desktop_token_ttl_days,
+        ));
+
+    let auth_runtime = Arc::new(
+        AuthRuntime::new(
+            sessions,
+            cfg.session_ttl_days,
+            cfg.admin_discord_ids.clone(),
+            oidc,
+        )
+        .with_login_policy(yuuka_auth::users::LoginPolicy {
+            admin_discord_ids: cfg.admin_discord_ids.clone(),
+            admin_subjects: cfg.admin_oidc_subjects.clone(),
+            admin_emails: cfg.admin_emails.clone(),
+            registration: cfg.registration_mode,
+        })
+        .with_discord_link(discord_link),
+    );
     let auth_routes = yuuka_auth::routes(auth_runtime);
 
     // 5) 静的配信元（dist/public があれば SPA を載せる）。
@@ -401,7 +539,7 @@ async fn run() -> Result<(), String> {
 
     // 5.5) PWA（issue #33）配信元。ビルド出力（`dist/public/pwa`）のみを配信する（コミット済み
     //      成果物へのフォールバックは #46 で廃止）。無ければ PWA 静的配信を無効化（API のみ）。
-    //      `pnpm build`（build:front → build:pwa の順）または Docker イメージビルドで生成すること。
+    //      `pnpm build`（build:front → build:pwa の順）で生成すること。
     let pwa_dist = PathBuf::from(PWA_DIST_DIR);
     let pwa_dist_dir = pwa_dist.is_dir().then_some(pwa_dist);
     if pwa_dist_dir.is_none() {
@@ -427,8 +565,11 @@ async fn run() -> Result<(), String> {
         mcp_routes,
         integrated_routes,
         finance_routes,
+        schedule_routes,
         bot_management_routes,
+        member_share_routes,
         client_api_routes,
+        briefing_routes,
         addr,
         dist_dir,
         pwa_dist_dir,
@@ -453,7 +594,7 @@ async fn run() -> Result<(), String> {
     } else {
         drop(runners);
         tracing::info!(
-            "Rust Discord ゲートウェイは無効（既定・Node が gateway を所有）。有効化は YUUKA_RUST_DISCORD=1（Node bot 停止後）"
+            "Discord ゲートウェイは無効です（既定）。Discord を使わない構成ならこのままで動きます（Web・PWA・デスクトップと Web の通知一覧）。Discord の Bot を動かすには YUUKA_RUST_DISCORD=1 を設定してください"
         );
     }
 
@@ -465,23 +606,51 @@ async fn run() -> Result<(), String> {
     //    P1-4: `impl yuuka_services::Notifier for DiscordMessenger`（notify_bridge）+ 上の Discord
     //    Messenger 構築（P1-3）が揃ったので、通知先を実 Discord Messenger に配線する。デフォルト Bot が
     //    未起動ならリマインド等は送信 false のまま保持され、Bot 起動後に配信可能になる。
+    // R05: interactive ToDo tagging is always active, independent of the legacy cron gate.
+    let always_ctx = ServiceContext::new(
+        db.clone(),
+        messenger.clone(),
+        metrics.clone(),
+        Arc::new(yuuka_services::NullPlaybookRunner),
+    );
+    supervisor = supervisor.service(Arc::new(yuuka_supervisor::CronSupervised::new(
+        Arc::new(yuuka_services::auto_tags::AutoTagService {
+            generator: Arc::new(GeminiAuxText::new(db.clone(), crypto.clone())),
+        }),
+        always_ctx.clone(),
+    )));
+    // ブラウザは、定期ジョブを受け持たないプロセスでも自分で開くので、上のゲートに関わらず片付ける。
+    supervisor = supervisor.service(Arc::new(yuuka_supervisor::CronSupervised::new(
+        Arc::new(yuuka_supervisor::browser_idle::IdleBrowserCloseService(
+            browser_manager,
+        )),
+        always_ctx,
+    )));
+
     if rust_cron_enabled() {
         // マクロ定期実行（playbook）は会話エンジンを秘書ターンとして起動する。services→orchestrator の
         // 逆依存を避けるため、両者を知る supervisor 層でアダプタ経由に注入する（P2 縮退の解消）。
         let mut service_ctx = ServiceContext::new(
-            db,
+            db.clone(),
             messenger,
-            Arc::new(MetricsRegistry::new()),
+            metrics,
             Arc::new(PlaybookRunnerAdapter {
                 engine: chat_engine.clone(),
             }),
-        );
+        )
+        .with_aux_text(aux_text);
         // 定期バックアップの実行ポートを注入（実 Drive クライアントがあれば live・無ければ NullBackupRunner
         // 据え置き＝走査はするが実行は失敗）。手動 trigger（settings）と同一の GoogleBackupClient を共有する。
         if let Some(client) = google_backup_client.clone() {
             service_ctx = service_ctx.with_backup(Arc::new(BackupRunnerAdapter { client }));
         }
-        let cron = build_supervised_services(&service_ctx);
+        // Google カレンダー → Yuuka の定期取り込み（アカウントを明示指定したエージェントのみ）。
+        let calendar_sync = Arc::new(CalendarSyncAdapter {
+            db: service_ctx.db.clone(),
+            calendar: google_events.clone(),
+        });
+        service_ctx = service_ctx.with_calendar_sync(calendar_sync);
+        let cron = build_supervised_services(&service_ctx, &cfg.reminder_cron);
         tracing::warn!(
             count = cron.len(),
             "YUUKA_RUST_CRON 有効: Rust cron 常駐サービスを監督下に配置（Node cron が停止済みであること）"
@@ -489,6 +658,34 @@ async fn run() -> Result<(), String> {
         for svc in cron {
             supervisor = supervisor.service(svc);
         }
+        // 会話記憶の評価・減衰・忘却（memory_retention.md）。評価は秘書なら本人キー、ギルドなら Bot キー。
+        let memory_service = yuuka_supervisor::memory::SynapseMaintenanceService::new(
+            synapse_engine.clone(),
+            Arc::new(yuuka_supervisor::memory::GeminiMemoryLlm::new(
+                db.clone(),
+                crypto.clone(),
+            )),
+        );
+        supervisor = supervisor.service(Arc::new(yuuka_supervisor::CronSupervised::new(
+            Arc::new(memory_service),
+            service_ctx.clone(),
+        )));
+        // Google の連携が切れたことを、本人へ 1 回だけ知らせる（issue #365）。
+        supervisor = supervisor.service(Arc::new(yuuka_supervisor::CronSupervised::new(
+            Arc::new(yuuka_supervisor::google_reauth::GoogleReauthNoticeService),
+            service_ctx.clone(),
+        )));
+        // メールの確認・要約・報告（有効にした利用者 × Bot だけ・issue #263）。
+        let mail_service = yuuka_supervisor::mail::MailDigestService::new(
+            db.clone(),
+            crypto.clone(),
+            google_mail,
+            service_ctx.notifier.clone(),
+        );
+        supervisor = supervisor.service(Arc::new(yuuka_supervisor::CronSupervised::new(
+            Arc::new(mail_service),
+            service_ctx.clone(),
+        )));
     } else {
         tracing::info!(
             "Rust cron は無効（既定・Node が cron を所有）。有効化は YUUKA_RUST_CRON=1（Node cron 停止後）"
@@ -504,6 +701,67 @@ async fn run() -> Result<(), String> {
     }
     tracing::info!("yuuka supervisor stopped");
     Ok(())
+}
+
+/// Google の各ポート。連携を使えるときは同じ `GoogleHttpClient` を、使えないときは Null 実装を指す。
+struct GooglePorts {
+    oauth: Arc<dyn yuuka_google::GoogleOAuthPort>,
+    calendar: Arc<dyn yuuka_google::CalendarPort>,
+    events: Arc<dyn yuuka_google::CalendarEventsPort>,
+    mail: Arc<dyn yuuka_google::GmailPort>,
+}
+
+/// [`yuuka_services::CalendarSyncRunner`] を Google クライアント + 予定の取り込み処理へ橋渡しするアダプタ。
+///
+/// 取り込み対象は Google アカウントを明示的に割り当てたエージェントだけ（既定＝メインアカウントの
+/// ままのエージェントは Yuuka → Google の登録のみ）。取り込んだ予定はアカウント所有者 × エージェントの
+/// データになる。
+struct CalendarSyncAdapter {
+    db: yuuka_web::Db,
+    calendar: Arc<dyn yuuka_google::CalendarEventsPort>,
+}
+
+#[async_trait]
+impl yuuka_services::CalendarSyncRunner for CalendarSyncAdapter {
+    async fn sync_all(&self) {
+        let targets = match yuuka_google::repo::list_explicit_bot_accounts(&self.db).await {
+            Ok(targets) => targets,
+            Err(e) => {
+                tracing::error!(error = %e, "Google カレンダー取り込み対象の取得に失敗しました");
+                return;
+            }
+        };
+        let now = jiff::ZonedDateTime::now().datetime();
+        for target in targets {
+            let scope = yuuka_core::UserScope::new(
+                yuuka_core::UserId::new(target.user_id.as_str()),
+                yuuka_core::BotId::new(target.bot_id.as_str()),
+            );
+            match yuuka_schedule::google_sync::pull_from_google(
+                &self.db,
+                &self.calendar,
+                &scope,
+                target.account_id,
+                now,
+                yuuka_schedule::google_sync::DEFAULT_SYNC_DAYS,
+            )
+            .await
+            {
+                Ok(summary) => {
+                    tracing::debug!(bot_id = %target.bot_id, ?summary, "Google カレンダーを取り込みました")
+                }
+                // 切れたことは見つけたときに 1 度ログへ出し、本人にも知らせる。周期ごとには繰り返さない。
+                Err(yuuka_schedule::google_sync::PullError::Google(
+                    yuuka_google::GoogleError::InvalidGrant,
+                )) => {
+                    tracing::debug!(bot_id = %target.bot_id, "Google の連携が切れているため、カレンダーを取り込みません")
+                }
+                Err(e) => {
+                    tracing::warn!(bot_id = %target.bot_id, error = %e, "Google カレンダーの取り込みに失敗しました")
+                }
+            }
+        }
+    }
 }
 
 /// [`yuuka_services::PlaybookRunner`] を [`ChatEngine`] へ橋渡しするアダプタ（マクロ定期実行）。
@@ -530,7 +788,14 @@ impl yuuka_services::PlaybookRunner for PlaybookRunnerAdapter {
         let status: yuuka_discord::StatusSink = Arc::new(|_| {});
         match self
             .engine
-            .secretary_turn(bot_id, user_id, msg, &status)
+            .secretary_turn(
+                self.engine
+                    .acquire_turn(bot_id, user_id, yuuka_orchestrator::Channel::Automation)
+                    .await
+                    .map_err(|e| format!("{e:?}"))?,
+                msg,
+                &status,
+            )
             .await
         {
             Ok(reply) => Ok(reply.text),
@@ -542,20 +807,35 @@ impl yuuka_services::PlaybookRunner for PlaybookRunnerAdapter {
 /// 定期バックアップの [`yuuka_services::BackupRunner`] を実 [`yuuka_google::GoogleBackupClient`] へ
 /// 橋渡すアダプタ。`services → google` の逆依存を避けるため、両者を知る supervisor 層で注入する
 /// （[`PlaybookRunnerAdapter`] と同思想）。手動 trigger（settings の `BackupPort`）と同一クライアントを
-/// 共有し、`run_backup` は Node `runBackup`（export → zip → Drive アップロード → 世代管理 → last_run 更新）
-/// をそのまま起動する。失敗は [`yuuka_google::GoogleError`] を人間可読な文言へ写す。
+/// 共有するので、同じ利用者の手動と定期は重ならない。失敗は人間可読な文言へ写す。
 struct BackupRunnerAdapter {
     client: Arc<yuuka_google::GoogleBackupClient>,
 }
 
 #[async_trait]
 impl yuuka_services::BackupRunner for BackupRunnerAdapter {
-    async fn run_backup(&self, user_id: &str) -> Result<String, String> {
-        use yuuka_google::BackupPort as _;
-        self.client
-            .run_backup(user_id)
-            .await
-            .map_err(|e| format!("{e:?}"))
+    async fn run_backup(
+        &self,
+        user_id: &str,
+        bot_ids: &[String],
+        at: &jiff::ZonedDateTime,
+    ) -> Result<(), String> {
+        use yuuka_google::{BackupOutcome, GoogleError};
+        match self.client.back_up(user_id, Some(bot_ids), at).await {
+            Ok(BackupOutcome::Finished(report)) if report.failed.is_empty() => Ok(()),
+            Ok(BackupOutcome::Finished(report)) => Err(format!(
+                "{} 個の Bot を送れませんでした（{} 個は完了）",
+                report.failed.len(),
+                report.uploaded
+            )),
+            Ok(BackupOutcome::Continuing | BackupOutcome::AlreadyRunning) => {
+                Err("同じ利用者の手動バックアップが動いています".to_owned())
+            }
+            Err(GoogleError::InvalidGrant) => {
+                Err("Google の連携が切れています（本人の再連携が必要です）".to_owned())
+            }
+            Err(e) => Err(format!("{e:?}")),
+        }
     }
 }
 
@@ -567,7 +847,6 @@ impl yuuka_services::BackupRunner for BackupRunnerAdapter {
 /// のテキストを返す（記帳自体は system prompt の OCR ルール + ツール呼び出しでサーバ側実行）。
 struct ReceiptParserAdapter {
     engine: Arc<ChatEngine>,
-    rate_limiter: Arc<InMemoryRateLimiter>,
 }
 
 #[async_trait]
@@ -582,33 +861,31 @@ impl yuuka_finance::ReceiptParser for ReceiptParserAdapter {
     ) -> Result<serde_json::Value, yuuka_finance::ReceiptError> {
         let bid = yuuka_core::BotId::new(bot_id);
         let uid = yuuka_core::UserId::new(user_id);
-        // LLM 呼び出し前にレート制限を消費（超過は 429・Node `rateLimitMessage`）。
-        let decision = self
-            .rate_limiter
-            .consume(&bid, &yuuka_core::GuildId::new("web"), &uid)
-            .await;
-        if let Some(exceeded) = decision.exceeded {
-            return Err(yuuka_finance::ReceiptError::RateLimited(
-                rate_limit_message(exceeded),
-            ));
-        }
-        // InlineMedia は `;` 以降を除去した MIME を要求する（Gemini inlineData 用）。
-        let clean_mime = mime_type
-            .split(';')
-            .next()
-            .unwrap_or(mime_type)
-            .trim()
-            .to_owned();
-        let msg = yuuka_discord::IncomingChat {
-            text: additional_text.unwrap_or_default().to_owned(),
-            image: Some(yuuka_discord::InlineMedia {
-                data_base64: image_base64.to_owned(),
-                mime_type: clean_mime,
-            }),
-            ..Default::default()
+        let permit = self
+            .engine
+            .acquire_turn(&bid, &uid, yuuka_orchestrator::Channel::Web)
+            .await
+            .map_err(|exceeded| {
+                yuuka_finance::ReceiptError::RateLimited(rate_limit_message(exceeded))
+            })?;
+        // 入口で共通検証・正規化済み。OCR 自体も同じ検証を使う。
+        let image = yuuka_discord::InlineMedia {
+            data_base64: image_base64.to_owned(),
+            mime_type: mime_type.to_owned(),
         };
         let status: yuuka_discord::StatusSink = Arc::new(|_| {});
-        match self.engine.secretary_turn(&bid, &uid, msg, &status).await {
+        match self
+            .engine
+            .receipt_turn(
+                permit,
+                image,
+                additional_text.map(str::to_owned),
+                // 管理画面のレシート読み取りは会話添付を持たない（タイムライン保存候補なし）。
+                Vec::new(),
+                &status,
+            )
+            .await
+        {
             Ok(reply) => Ok(serde_json::Value::String(reply.text)),
             // 秘書ターンの hard failure（LLM ソフトエラーは Ok(reply) に畳まれる）→ 503。
             Err(_) => Err(yuuka_finance::ReceiptError::Unavailable),
@@ -668,6 +945,43 @@ fn check_secret_strength(secret_len: Option<usize>, new_len: Option<usize>) -> R
     Ok(())
 }
 
+/// `FCM_*` がそろっていれば FCM を使えるようにする。失敗しても起動は止めない（端末へ届かないだけ）。
+async fn init_fcm(cfg: &Config, db: &Db, http: &reqwest::Client) {
+    let (Some(file), Some(app_id), Some(api_key), Some(sender_id)) = (
+        cfg.fcm_service_account_file.clone(),
+        cfg.fcm_android_app_id.clone(),
+        cfg.fcm_api_key.clone(),
+        cfg.fcm_sender_id.clone(),
+    ) else {
+        tracing::info!("FCM_* が未設定のため、Android アプリへ通知を届けません");
+        return;
+    };
+    let settings = yuuka_device::push::FcmSettings {
+        service_account_file: file,
+        android_app_id: app_id,
+        api_key,
+        sender_id,
+    };
+    match yuuka_device::push::init(db.clone(), http.clone(), settings).await {
+        Ok(()) => tracing::info!("FCM で Android アプリへ通知を届けます"),
+        Err(e) => {
+            tracing::warn!(error = %e, "FCM を使えません（Android アプリへ通知を届けません）")
+        }
+    }
+}
+
+/// PWA へのプッシュ通知（Web Push）を使えるようにする。失敗しても起動は止めない（PWA へ届かないだけ）。
+async fn init_web_push(db: &Db, crypto: Option<&SystemCrypto>, public_base: &str) {
+    let Some(crypto) = crypto else {
+        tracing::warn!("暗号鍵が無いため、PWA へのプッシュ通知を使えません");
+        return;
+    };
+    match yuuka_device::web_push::init(db.clone(), crypto, public_base).await {
+        Ok(()) => tracing::info!("PWA へのプッシュ通知（Web Push）を使えます"),
+        Err(e) => tracing::warn!(error = %e, "PWA へのプッシュ通知を使えません"),
+    }
+}
+
 /// `YUUKA_ENCRYPTION_SECRET_NEW` が設定されていれば鍵ローテーションを実行する（Node パリティ）。
 ///
 /// 旧鍵は現行 `YUUKA_ENCRYPTION_SECRET`、未設定ならプレリリース版フォールバック鍵
@@ -712,18 +1026,14 @@ async fn rotate_secret_if_requested(db: &Db, cfg: &Config) -> Result<(), String>
 /// Rust cron 常駐サービスを起動するか（strangler カットオーバーの env ゲート）。
 /// `YUUKA_RUST_CRON` が `1`/`true`/`yes`（大小無視）のときのみ有効。
 fn rust_cron_enabled() -> bool {
-    std::env::var("YUUKA_RUST_CRON")
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    yuuka_core::config::env_flag("YUUKA_RUST_CRON")
 }
 
 /// Rust Discord ゲートウェイ（各テナントの Shard poll ループ）を起動するか（strangler カットオーバーの
 /// env ゲート）。`YUUKA_RUST_DISCORD` が `1`/`true`/`yes`（大小無視）のときのみ有効。無効時も REST 送信
 /// （登録 DM・通知）は messenger 経由で機能する（gateway 二重接続＝二重応答のみを避ける）。
 fn rust_discord_enabled() -> bool {
-    std::env::var("YUUKA_RUST_DISCORD")
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    yuuka_core::config::env_flag("YUUKA_RUST_DISCORD")
 }
 
 /// web サーバを [`SupervisedService`] 化する（絶対制約2: panic 隔離＋バックオフ再起動）。
@@ -748,17 +1058,24 @@ struct WebService {
     device_auth_routes: Router<AppState>,
     /// 会話 WS ルータ（`ChatEngine` を `Extension` で内包済み・`/ws/chat`）。
     ws_routes: Router<AppState>,
-    /// MCP ルータ（`McpRuntime` を `Extension` で内包済み・`/api/mcp-servers*` + `/proxy/mcp/:id/mcp`）。
+    /// MCP ルータ（`McpRuntime` を `Extension` で内包済み・`/api/mcp-servers*` + `/mcp-apps/sandbox`）。
     mcp_routes: Router<AppState>,
     /// 統合設定ルータ（`IntegratedRuntime` を `Extension` で内包済み・`/api/integrated/*`）。
     integrated_routes: Router<AppState>,
     /// finance ルータ（`ReceiptParser` を `Extension` で内包済み・`/api/expenses/*`・upload-receipt live）。
     finance_routes: Router<AppState>,
+    /// schedule ルータ（予定の Google 同期先を `Extension` で内包済み・`/api/schedules*`）。
+    schedule_routes: Router<AppState>,
     /// Bot 管理ルータ（`BotViewRuntime`/crypto を `Extension` で内包済み・`/api/bots*`）。
     bot_management_routes: Router<AppState>,
+    /// 利用申請 + Bot 共有招待ルータ（`DiscordMessenger` の DM sender を `Extension` で内包済み・
+    /// `/api/bots/member-requests*` + `/api/bots/shares*`）。
+    member_share_routes: Router<AppState>,
     /// PWA クライアント API ルータ（`ChatEngine`/`RateLimiter` を `Extension` で内包済み・
     /// `/api/client/*`・チャット送信は issue #41）。
     client_api_routes: Router<AppState>,
+    /// 定期報告ルータ（`DeliveryRunner` を `Extension` で内包済み・`/api/periodic-reports*`）。
+    briefing_routes: Router<AppState>,
     addr: SocketAddr,
     dist_dir: Option<PathBuf>,
     /// PWA（issue #33）配信元。`None` なら PWA 静的配信を無効化（`/api/client/*` のみ動作）。
@@ -785,8 +1102,11 @@ impl SupervisedService for WebService {
             self.mcp_routes.clone(),
             self.integrated_routes.clone(),
             self.finance_routes.clone(),
+            self.schedule_routes.clone(),
             self.bot_management_routes.clone(),
+            self.member_share_routes.clone(),
             self.client_api_routes.clone(),
+            self.briefing_routes.clone(),
             self.dist_dir.as_deref(),
             self.pwa_dist_dir.as_deref(),
         );

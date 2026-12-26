@@ -9,24 +9,35 @@
 //! CSRF/ボディ上限レイヤ・WS。DAG: `web → core, types`。
 
 pub mod auth;
+pub mod byte_range;
+pub mod client_ip;
 pub mod config;
 pub mod csrf;
 pub mod error;
 pub mod extract;
+pub mod response;
 pub mod routes;
 pub mod scope;
 pub mod settings;
 pub mod state;
 pub mod static_files;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
-pub use auth::{AdminUser, AuthBackend, AuthenticatedUser, BearerUser, OptionalUser};
+pub use auth::{bearer_token, AdminUser, AuthBackend, AuthenticatedUser, BearerUser, OptionalUser};
+pub use byte_range::{bytes_response, RangeHeader};
+pub use client_ip::{client_ip, rate_limit_key};
 pub use config::WebConfig;
-pub use error::ApiError;
+pub use error::{ApiError, DomainError};
 pub use extract::ScopedJson;
-pub use scope::{has_bot_access, resolve_scope};
-pub use settings::{get_system_setting, public_legal_urls};
+pub use scope::{has_bot_access, resolve_scope, ScopeError};
+pub use settings::{
+    get_system_setting, public_legal_urls, read_system_setting, write_system_setting,
+};
 pub use state::{AppState, Db};
-pub use static_files::{mount_pwa, mount_static, ADMIN_PREFIX};
+pub use static_files::{
+    mount_pwa, mount_static, mount_tts_models, ADMIN_PREFIX, TTS_MODELS_PREFIX,
+};
 
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::header::{
@@ -41,15 +52,22 @@ use tower_http::set_header::SetResponseHeaderLayer;
 /// リクエストボディ上限（Node `MAX_BODY_BYTES` = 10MB・超過は 413）。
 pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
-/// Content-Security-Policy（Node `server.ts` の `CSP` と一字一句一致・PLAN §6.6）。
+/// Content-Security-Policy（管理画面と PWA で共用・PLAN §6.6）。
 ///
 /// `script-src` から `'unsafe-inline'` を除外した実効的 XSS 多層防御。`style-src` の
 /// `'unsafe-inline'` はテンプレート内 `style=` のため維持（Node 踏襲）。インライン JS を
 /// 足す場合は nonce/hash 方式へ移行すること。
-const CSP: &str = "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; \
+///
+/// `'wasm-unsafe-eval'` は PWA の音声チャット（端末内で Irodori-TTS を動かす onnxruntime-web）が
+/// WebAssembly をコンパイルするため。JS の `eval` は許可しない（`'unsafe-eval'` とは別物）。
+///
+/// `img-src`・`media-src` の `blob:` は、PWA が送る前と送信中の添付を端末のファイルのまま表示するため。
+/// 選んだファイルの中身を実行できないよう、`script-src`・`worker-src` には足さない。
+const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com; \
 style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.gstatic.com; \
 font-src 'self' https://fonts.gstatic.com https://fonts.googleapis.com; \
-img-src 'self' data: https://assets-global.website-files.com https://cdn.discordapp.com; \
+img-src 'self' data: blob: https://assets-global.website-files.com https://cdn.discordapp.com; \
+media-src 'self' blob:; \
 connect-src 'self' https://cloudflareinsights.com; worker-src 'self'; frame-src 'self'; \
 frame-ancestors 'self';";
 
@@ -68,6 +86,31 @@ pub fn apply_common_layers<S>(
 where
     S: Clone + Send + Sync + 'static,
 {
+    apply_common_layers_with(router, https, allowed_host, None)
+}
+
+/// 本体 CSP の `frame-src` に `extra_frame_origin` を足す（MCP Apps のサンドボックス用オリジンを
+/// 管理画面の iframe で開くため）。`None` なら [`CSP`] そのまま。
+#[must_use]
+pub fn csp_with_frame_origin(extra_frame_origin: Option<&str>) -> String {
+    match extra_frame_origin {
+        Some(origin) => CSP.replace("frame-src 'self';", &format!("frame-src 'self' {origin};")),
+        None => CSP.to_owned(),
+    }
+}
+
+/// [`apply_common_layers`] に、本体 CSP の `frame-src` へ足すオリジンを渡せるようにしたもの。
+pub fn apply_common_layers_with<S>(
+    router: Router<S>,
+    https: bool,
+    allowed_host: Option<String>,
+    extra_frame_origin: Option<&str>,
+) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let csp = HeaderValue::from_str(&csp_with_frame_origin(extra_frame_origin))
+        .unwrap_or_else(|_| HeaderValue::from_static(CSP));
     let router = router
         .layer(axum::middleware::from_fn(
             move |req: Request, next: Next| csrf::csrf_guard(allowed_host.clone(), req, next),
@@ -87,9 +130,10 @@ where
             REFERRER_POLICY,
             HeaderValue::from_static("strict-origin-when-cross-origin"),
         ))
-        .layer(SetResponseHeaderLayer::overriding(
+        // 自前の CSP を付けたルート（MCP Apps のサンドボックスプロキシ）はそれを残す。他は本体の CSP。
+        .layer(SetResponseHeaderLayer::if_not_present(
             CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(CSP),
+            csp,
         ));
     // HSTS: HTTPS 本番のみ。2 年・サブドメイン込み（preload は運用判断で含めない）。
     if https {
@@ -107,7 +151,9 @@ where
 /// supervisor はこれに各ドメインの `routes()` を `merge` し、[`apply_common_layers`] を
 /// 被せてから `with_state` する。
 pub fn framework_routes() -> Router<AppState> {
-    Router::new().route("/api/me", get(routes::me))
+    Router::new()
+        .route("/api/me", get(routes::me))
+        .route("/api/legal", get(routes::legal))
 }
 
 /// アプリのルータを構築する（Phase 1 増分2 時点は `/api/me` + 共通レイヤ）。
@@ -134,6 +180,40 @@ mod tests {
 
     static TEST_DB_SEQ: AtomicU64 = AtomicU64::new(0);
 
+    #[test]
+    fn csp_frame_src_can_add_sandbox_origin() {
+        assert_eq!(super::csp_with_frame_origin(None), super::CSP);
+        let csp = super::csp_with_frame_origin(Some("https://mcp-sandbox.example"));
+        assert!(csp.contains("frame-src 'self' https://mcp-sandbox.example;"));
+        assert_ne!(
+            csp,
+            super::CSP,
+            "置換対象の frame-src が CSP から消えていないこと"
+        );
+    }
+
+    #[test]
+    fn csp_allows_blob_urls_only_for_images_and_media() {
+        let directive = |name: &str| {
+            super::CSP
+                .split(';')
+                .find_map(|part| part.trim().strip_prefix(name)?.strip_prefix(' '))
+                .unwrap_or_default()
+        };
+        for (name, allowed) in [
+            ("img-src", true),
+            ("media-src", true),
+            ("default-src", false),
+            ("script-src", false),
+            ("worker-src", false),
+            ("frame-src", false),
+        ] {
+            let value = directive(name);
+            assert!(!value.is_empty(), "{name} が無い");
+            assert_eq!(value.contains("blob:"), allowed, "{name}: {value}");
+        }
+    }
+
     /// 一意な一時 DB パスを払い出す。
     fn fresh_db_path() -> std::path::PathBuf {
         let seq = TEST_DB_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -154,7 +234,7 @@ mod tests {
     }
 
     /// `/api/me` の DB 再取得（P3-5）で 200 を返す経路用に、`users` 行を 1 件 seed した DB。
-    /// V17 実スキーマは username/password_hash/salt が NOT NULL なので最小限充足する。
+    /// V17 実スキーマは username/salt が NOT NULL なので最小限充足する。
     fn test_db_with_user(discord_id: &str, username: &str, role: Role) -> Db {
         let path = fresh_db_path();
         {
@@ -163,15 +243,15 @@ mod tests {
         let db = Db::open(&path).expect("open db"); // migrations で users 表を作成。
         let conn = rusqlite::Connection::open(&path).expect("open");
         conn.execute(
-            "INSERT OR REPLACE INTO users (discord_id, username, password_hash, salt, role) \
-             VALUES (?1, ?2, 'x', '00', ?3)",
+            "INSERT OR REPLACE INTO users (id, username, salt, role) \
+             VALUES (?1, ?2, '00', ?3)",
             rusqlite::params![discord_id, username, role_text(role)],
         )
         .expect("seed user");
         db
     }
 
-    /// [`Role`] を `users.role` 文字列へ（seed 用・`parse_role` の逆写像）。
+    /// [`Role`] を `users.role` 文字列へ（seed 用・`Role::from_db` の逆写像）。
     fn role_text(role: Role) -> &'static str {
         match role {
             Role::Admin => "admin",
@@ -197,7 +277,7 @@ mod tests {
 
     fn session_user(role: Role) -> SessionUser {
         SessionUser {
-            discord_id: "123".to_owned(),
+            user_id: "123".to_owned(),
             username: "yuu".to_owned(),
             role,
         }
@@ -337,6 +417,48 @@ mod tests {
             j["termsUrl"],
             serde_json::json!("https://example.test/terms")
         );
+    }
+
+    #[tokio::test]
+    async fn legal_is_public_and_reports_the_operator() {
+        let get_legal = |config: WebConfig| async move {
+            let auth = Arc::new(FakeAuth {
+                cookie_token: "good-token".to_owned(),
+                user: session_user(Role::User),
+            });
+            let resp = super::build_router(AppState::new(auth, config, test_db()))
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/legal")
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(resp.status(), StatusCode::OK);
+            body_json(resp).await
+        };
+        let configured = get_legal(WebConfig {
+            terms_url: "https://example.test/terms".to_owned(),
+            operator_name: "Example".to_owned(),
+            operator_contact: "admin@example.test".to_owned(),
+            ..WebConfig::default()
+        })
+        .await;
+        assert_eq!(
+            configured,
+            serde_json::json!({
+                "success": true,
+                "operatorName": "Example",
+                "operatorContact": "admin@example.test",
+                "privacyPolicyUrl": "",
+                "termsUrl": "https://example.test/terms",
+            })
+        );
+        // 未設定なら空文字（画面が「未設定」と出す）。
+        let unset = get_legal(WebConfig::default()).await;
+        assert_eq!(unset["operatorName"], serde_json::json!(""));
+        assert_eq!(unset["operatorContact"], serde_json::json!(""));
     }
 
     #[tokio::test]
@@ -640,8 +762,11 @@ mod tests {
             Some(super::CSP.as_bytes())
         );
         // CSP は script-src から unsafe-inline を除外している（XSS 多層防御の核）。
-        assert!(super::CSP.contains("script-src 'self' https://static.cloudflareinsights.com;"));
-        assert!(!super::CSP.contains("script-src 'self' 'unsafe-inline'"));
+        assert!(super::CSP.contains(
+            "script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com;"
+        ));
+        assert!(!super::CSP.contains("'unsafe-inline' https://static.cloudflareinsights.com"));
+        assert!(!super::CSP.contains("'unsafe-eval'"));
         assert_eq!(
             h.get("referrer-policy").map(|v| v.as_bytes()),
             Some(&b"strict-origin-when-cross-origin"[..])

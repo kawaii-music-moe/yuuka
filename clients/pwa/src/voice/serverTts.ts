@@ -1,0 +1,174 @@
+/**
+ * サーバーでの音声生成（GPU の無い端末向け）。yuuka 本体が `/api/client/tts/*` をログイン済みの要求だけ
+ * 音声生成サーバー（`clients/pwa/server/tts`）へ中継する。音声は 16 bit PCM（48 kHz モノラル）で区切りごとに
+ * 届くので、届いた分から鳴らす。
+ */
+import { readServerMessage } from "../api/http";
+import { toBase64 } from "../utils/base64";
+import {
+	type ChunkPlayer,
+	type ReplySpeaker,
+	SpeechMeter,
+	type SpeechStats,
+} from "./speaker";
+import type { SpeakRequest, VoiceSpec } from "./tts/protocol";
+import { REFERENCE_SAMPLE_RATE } from "./tts/referenceAudio";
+
+const BASE = "/api/client/tts";
+/** これだけ溜まったら鳴らす（細かすぎる区切りで再生が途切れないように）。 */
+const MIN_PLAY_SAMPLES = REFERENCE_SAMPLE_RATE / 4;
+
+function postSpeak(
+	request: SpeakRequest,
+	signal: AbortSignal,
+): Promise<Response> {
+	return fetch(`${BASE}/speak`, {
+		method: "POST",
+		credentials: "include",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(request),
+		signal,
+	});
+}
+
+async function failure(res: Response, fallback: string): Promise<Error> {
+	return new Error(
+		(await readServerMessage(res)) || `${fallback}（${res.status}）`,
+	);
+}
+
+/** サーバーでの音声生成が使えるか（設定されていて、音声生成サーバーが動いているか）。 */
+export async function serverTtsAvailable(): Promise<boolean> {
+	try {
+		return (await fetch(`${BASE}/status`, { credentials: "include" })).ok;
+	} catch {
+		return false;
+	}
+}
+
+function wireVoice(
+	voice: VoiceSpec,
+	withState: boolean,
+): SpeakRequest["voice"] {
+	if (voice.kind === "design") return voice;
+	const { kind, caption, key, state, mask } = voice;
+	if (!withState) return { kind, caption, key };
+	return {
+		kind,
+		caption,
+		key,
+		stateBase64: toBase64(
+			new Uint8Array(state.buffer, state.byteOffset, state.byteLength),
+		),
+		mask,
+	};
+}
+
+/**
+ * このページを開いてから、サーバーに話者条件を渡した声の key。知らない声は最初から話者条件を付けて送り、
+ * 以降は key だけ送る（サーバーが再起動して忘れていれば 428 が返るので、付けて送り直す）。
+ */
+const sentToServer = new Set<string>();
+
+/** サーバーで作った音声を読み上げる。文ごとに要求し、届いた音声から順に鳴らす。 */
+export class ServerSpeaker implements ReplySpeaker {
+	private controller?: AbortController;
+
+	constructor(
+		private readonly player: ChunkPlayer,
+		private readonly voice: () => { voice: VoiceSpec; durationScale: number },
+	) {}
+
+	async speak(sentences: string[]): Promise<SpeechStats | undefined> {
+		this.controller?.abort();
+		const controller = new AbortController();
+		this.controller = controller;
+		const meter = new SpeechMeter(this.player, sentences);
+		const { voice, durationScale } = this.voice();
+		try {
+			for (const [i, text] of sentences.entries()) {
+				meter.sentences[i].audioSec = await this.speakOne(
+					text,
+					voice,
+					i,
+					durationScale,
+					controller.signal,
+					() => meter.heard(),
+				);
+			}
+			await this.player.whenIdle();
+		} catch (error) {
+			if (controller.signal.aborted) return undefined;
+			throw error;
+		}
+		if (controller.signal.aborted) return undefined;
+		return meter.result();
+	}
+
+	/** 1 文を生成して鳴らす。保存した声をサーバーが覚えていなければ、話者条件を付けて送り直す。 */
+	private async speakOne(
+		text: string,
+		voice: VoiceSpec,
+		seed: number,
+		durationScale: number,
+		signal: AbortSignal,
+		onFirst: () => void,
+	): Promise<number> {
+		const key = voice.kind === "clone" ? voice.key : undefined;
+		const request = (withState: boolean) =>
+			postSpeak(
+				{ text, voice: wireVoice(voice, withState), seed, durationScale },
+				signal,
+			);
+		let res = await request(key !== undefined && !sentToServer.has(key));
+		if (res.status === 428) res = await request(true);
+		if (!res.ok || !res.body)
+			throw await failure(res, "サーバーで音声を作れませんでした");
+		if (key) sentToServer.add(key);
+		const rate =
+			Number(res.headers.get("x-sample-rate")) || REFERENCE_SAMPLE_RATE;
+		const reader = res.body.getReader();
+		let pending = new Uint8Array(0);
+		let buffered: Float32Array[] = [];
+		let bufferedSamples = 0;
+		let total = 0;
+		const flush = () => {
+			if (bufferedSamples === 0) return;
+			const audio = new Float32Array(bufferedSamples);
+			let o = 0;
+			for (const part of buffered) {
+				audio.set(part, o);
+				o += part.length;
+			}
+			buffered = [];
+			bufferedSamples = 0;
+			onFirst();
+			this.player.enqueue(audio, rate);
+		};
+		for (;;) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			// 16 bit 境界で切れていない分は次に回す。
+			const bytes = new Uint8Array(pending.length + value.length);
+			bytes.set(pending);
+			bytes.set(value, pending.length);
+			const usable = bytes.length - (bytes.length % 2);
+			pending = bytes.slice(usable);
+			const view = new DataView(bytes.buffer, 0, usable);
+			const part = new Float32Array(usable / 2);
+			for (let i = 0; i < part.length; i++)
+				part[i] = view.getInt16(i * 2, true) / 0x8000;
+			buffered.push(part);
+			bufferedSamples += part.length;
+			total += part.length;
+			if (bufferedSamples >= MIN_PLAY_SAMPLES) flush();
+		}
+		flush();
+		return total / rate;
+	}
+
+	stop() {
+		this.controller?.abort();
+		this.player.stop();
+	}
+}

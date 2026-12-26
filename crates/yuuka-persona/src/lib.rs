@@ -33,44 +33,25 @@ pub fn export_bindings(base_dir: &Path) -> Result<(), ts_rs::ExportError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-    use yuuka_core::{AuthError, BotId, UserId, UserScope};
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
+
+    use axum::http::StatusCode;
+    use yuuka_core::{BotId, UserId, UserScope};
+
+    use yuuka_web::test_support::{with_bot_query, TEST_BOT_ID};
+    use yuuka_web::{AppState, Db, WebConfig};
 
     use crate::dto::SavePersona;
     use crate::repo::PersonaRepo;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    // Node migrations の personas テーブル定義（owner_id スコープ・bot_id なし）。
-    const PERSONAS_DDL: &str = "CREATE TABLE personas (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        owner_id TEXT NOT NULL,
-        name TEXT NOT NULL,
-        prompt TEXT NOT NULL DEFAULT '',
-        is_public INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );";
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_persona_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed db");
-            conn.execute_batch(PERSONAS_DDL).expect("create personas");
-        }
-        Db::open(&path).expect("open db")
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&[
+            "u", "userX", "userA", "userB", "owner", "intruder", "A", "B", "C", "alice", "bob",
+            "other", "someone",
+        ]);
+        db
     }
 
     fn scope(user: &str) -> UserScope {
@@ -93,29 +74,6 @@ mod tests {
         UserScope::with_owner(UserId::new(user), BotId::new(bot), UserId::new(owner))
     }
 
-    const ACTIVE_DDL: &str = "CREATE TABLE bot_active_personas (
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL DEFAULT 'system_default',
-        persona_id INTEGER NOT NULL,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        PRIMARY KEY (user_id, bot_id)
-    );";
-
-    fn seed_db_full() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_persona_sync_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed db");
-            conn.execute_batch(PERSONAS_DDL).expect("create personas");
-            conn.execute_batch(ACTIVE_DDL)
-                .expect("create bot_active_personas");
-        }
-        Db::open(&path).expect("open db")
-    }
-
     async fn count_active_rows(db: &Db, bot: &str) -> i64 {
         let bot = bot.to_owned();
         db.read
@@ -133,7 +91,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_bot_personas_are_owner_canonical_and_collaborative() {
-        let db = seed_db_full();
+        let db = seed_db();
         let repo = PersonaRepo::new(&db);
         // オーナー A が自分の bot(botX) にペルソナ作成（owner-canonical キー = A）。
         let owner_scope = scope_shared("A", "botX", "A");
@@ -174,7 +132,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_bot_active_persona_is_single_synced_row() {
-        let db = seed_db_full();
+        let db = seed_db();
         let repo = PersonaRepo::new(&db);
         let owner_scope = scope_shared("A", "botX", "A");
         let b_scope = scope_shared("B", "botX", "A");
@@ -198,7 +156,7 @@ mod tests {
 
     #[tokio::test]
     async fn system_default_active_persona_stays_per_user() {
-        let db = seed_db_full();
+        let db = seed_db();
         let repo = PersonaRepo::new(&db);
         // system_default はオーナー無し＝発話ユーザー単位（共有秘書は各自独立）。
         let a = scope("A");
@@ -216,7 +174,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_bot_import_lands_in_owner_namespace() {
-        let db = seed_db_full();
+        let db = seed_db();
         let repo = PersonaRepo::new(&db);
         // 第三者 C が公開ペルソナを持つ。
         let c = scope("C");
@@ -323,48 +281,26 @@ mod tests {
             .is_err());
     }
 
-    struct FakeAuth {
-        user: SessionUser,
+    async fn app() -> TestApp {
+        app_with(seed_db()).await
     }
 
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| self.user.clone()))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
+    async fn app_with(db: TestDb) -> TestApp {
+        let auth = FakeAuth::default().into_backend();
+        yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db)
     }
 
-    fn app() -> axum::Router {
-        app_with(seed_db())
-    }
-
-    fn app_with(db: Db) -> axum::Router {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                discord_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
-        let state = AppState::new(auth, WebConfig::default(), db);
-        super::routes().with_state(state)
-    }
-
-    /// personas を手動作成した DB を開き、パスも返す（marketplace の公開行直挿し用）。
-    fn seed_db_at() -> (Db, std::path::PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_persona_mkt_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed db");
-            conn.execute_batch(PERSONAS_DDL).expect("create personas");
-        }
-        (Db::open(&path).expect("open db"), path)
+    /// DB を開き、パスも返す（marketplace の公開行直挿し用）。
+    fn seed_db_at() -> (TestDb, std::path::PathBuf) {
+        let db = seed_db();
+        let path = db.path().to_path_buf();
+        (db, path)
     }
 
     /// 公開/非公開ペルソナを直挿しする（publish 未移植のため raw で is_public を立てる）。作成 id を返す。
@@ -384,12 +320,12 @@ mod tests {
         conn.last_insert_rowid()
     }
 
-    /// owner_username JOIN 用に users 行を入れる。
+    /// owner_username JOIN 用に users 行の表示名を決める（行が無ければ作る）。
     fn insert_user(path: &std::path::Path, discord_id: &str, username: &str) {
         let conn = rusqlite::Connection::open(path).expect("open");
         conn.execute(
-            "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt) \
-             VALUES (?1, ?2, 'x', 'x')",
+            "INSERT INTO users (id, username, salt) VALUES (?1, ?2, 'x') \
+             ON CONFLICT (id) DO UPDATE SET username = excluded.username",
             rusqlite::params![discord_id, username],
         )
         .expect("insert user");
@@ -411,7 +347,7 @@ mod tests {
         assert!(listed.iter().all(|p| p.owner_username == "Alice"));
         assert!(listed
             .iter()
-            .any(|p| p.name == "Public One" && p.prompt == "pub-prompt"));
+            .any(|p| p.name == "Public One" && p.prompt_preview == "pub-prompt"));
 
         // get_public: 公開は取れる・非公開/不在は None（非公開を決して返さない）。
         let got = repo.get_public(p_pub).await.unwrap().expect("public");
@@ -422,30 +358,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn marketplace_list_returns_only_the_head_of_long_prompts() {
+        let (db, path) = seed_db_at();
+        // 120 文字目が絵文字（UTF-8 で 4 バイト・UTF-16 で 2 単位）になる本文。
+        let head = format!("{}🌸", "あ".repeat(119));
+        let prompt = format!("{head}{}", "い".repeat(500));
+        let id = insert_persona(&path, "alice", "Long", &prompt, 1);
+        let repo = PersonaRepo::new(&db);
+
+        let listed = repo.list_public().await.unwrap();
+        let item = listed.first().expect("listed");
+        assert_eq!(item.prompt_preview, head);
+        assert_eq!(item.prompt_length, 119 + 2 + 500);
+
+        // 全文は 1 件の取得で読める。
+        let full = repo.get_public(id).await.unwrap().expect("public");
+        assert_eq!(full.prompt, prompt);
+    }
+
+    #[tokio::test]
     async fn route_marketplace_list_get_and_guards() {
         let (db, path) = seed_db_at();
         insert_user(&path, "alice", "Alice");
         let pub_id = insert_persona(&path, "alice", "Shared", "shared-prompt", 1);
         let priv_id = insert_persona(&path, "bob", "Secret", "secret", 0);
-        let app = app_with(db);
+        let app = app_with(db).await;
 
         // 一覧: 200・公開 1 件・owner_username 出力・owner_id 非露出。
-        let list = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/personas/marketplace")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/personas/marketplace").await;
+        assert_eq!(list.status, StatusCode::OK);
+        let j = list.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["personas"].as_array().unwrap().len(), 1);
         assert_eq!(j["personas"][0]["name"], serde_json::json!("Shared"));
@@ -454,108 +396,52 @@ mod tests {
             serde_json::json!("Alice")
         );
         assert!(j["personas"][0]["owner_id"].is_null());
+        // 本文は先頭と長さだけで、全文の項目は載せない。
+        assert_eq!(
+            j["personas"][0]["prompt_preview"],
+            serde_json::json!("shared-prompt")
+        );
+        assert_eq!(j["personas"][0]["prompt_length"], serde_json::json!(13));
+        assert!(j["personas"][0].get("prompt").is_none());
 
         // プレビュー: 公開 → 200 {persona:{id,name,prompt}}。
-        let get = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri(format!("/api/personas/marketplace/{pub_id}"))
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(get.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(get.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let get = app.get(format!("/api/personas/marketplace/{pub_id}")).await;
+        assert_eq!(get.status, StatusCode::OK);
+        let j = get.json();
         assert_eq!(j["persona"]["prompt"], serde_json::json!("shared-prompt"));
 
         // 非公開 → 404 + Node 文言。
         let priv_get = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri(format!("/api/personas/marketplace/{priv_id}"))
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(priv_get.status(), StatusCode::NOT_FOUND);
-        let bytes = axum::body::to_bytes(priv_get.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .get(format!("/api/personas/marketplace/{priv_id}"))
+            .await;
+        assert_eq!(priv_get.status, StatusCode::NOT_FOUND);
+        let j = priv_get.json();
         assert_eq!(
             j["message"],
             serde_json::json!("公開ペルソナが見つかりません。")
         );
 
         // 非整数 id → 404（Node `Number.isInteger` 不成立）。
-        let bad = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/personas/marketplace/abc")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(bad.status(), StatusCode::NOT_FOUND);
+        let bad = app.get("/api/personas/marketplace/abc").await;
+        assert_eq!(bad.status, StatusCode::NOT_FOUND);
 
         // 認証必須。
-        let unauth = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/personas/marketplace")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        let unauth = app.get("/api/personas/marketplace").anonymous().await;
+        assert_eq!(unauth.status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
     async fn route_save_then_list() {
-        let app = app();
+        let app = app().await;
         let save = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/personas/save")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"name":"hello","prompt":"be nice"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(save.status(), StatusCode::OK);
+            .post("/api/personas/save")
+            .json(r#"{"name":"hello","prompt":"be nice"}"#)
+            .await;
+        assert_eq!(save.status, StatusCode::OK);
 
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/personas")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/personas").await;
+        assert_eq!(list.status, StatusCode::OK);
+        let j = list.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["personas"][0]["name"], serde_json::json!("hello"));
         assert_eq!(j["personas"][0]["prompt"], serde_json::json!("be nice"));
@@ -608,27 +494,15 @@ mod tests {
         let (db, path) = seed_db_at();
         let pub_id = insert_persona(&path, "alice", "Shared", "shared-prompt", 1);
         let priv_id = insert_persona(&path, "bob", "Secret", "secret", 0);
-        let app = app_with(db);
+        let app = app_with(db).await;
 
         // 成功: 200 {persona, message}。応答 persona は自分の所有コピー（is_public=false）。
         let ok = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/personas/import")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"id":{pub_id}}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(ok.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(ok.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/personas/import")
+            .json(format!(r#"{{"id":{pub_id}}}"#))
+            .await;
+        assert_eq!(ok.status, StatusCode::OK);
+        let j = ok.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["persona"]["name"], serde_json::json!("Shared"));
         assert_eq!(j["persona"]["is_public"], serde_json::json!(false));
@@ -639,40 +513,17 @@ mod tests {
         assert!(j["persona"]["owner_id"].is_null());
 
         // id 欠落 → 400「id は必須です。」。
-        let bad = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/personas/import")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(bad.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let bad = app.post("/api/personas/import").json(r#"{}"#).await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+        let j = bad.json();
         assert_eq!(j["message"], serde_json::json!("id は必須です。"));
 
         // 非公開 id → 404。
         let priv_resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/personas/import")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"id":{priv_id}}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(priv_resp.status(), StatusCode::NOT_FOUND);
+            .post("/api/personas/import")
+            .json(format!(r#"{{"id":{priv_id}}}"#))
+            .await;
+        assert_eq!(priv_resp.status, StatusCode::NOT_FOUND);
     }
 
     /// bots.recommended_persona_id を読む（unpublish 解除の検証用）。
@@ -686,30 +537,9 @@ mod tests {
         .expect("query")
     }
 
-    async fn send_post(
-        app: &axum::Router,
-        uri: &str,
-        body: &str,
-    ) -> (StatusCode, serde_json::Value) {
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_owned()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
-        (status, j)
+    async fn send_post(app: &TestApp, uri: &str, body: &str) -> (StatusCode, serde_json::Value) {
+        let resp = app.post(uri).json(body).await;
+        (resp.status, resp.json_or_null())
     }
 
     #[tokio::test]
@@ -753,7 +583,7 @@ mod tests {
         insert_user(&path, "u", "U"); // FakeAuth の user は "u"
         let mine = insert_persona(&path, "u", "Mine", "p", 0);
         let others = insert_persona(&path, "someone", "Theirs", "p2", 0);
-        let app = app_with(db);
+        let app = app_with(db).await;
 
         // 公開: 200 success:true・Node 文言。
         let (st, j) = send_post(
@@ -854,7 +684,7 @@ mod tests {
         insert_user(&path, "u", "U");
         let mine = insert_persona(&path, "u", "Mine", "p", 0);
         let others = insert_persona(&path, "other", "Theirs", "p2", 0);
-        let app = app_with(db.clone());
+        let app = app_with(db.clone()).await;
 
         // 適用: 200「…を適用しました。」・active が mine になる。
         let (st, j) = send_post(
@@ -868,7 +698,7 @@ mod tests {
         assert!(j["message"].as_str().unwrap().contains("適用しました"));
         assert_eq!(
             PersonaRepo::new(&db)
-                .active_persona_id(&scope("u"))
+                .active_persona_id(&UserScope::new(UserId::new("u"), BotId::new(TEST_BOT_ID)))
                 .await
                 .unwrap(),
             Some(mine)
@@ -892,7 +722,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert!(j["message"].as_str().unwrap().contains("デフォルト"));
         assert!(PersonaRepo::new(&db)
-            .active_persona_id(&scope("u"))
+            .active_persona_id(&UserScope::new(UserId::new("u"), BotId::new(TEST_BOT_ID)))
             .await
             .unwrap()
             .is_none());
@@ -903,17 +733,40 @@ mod tests {
         assert_eq!(j["message"], serde_json::json!("id が不正です。"));
     }
 
+    /// 新規作成と公開ペルソナの取り込みは数え、更新は止めない。
     #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/personas")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+    async fn persona_limit_covers_create_and_import_but_not_update() {
+        let db = seed_db().with_limits(yuuka_core::Limits {
+            personas: Some(1),
+            ..Default::default()
+        });
+        let repo = PersonaRepo::new(&db);
+        let theirs = repo
+            .add(&scope("userB"), new_persona("public", "body"))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(repo
+            .set_public(&scope("userB"), theirs.id, true)
+            .await
+            .unwrap());
+
+        let mine = repo
+            .add(&scope("userA"), new_persona("mine", "body"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            repo.add(&scope("userA"), new_persona("second", "body"))
+                .await,
+            Err(yuuka_core::DbError::LimitReached(_))
+        ));
+        assert!(matches!(
+            repo.import_public(&scope("userA"), theirs.id).await,
+            Err(yuuka_core::DbError::LimitReached(_))
+        ));
+        assert!(repo
+            .update(&scope("userA"), mine.id, new_persona("renamed", "body"))
+            .await
+            .unwrap()
+            .is_some());
     }
 }

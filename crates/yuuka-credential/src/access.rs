@@ -11,7 +11,7 @@
 
 use rusqlite::params;
 use yuuka_core::DbError;
-use yuuka_db::{map_sqlite, ReadPool, WriterHandle};
+use yuuka_db::{map_sqlite, query_all, query_opt, ReadPool, WriterHandle};
 use yuuka_web::Db;
 
 use crate::repo::normalize_service_name;
@@ -100,20 +100,13 @@ impl<'a> CredentialAccessRepo<'a> {
         let (oid, svc) = (owner_id.to_owned(), normalize_service_name(service_name));
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT bot_id FROM bot_credential_access \
+                query_all(
+                    conn,
+                    "SELECT bot_id FROM bot_credential_access \
                          WHERE owner_id = ?1 AND service_name = ?2",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![oid, svc], |r| r.get::<_, String>(0))
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    params![oid, svc],
+                    |r| r.get::<_, String>(0),
+                )
             })
             .await
     }
@@ -130,20 +123,13 @@ impl<'a> CredentialAccessRepo<'a> {
         let (bid, oid) = (bot_id.to_owned(), owner_id.to_owned());
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT service_name FROM bot_credential_access \
+                query_all(
+                    conn,
+                    "SELECT service_name FROM bot_credential_access \
                          WHERE bot_id = ?1 AND owner_id = ?2",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![bid, oid], |r| r.get::<_, String>(0))
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                    params![bid, oid],
+                    |r| r.get::<_, String>(0),
+                )
             })
             .await
     }
@@ -165,32 +151,23 @@ impl<'a> CredentialAccessRepo<'a> {
         );
         self.read
             .read(move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT 1 FROM bot_credential_access \
+                let hit = query_opt(
+                    conn,
+                    "SELECT 1 FROM bot_credential_access \
                          WHERE bot_id = ?1 AND owner_id = ?2 AND service_name = ?3 LIMIT 1",
-                    )
-                    .map_err(map_sqlite)?;
-                let mut rows = stmt
-                    .query_map(params![bid, oid, svc], |_| Ok::<(), rusqlite::Error>(()))
-                    .map_err(map_sqlite)?;
-                match rows.next() {
-                    Some(row) => {
-                        row.map_err(map_sqlite)?;
-                        Ok(true)
-                    }
-                    None => Ok(false),
-                }
+                    params![bid, oid, svc],
+                    |_| Ok(()),
+                )?;
+                Ok(hit.is_some())
             })
             .await
     }
 
-    /// 登録した認証情報を「owner 本人の全 Bot ＋ 共有秘書（system_default）」へ利用許可する。
+    /// 登録した認証情報を owner 本人の全 Bot へ利用許可する。
     ///
-    /// Node `credentialRoutes.grantCredentialToOwnerBots`（register ルート）パリティ:
-    /// `listBotsOwnedBy(owner)`（system_default 以外の所有 Bot）∪ `{system_default}` の各 Bot へ
-    /// 冪等付与する。付与は全て owner 本人のスコープなのでクロステナント露出は起きない
-    /// （system_default は「発話者 = owner の会話」でのみ当該許可が効く）。所有 Bot 取得と付与を
+    /// Node `credentialRoutes.grantCredentialToOwnerBots`（register ルート）由来。`listBotsOwnedBy(owner)`
+    /// の各 Bot へ冪等付与する。システムデフォルト Bot（system_default）は案内役でツールを使わないため
+    /// 対象外（管理者が持ち主でも付与しない・issue #143）。所有 Bot 取得と付与を
     /// 単一書き込みトランザクションで原子的に行う（部分適用を避ける）。`service_name` は正規化する。
     ///
     /// # Errors
@@ -204,23 +181,12 @@ impl<'a> CredentialAccessRepo<'a> {
         self.writer
             .transaction(move |tx| {
                 // owner 本人が所有する Bot（system_default 以外）を集める。
-                let mut bot_ids: Vec<String> = {
-                    let mut stmt = tx
-                        .prepare(
-                            "SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'",
-                        )
-                        .map_err(map_sqlite)?;
-                    let rows = stmt
-                        .query_map(params![oid], |r| r.get::<_, String>(0))
-                        .map_err(map_sqlite)?;
-                    let mut out = Vec::new();
-                    for row in rows {
-                        out.push(row.map_err(map_sqlite)?);
-                    }
-                    out
-                };
-                // 共有秘書は常に付与対象（Node `.add("system_default")`）。
-                bot_ids.push("system_default".to_owned());
+                let bot_ids: Vec<String> = query_all(
+                    tx,
+                    "SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'",
+                    params![oid],
+                    |r| r.get(0),
+                )?;
                 for bot_id in &bot_ids {
                     tx.execute(
                         "INSERT OR IGNORE INTO bot_credential_access (bot_id, owner_id, service_name) \
@@ -261,46 +227,26 @@ impl<'a> CredentialAccessRepo<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    use yuuka_test_support::TestDb;
 
     /// FK（bot_id→bots・owner_id→users）を満たすよう users + bots を seed した DB を返す。
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_credaccess_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            for uid in ["owner", "stranger"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt) \
-                     VALUES (?1, ?1, 'x', 'x')",
-                    rusqlite::params![uid],
-                )
-                .expect("seed user");
-            }
-            for bot in ["system_default", "b1"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO bots (id, user_id, name) VALUES (?1, 'owner', 'n')",
-                    rusqlite::params![bot],
-                )
-                .expect("seed bot");
-            }
-            // 他ユーザー所有 Bot（grant_to_owner_bots が跨がないことの検証用）。
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&["owner", "stranger"]);
+        let conn = db.conn();
+        for bot in ["system_default", "b1"] {
             conn.execute(
-                "INSERT OR IGNORE INTO bots (id, user_id, name) VALUES ('foreign', 'stranger', 'n')",
-                [],
+                "INSERT OR IGNORE INTO bots (id, user_id, name) VALUES (?1, 'owner', 'n')",
+                rusqlite::params![bot],
             )
-            .expect("seed foreign bot");
+            .expect("seed bot");
         }
+        // 他ユーザー所有 Bot（grant_to_owner_bots が跨がないことの検証用）。
+        conn.execute(
+            "INSERT OR IGNORE INTO bots (id, user_id, name) VALUES ('foreign', 'stranger', 'n')",
+            [],
+        )
+        .expect("seed foreign bot");
         db
     }
 
@@ -354,10 +300,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn grant_to_owner_bots_covers_owned_and_system_default_only() {
+    async fn grant_to_owner_bots_covers_owned_bots_only() {
         let db = seed_db();
         let repo = CredentialAccessRepo::new(&db);
-        // owner の全 Bot（b1）＋ system_default へ冪等付与。正規化される。
+        // owner の全 Bot（b1）へ冪等付与。正規化される。owner が持つ system_default 行には付与しない。
         repo.grant_to_owner_bots("owner", "  GitHub ")
             .await
             .unwrap();
@@ -366,7 +312,7 @@ mod tests {
             .await
             .unwrap();
         bots.sort();
-        assert_eq!(bots, vec!["b1".to_owned(), "system_default".to_owned()]);
+        assert_eq!(bots, vec!["b1".to_owned()]);
         // 他ユーザー所有 Bot（foreign）は付与されない（クロステナント露出しない）。
         assert!(!bots.contains(&"foreign".to_owned()));
         assert!(!repo.is_granted("foreign", "owner", "github").await.unwrap());
@@ -376,7 +322,7 @@ mod tests {
             .list_bot_ids_for_credential("owner", "github")
             .await
             .unwrap();
-        assert_eq!(bots2.len(), 2);
+        assert_eq!(bots2.len(), 1);
     }
 
     #[tokio::test]

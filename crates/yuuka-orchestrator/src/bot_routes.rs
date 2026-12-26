@@ -11,20 +11,24 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
+use serde::Deserialize;
 use serde_json::{json, Value};
-use yuuka_core::CapabilitySet;
+use yuuka_core::{CapabilitySet, DbError};
 use yuuka_crypto::SystemCrypto;
+use yuuka_web::error::{bad_request, forbidden, not_found, server_error, status_json};
+use yuuka_web::response::{json_ok, outcome_message};
 use yuuka_web::{has_bot_access, AppState, AuthenticatedUser, Db};
 
 use crate::bot_repo::{self, BotDetail};
 use crate::discord_live::{DiscordLive, NullDiscordLive};
 use crate::preset::{self, BotPresetId};
+use crate::route_util::str_field;
 
 /// Bot ランタイムのシーム（稼働状態の問い合わせ + カスタム Bot の停止・Node の `client`/`customClients`）。
 pub trait BotViewRuntime: Send + Sync {
@@ -88,13 +92,22 @@ pub fn routes_with(
 
 // ─── GET /api/bots ───────────────────────────────────────────────────────────
 
+/// `GET /api/bots` の query。
+#[derive(Deserialize)]
+struct ListBotsQuery {
+    /// 指定すると、一覧のうちその Bot だけを返す（見えない Bot なら空）。
+    #[serde(default, rename = "botId")]
+    bot_id: Option<String>,
+}
+
 async fn list_bots(
     user: AuthenticatedUser,
     State(db): State<Db>,
+    Query(q): Query<ListBotsQuery>,
     Extension(rt): Extension<Arc<dyn BotViewRuntime>>,
     Extension(ViewCrypto(crypto)): Extension<ViewCrypto>,
 ) -> Response {
-    let bots = match bot_repo::list_bots_for_user(&db, &user.0.discord_id).await {
+    let bots = match bot_repo::list_bots_for_user(&db, &user.0.user_id).await {
         Ok(b) => b,
         Err(_) => return server_error(),
     };
@@ -104,13 +117,10 @@ async fn list_bots(
     };
     let views: Vec<Value> = bots
         .iter()
+        .filter(|b| q.bot_id.as_deref().is_none_or(|id| id == b.id))
         .map(|b| bot_view(b, rt.as_ref(), crypto.as_deref(), &sec_name, &mcp_name))
         .collect();
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "bots": views })),
-    )
-        .into_response()
+    json_ok(json!({ "success": true, "bots": views }))
 }
 
 // ─── POST /api/bots（作成） ──────────────────────────────────────────────────
@@ -122,7 +132,7 @@ async fn create_bot(
     Extension(ViewCrypto(crypto)): Extension<ViewCrypto>,
     Json(body): Json<Value>,
 ) -> Response {
-    let uid = user.0.discord_id;
+    let uid = user.0.user_id;
     let name = str_field(&body, "name");
     if name.is_empty() {
         return bad_request("Botの名前は必須です。");
@@ -135,26 +145,18 @@ async fn create_bot(
     let Some(preset) = BotPresetId::from_id(preset_input) else {
         return bad_request("不明なプリセットです。");
     };
+    // 汎用モードは新しく選べない（既存の汎用モード Bot はそのまま動く）。
+    if preset == BotPresetId::McpAssistant {
+        return bad_request("汎用モードは選べません。");
+    }
 
     let bot_id = new_bot_id();
-    if let Err(_e) = bot_repo::create_bot(&db, &bot_id, &uid, &name).await {
-        return server_error();
+    match bot_repo::create_bot(&db, &bot_id, &uid, &name).await {
+        Ok(_) => {}
+        Err(DbError::LimitReached(message)) => return bad_request(&message),
+        Err(_) => return server_error(),
     }
-    if preset != BotPresetId::Secretary {
-        if let Err(_e) = preset::apply_bot_preset(&db, &bot_id, preset).await {
-            return server_error();
-        }
-        yuuka_auth::audit::add_audit_log(
-            &db,
-            &uid,
-            "bot.capabilities_change",
-            Some(&bot_id),
-            Some(&format!("create:{}", preset.as_str())),
-        )
-        .await;
-    }
-
-    // preset 適用後の最新行でビューを組む。
+    // 作成後の最新行でビューを組む（既定 capabilities＝秘書）。
     let created = match bot_repo::get_bot_detail(&db, &bot_id).await {
         Ok(Some(b)) => b,
         Ok(None) => return server_error(),
@@ -164,32 +166,37 @@ async fn create_bot(
         Ok(v) => v,
         Err(_) => return server_error(),
     };
-    let message = if preset == BotPresetId::McpAssistant {
-        "Botを作成しました。汎用モードの利用にはBot専用のGemini APIキーの設定が必要です（Bot設定から設定してください）。"
-    } else {
-        "Botを作成しました。"
-    };
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "bot": bot_view(&created, rt.as_ref(), crypto.as_deref(), &sec_name, &mcp_name),
-            "message": message,
-        })),
-    )
-        .into_response()
+    let message = "Botを作成しました。";
+    json_ok(json!({
+        "success": true,
+        "bot": bot_view(&created, rt.as_ref(), crypto.as_deref(), &sec_name, &mcp_name),
+        "message": message,
+    }))
 }
 
 // ─── DELETE /api/bots ────────────────────────────────────────────────────────
+
+/// `DELETE /api/bots` の query（管理画面は `?botId=` で送り、body は付けない）。
+#[derive(Deserialize)]
+struct DeleteBotQuery {
+    #[serde(default, rename = "botId")]
+    bot_id: Option<String>,
+}
 
 async fn delete_bot(
     user: AuthenticatedUser,
     State(db): State<Db>,
     Extension(rt): Extension<Arc<dyn BotViewRuntime>>,
-    Json(body): Json<Value>,
+    Query(q): Query<DeleteBotQuery>,
+    body: Option<Json<Value>>,
 ) -> Response {
-    let uid = user.0.discord_id;
-    let bot_id = str_field(&body, "botId");
+    let uid = user.0.user_id;
+    // botId は body 優先・無ければ query（Content-Type 無しの DELETE を 415 にしない）。
+    let bot_id = body
+        .map(|Json(b)| str_field(&b, "botId"))
+        .filter(|id| !id.is_empty())
+        .or_else(|| q.bot_id.map(|id| id.trim().to_owned()))
+        .unwrap_or_default();
     if bot_id.is_empty() {
         return bad_request("Bot IDが必要です。");
     }
@@ -203,7 +210,7 @@ async fn delete_bot(
     // Node: `!bot || bot.user_id !== uid` は 403（不在も所有外もまとめて 403）。
     let is_owner = bot.is_some_and(|b| b.user_id == uid);
     if !is_owner {
-        return status_json(StatusCode::FORBIDDEN, "Botの所有者のみが削除できます。");
+        return forbidden("Botの所有者のみが削除できます。");
     }
     // 稼働中の専用クライアントを停止（シーム・no-op 縮退）。
     rt.stop_custom(&bot_id);
@@ -211,11 +218,7 @@ async fn delete_bot(
         Ok(v) => v,
         Err(_) => return server_error(),
     };
-    (
-        StatusCode::OK,
-        Json(json!({ "success": ok, "message": "Botを削除しました。" })),
-    )
-        .into_response()
+    outcome_message(ok, "Botを削除しました。")
 }
 
 // ─── POST /api/bots/profile ──────────────────────────────────────────────────
@@ -223,45 +226,81 @@ async fn delete_bot(
 async fn update_profile(
     user: AuthenticatedUser,
     State(db): State<Db>,
+    Extension(live): Extension<Arc<dyn DiscordLive>>,
     Json(body): Json<Value>,
 ) -> Response {
-    let uid = user.0.discord_id;
+    let uid = user.0.user_id;
     let bot_id = str_field(&body, "botId");
     if bot_id.is_empty() {
         return bad_request("botId が必要です。");
     }
     if bot_id == "system_default" {
-        return status_json(
-            StatusCode::FORBIDDEN,
-            "デフォルトBotのプロフィールは変更できません。",
-        );
+        return forbidden("デフォルトBotのプロフィールは変更できません。");
     }
     let bot = match bot_repo::get_bot_detail(&db, &bot_id).await {
         Ok(b) => b,
         Err(_) => return server_error(),
     };
-    let is_owner = bot.is_some_and(|b| b.user_id == uid);
-    if !is_owner {
-        return status_json(StatusCode::FORBIDDEN, "Botの所有者のみが変更できます。");
+    let Some(bot) = bot.filter(|b| b.user_id == uid) else {
+        return forbidden("Botの所有者のみが変更できます。");
+    };
+    let linked = match body.get("nameLinkedToDiscord") {
+        None => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => return bad_request("nameLinkedToDiscord は真偽値で指定してください。"),
+    };
+    if linked.is_some() && body.get("name").is_some() {
+        return bad_request("同期の切り替えと名前の保存は別々に行ってください。");
     }
-    let name = str_field(&body, "name");
-    if name.is_empty() {
-        return bad_request("Botの名前は必須です。");
+    let name = if linked.is_some() {
+        bot.name.clone()
+    } else {
+        str_field(&body, "name")
+    };
+    if linked.is_none() && (name.is_empty() || name.chars().count() > 50) {
+        return bad_request("Botの名前は1〜50文字で入力してください。");
     }
     let avatar = str_field(&body, "avatarUrl");
-    let avatar_opt = if avatar.is_empty() {
-        None
+    let avatar_opt = (!avatar.is_empty()).then_some(avatar.as_str());
+    let effective_linked = linked.unwrap_or(bot.name_linked_to_discord);
+    let saved_name = if effective_linked {
+        // ON への切り替えは現在の Discord 名。ON 中の保存は Discord を先に更新。
+        let account = if linked == Some(true) {
+            live.fetch_bot_account(&bot_id).await
+        } else {
+            live.rename_bot_account(&bot_id, &name).await
+        };
+        let account = match account {
+            Ok(account) if !account.username.trim().is_empty() => account,
+            Ok(_) => return bad_request("DiscordのBotアカウント名を取得できませんでした。"),
+            Err(message) => return bad_request(&message),
+        };
+        if let Err(error) = bot_repo::save_discord_account_name(
+            &db,
+            &bot_id,
+            &account.username,
+            &account.id,
+            avatar_opt,
+        )
+        .await
+        {
+            tracing::error!(%error, %bot_id, "Discord アカウント名の保存に失敗");
+            return server_error();
+        }
+        account.username
     } else {
-        Some(avatar.as_str())
+        // OFF は Discord の稼働状態に依存しない。同期解除だけなら保存済み名を保持する。
+        if bot_repo::update_bot_profile(&db, &bot_id, &name, avatar_opt, linked)
+            .await
+            .is_err()
+        {
+            return server_error();
+        }
+        name
     };
-    if let Err(_e) = bot_repo::update_bot_profile(&db, &bot_id, &name, avatar_opt).await {
-        return server_error();
-    }
-    (
-        StatusCode::OK,
-        Json(json!({ "success": true, "message": "Botのプロフィールを更新しました。" })),
+    json_ok(
+        json!({ "success": true, "name": saved_name, "name_linked_to_discord": effective_linked, "message": "Botのプロフィールを更新しました。" }),
     )
-        .into_response()
 }
 
 // ─── POST /api/bots/sync-discord（Discord プロフィール同期・Discord live 依存） ──
@@ -272,7 +311,7 @@ async fn sync_discord(
     Extension(live): Extension<Arc<dyn DiscordLive>>,
     Json(body): Json<Value>,
 ) -> Response {
-    let uid = user.0.discord_id;
+    let uid = user.0.user_id;
     let bot_id = str_field(&body, "botId");
     if bot_id.is_empty() {
         return bad_request("botId が必要です。");
@@ -280,13 +319,13 @@ async fn sync_discord(
     // 共有可のアクセス権（オーナー限定ではない・Node `hasBotAccess`）。
     match has_bot_access(&db, &uid, &bot_id).await {
         Ok(true) => {}
-        Ok(false) => return status_json(StatusCode::FORBIDDEN, "アクセス権限がありません。"),
+        Ok(false) => return forbidden("アクセス権限がありません。"),
         Err(_) => return server_error(),
     }
     // Bot の実在確認。
     match bot_repo::get_bot(&db, &bot_id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return status_json(StatusCode::NOT_FOUND, "Bot が見つかりません。"),
+        Ok(None) => return not_found("Bot が見つかりません。"),
         Err(_) => return server_error(),
     }
     // トークン設定有無（起動していないがトークンはある → 400 誘導）。
@@ -321,17 +360,13 @@ async fn sync_discord(
     {
         return server_error();
     }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "discord_username": bot_user.username,
-            "discord_avatar_url": bot_user.avatar_url,
-            "discord_application_id": bot_user.id,
-            "message": format!("Discordプロフィールを同期しました: {}", bot_user.username),
-        })),
-    )
-        .into_response()
+    json_ok(json!({
+        "success": true,
+        "discord_username": bot_user.username,
+        "discord_avatar_url": bot_user.avatar_url,
+        "discord_application_id": bot_user.id,
+        "message": format!("Discordプロフィールを同期しました: {}", bot_user.username),
+    }))
 }
 
 // ─── ビュー構築 ──────────────────────────────────────────────────────────────
@@ -344,7 +379,7 @@ fn bot_view(
     sec_name: &str,
     mcp_name: &str,
 ) -> Value {
-    let caps = bot_repo::parse_capabilities(&bot.capabilities);
+    let caps = CapabilitySet::parse(&bot.capabilities);
     let preset = preset::preset_id_for_capabilities(&caps);
     let (running, connected, shared) = bot_health(rt, bot, &caps);
     let display = match preset {
@@ -355,6 +390,7 @@ fn bot_view(
         "id": bot.id,
         "user_id": bot.user_id,
         "name": bot.name,
+        "name_linked_to_discord": bot.name_linked_to_discord,
         "recommended_persona_id": bot.recommended_persona_id,
         "persona_id": bot.persona_id,
         "capabilities": bot.capabilities,
@@ -441,132 +477,197 @@ fn new_bot_id() -> String {
     let mut b = [0u8; 16];
     // CSPRNG 失敗は実質起こらない（起きたら固定バイトで継続＝衝突は UNIQUE 制約が拾う）。
     let _ = getrandom::getrandom(&mut b);
-    b[6] = (b[6] & 0x0f) | 0x40; // version 4
-    b[8] = (b[8] & 0x3f) | 0x80; // variant 10
-    format!(
-        "bot_{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
-    )
-}
-
-fn str_field(body: &Value, key: &str) -> String {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_owned()
-}
-
-fn status_json(status: StatusCode, message: &str) -> Response {
-    (
-        status,
-        Json(json!({ "success": false, "message": message })),
-    )
-        .into_response()
-}
-
-fn bad_request(message: &str) -> Response {
-    status_json(StatusCode::BAD_REQUEST, message)
-}
-
-fn server_error() -> Response {
-    status_json(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "内部エラーが発生しました。",
-    )
+    yuuka_types::bot_id_from_random(b)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use yuuka_test_support::{send, FakeAuth, TestApp, TestDb};
 
-    use axum::body::{to_bytes, Body};
-    use axum::http::{Request, StatusCode};
+    use axum::http::StatusCode;
     use secrecy::SecretString;
-    use tower::ServiceExt;
-    use yuuka_core::AuthError;
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, WebConfig};
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct FakeAuth;
-
-    #[async_trait::async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            let known = ["owner", "other"];
-            Ok(known.contains(&token).then(|| SessionUser {
-                discord_id: token.to_owned(),
-                username: token.to_owned(),
-                role: Role::User,
-            }))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
+    fn auth() -> FakeAuth {
+        FakeAuth::users(&["owner", "other"])
     }
 
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_botroutes_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            for uid in ["owner", "other"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt) \
-                     VALUES (?1, ?1, 'x', 'x')",
-                    rusqlite::params![uid],
-                )
-                .expect("seed user");
-            }
-        }
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&["owner", "other"]);
         db
     }
 
-    fn app() -> axum::Router {
-        let state = AppState::new(Arc::new(FakeAuth), WebConfig::default(), seed_db());
-        super::routes().with_state(state)
+    fn app() -> TestApp {
+        TestApp::with_auth(super::routes(), auth(), seed_db())
     }
 
-    async fn send(
-        app: &axum::Router,
-        method: &str,
-        uri: &str,
-        token: &str,
-        body: &str,
-    ) -> (StatusCode, Value) {
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header("cookie", format!("__Host-yuuka-session={token}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_owned()))
-                    .unwrap(),
-            )
+    #[derive(Default)]
+    struct AccountLive {
+        name: std::sync::Mutex<String>,
+        unavailable: std::sync::atomic::AtomicBool,
+        renames: AtomicU64,
+    }
+
+    #[async_trait::async_trait]
+    impl DiscordLive for AccountLive {
+        async fn custom_bot_user(&self, _: &str) -> Option<crate::discord_live::DiscordBotUser> {
+            None
+        }
+        async fn default_bot_user(&self) -> Option<crate::discord_live::DiscordBotUser> {
+            None
+        }
+        async fn guild_options(&self, _: &str, _: &str) -> crate::discord_live::GuildOptions {
+            crate::discord_live::GuildOptions::default()
+        }
+        async fn fetch_bot_account(
+            &self,
+            _: &str,
+        ) -> Result<crate::discord_live::DiscordBotUser, String> {
+            if self.unavailable.load(Ordering::Relaxed) {
+                return Err("Discord unavailable".into());
+            }
+            Ok(crate::discord_live::DiscordBotUser {
+                id: "discord-account".into(),
+                username: self.name.lock().unwrap().clone(),
+                avatar_url: String::new(),
+            })
+        }
+        async fn rename_bot_account(
+            &self,
+            id: &str,
+            name: &str,
+        ) -> Result<crate::discord_live::DiscordBotUser, String> {
+            if self.unavailable.load(Ordering::Relaxed) {
+                return Err("Discord update failed".into());
+            }
+            *self.name.lock().unwrap() = name.to_owned();
+            self.renames.fetch_add(1, Ordering::Relaxed);
+            self.fetch_bot_account(id).await
+        }
+    }
+
+    #[tokio::test]
+    async fn account_name_sync_transitions_and_failures() {
+        let db = seed_db();
+        bot_repo::create_bot(&db, "sync-bot", "owner", "Local")
             .await
             .unwrap();
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let json = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        (status, json)
+        let live = Arc::new(AccountLive::default());
+        *live.name.lock().unwrap() = "Discord".into();
+        let app = TestApp::with_auth(
+            routes_with(Arc::new(NullBotViewRuntime), None, live.clone()),
+            auth(),
+            db.clone(),
+        );
+        let read = || bot_repo::get_bot_detail(&db, "sync-bot");
+
+        // OFF 保存は Discord に依存しない。
+        live.unavailable.store(true, Ordering::Relaxed);
+        let (st, _) = send(
+            &app,
+            "POST",
+            "/api/bots/profile",
+            "owner",
+            r#"{"botId":"sync-bot","name":"Offline local"}"#,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(live.renames.load(Ordering::Relaxed), 0);
+        // 取得失敗で ON にしない（古いキャッシュの名前も使わない）。
+        let enable = r#"{"botId":"sync-bot","nameLinkedToDiscord":true}"#;
+        let (st, _) = send(&app, "POST", "/api/bots/profile", "owner", enable).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(!read().await.unwrap().unwrap().name_linked_to_discord);
+        live.unavailable.store(false, Ordering::Relaxed);
+        let (st, response) = send(&app, "POST", "/api/bots/profile", "owner", enable).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(response["name"], "Discord");
+        assert_eq!(read().await.unwrap().unwrap().name, "Discord");
+
+        // ON 中の保存は Discord アカウントと登録名の両方を更新。
+        let rename = r#"{"botId":"sync-bot","name":"Renamed account"}"#;
+        let (st, _) = send(&app, "POST", "/api/bots/profile", "owner", rename).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(*live.name.lock().unwrap(), "Renamed account");
+        assert_eq!(read().await.unwrap().unwrap().name, "Renamed account");
+        // Discord 側の拒否では登録名も設定も変えない。
+        live.unavailable.store(true, Ordering::Relaxed);
+        let (st, _) = send(
+            &app,
+            "POST",
+            "/api/bots/profile",
+            "owner",
+            r#"{"botId":"sync-bot","name":"Rejected"}"#,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let saved = read().await.unwrap().unwrap();
+        assert_eq!(saved.name, "Renamed account");
+        assert!(saved.name_linked_to_discord);
+        // OFF は名前不要で切断中でも成功し、再接続の同期でも名前を保持。
+        let (st, _) = send(
+            &app,
+            "POST",
+            "/api/bots/profile",
+            "owner",
+            r#"{"botId":"sync-bot","nameLinkedToDiscord":false}"#,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        bot_repo::update_discord_profile(&db, "sync-bot", "External", "", "discord-account")
+            .await
+            .unwrap();
+        let saved = read().await.unwrap().unwrap();
+        assert_eq!(saved.name, "Renamed account");
+        assert!(!saved.name_linked_to_discord);
+        // 空白名・型不正・他人の操作を拒否。
+        for body in [
+            r#"{"botId":"sync-bot","name":"   "}"#,
+            r#"{"botId":"sync-bot","nameLinkedToDiscord":"true"}"#,
+        ] {
+            assert_eq!(
+                send(&app, "POST", "/api/bots/profile", "owner", body)
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(
+            send(&app, "POST", "/api/bots/profile", "other", enable)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn list_can_be_narrowed_to_one_visible_bot() {
+        let db = seed_db();
+        db.exec(
+            "INSERT INTO bots (id, user_id, name) VALUES \
+             ('mine', 'owner', 'A'), ('mine-2', 'owner', 'B'), ('theirs', 'other', 'C')",
+        );
+        let app = TestApp::with_auth(super::routes(), auth(), db);
+        for (query, expected) in [
+            ("", vec!["mine", "mine-2"]),
+            ("?botId=mine-2", vec!["mine-2"]),
+            // 他人の Bot は、ID を指定しても見えない。
+            ("?botId=theirs", vec![]),
+        ] {
+            let res = app.get(format!("/api/bots{query}")).token("owner").await;
+            assert_eq!(res.status, StatusCode::OK);
+            let body = res.json();
+            let mut ids: Vec<&str> = body["bots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|b| b["id"].as_str())
+                .collect();
+            ids.sort_unstable();
+            assert_eq!(ids, expected, "{query}");
+        }
     }
 
     #[tokio::test]
@@ -587,25 +688,36 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
 
-        // 汎用モードで作成。
+        // 汎用モードは新しく選べない。
+        let (st, _) = send(
+            &app,
+            "POST",
+            "/api/bots",
+            "owner",
+            r#"{"name":"X","preset":"mcp_assistant"}"#,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 秘書で作成（preset 明示）。
         let (st, j) = send(
             &app,
             "POST",
             "/api/bots",
             "owner",
-            r#"{"name":"MyBot","preset":"mcp_assistant"}"#,
+            r#"{"name":"MyBot","preset":"secretary"}"#,
         )
         .await;
         assert_eq!(st, StatusCode::OK);
         let bot = &j["bot"];
         assert_eq!(bot["name"], "MyBot");
-        assert_eq!(bot["preset"], "mcp_assistant");
-        assert_eq!(bot["preset_display_name"], "汎用モード");
+        assert_eq!(bot["preset"], "secretary");
+        assert_eq!(bot["preset_display_name"], "パーソナル秘書");
         assert_eq!(bot["suspended"], 0);
         assert_eq!(bot["running"], false);
         assert_eq!(bot["has_token"], false);
         assert!(bot.get("discord_token_encrypted").is_none()); // 機密は出さない。
-        assert!(j["message"].as_str().unwrap().contains("汎用モード"));
+        assert_eq!(j["message"], "Botを作成しました。");
         let bot_id = bot["id"].as_str().unwrap().to_owned();
         assert!(bot_id.starts_with("bot_"));
 
@@ -636,6 +748,40 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
 
+        // リンク設定だけの更新と一覧への永続化。
+        for linked in [true, false] {
+            let body = json!({ "botId": bot_id, "nameLinkedToDiscord": linked }).to_string();
+            let (st, _) = send(&app, "POST", "/api/bots/profile", "other", &body).await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            let (st, _) = send(&app, "POST", "/api/bots/profile", "owner", &body).await;
+            assert_eq!(
+                st,
+                if linked {
+                    StatusCode::BAD_REQUEST
+                } else {
+                    StatusCode::OK
+                }
+            );
+            let (_, list) = send(&app, "GET", "/api/bots", "owner", "").await;
+            let bot = list["bots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["id"] == bot_id)
+                .unwrap();
+            assert_eq!(bot["name_linked_to_discord"], false);
+            assert_eq!(bot["name"], "Renamed");
+        }
+        let (st, _) = send(
+            &app,
+            "POST",
+            "/api/bots/profile",
+            "owner",
+            &json!({ "botId": bot_id, "nameLinkedToDiscord": "true" }).to_string(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
         // 削除ガード。
         let (st, _) = send(
             &app,
@@ -656,16 +802,13 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
-        // 所有者削除。
-        let (st, j) = send(
-            &app,
-            "DELETE",
-            "/api/bots",
-            "owner",
-            &format!(r#"{{"botId":"{bot_id}"}}"#),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK);
+        // 所有者削除（管理画面と同じ `?botId=`・body/Content-Type 無し）。
+        let resp = app
+            .delete(format!("/api/bots?botId={bot_id}"))
+            .token("owner")
+            .await;
+        assert_eq!(resp.status, StatusCode::OK);
+        let j = resp.json();
         assert_eq!(j["success"], true);
         // 一覧は 1 件に。
         let (_st, j) = send(&app, "GET", "/api/bots", "owner", "").await;
@@ -685,6 +828,7 @@ mod tests {
             id: "b1".to_owned(),
             user_id: "owner".to_owned(),
             name: "B".to_owned(),
+            name_linked_to_discord: false,
             recommended_persona_id: None,
             persona_id: None,
             capabilities: r#"["persona","memory","mcp","secretary"]"#.to_owned(),
@@ -713,5 +857,25 @@ mod tests {
         assert_eq!(resolve_app_id(&bot, Some(&crypto)).as_deref(), Some(app_id));
         // crypto 未注入なら None。
         assert_eq!(resolve_app_id(&bot, None), None);
+    }
+
+    /// 上限は利用者ごと（管理者も同じ）。`system_default` は数えない。
+    #[tokio::test]
+    async fn create_is_refused_at_the_bot_limit() {
+        let db = seed_db().with_limits(yuuka_core::Limits {
+            bots: Some(1),
+            ..Default::default()
+        });
+        db.seed_admin("boss");
+        db.exec("INSERT INTO bots (id, user_id, name) VALUES ('system_default', 'boss', 's');");
+        let auth = FakeAuth::users(&["owner"]).session("boss", yuuka_test_support::admin("boss"));
+        let app = TestApp::with_auth(super::routes(), auth, db);
+        for token in ["owner", "boss"] {
+            let (st, _) = send(&app, "POST", "/api/bots", token, r#"{"name":"a"}"#).await;
+            assert_eq!(st, StatusCode::OK, "{token}");
+            let (st, body) = send(&app, "POST", "/api/bots", token, r#"{"name":"b"}"#).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{token}");
+            assert_eq!(body["message"], "Botは 1 件までです。");
+        }
     }
 }

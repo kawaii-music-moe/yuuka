@@ -9,11 +9,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use yuuka_core::text::truncate_chars;
 use yuuka_core::tool::FunctionDeclaration;
+use yuuka_core::tool_args::{arg_str, fail_payload as fail};
 use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 
 use crate::interactive::BrowserManager;
-use crate::{chromium, markdown, search, ssrf};
+use crate::{chromium, markdown, search};
+use yuuka_outbound::assert_safe_outbound_url;
 
 /// markdown 上限（Node の 30000 文字 slice）。
 const MARKDOWN_LIMIT: usize = 30_000;
@@ -64,29 +67,6 @@ pub fn tools(manager: Arc<BrowserManager>) -> Result<Vec<Arc<dyn Tool>>, ToolErr
     ])
 }
 
-/// `{success:false, message}` を返す。
-fn fail(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-/// 文字列引数を trim して取り出す（空は None）。
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// 文字数で truncate する（Node `slice(0, n)` 相当・超過時はそのまま切る）。
-fn truncate_chars(s: &str, n: usize) -> String {
-    if s.chars().count() > n {
-        s.chars().take(n).collect()
-    } else {
-        s.to_owned()
-    }
-}
-
 // ─── searchWeb ────────────────────────────────────────────────────────────────
 
 struct SearchWebTool {
@@ -129,6 +109,13 @@ impl Tool for SearchWebTool {
     }
 }
 
+/// 引数 `url` を取り出し、外部へ接続してよい URL か確かめる。だめなら、そのまま返す失敗応答を `Err` に入れる。
+async fn safe_url_arg(args: &Value) -> Result<String, ToolOutcome> {
+    let url = arg_str(args, "url").ok_or_else(|| fail("URL を指定してください。"))?;
+    assert_safe_outbound_url(&url).await.map_err(fail)?;
+    Ok(url)
+}
+
 // ─── fetchDynamicPage ─────────────────────────────────────────────────────────
 
 struct FetchDynamicPageTool {
@@ -156,12 +143,10 @@ impl Tool for FetchDynamicPageTool {
     }
 
     async fn call(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutcome, ToolError> {
-        let Some(url) = arg_str(&args, "url") else {
-            return Ok(fail("URL を指定してください。"));
+        let url = match safe_url_arg(&args).await {
+            Ok(url) => url,
+            Err(rejected) => return Ok(rejected),
         };
-        if let Err(msg) = ssrf::assert_safe_outbound_url(&url).await {
-            return Ok(fail(msg));
-        }
 
         // 静的 fetch → markdown。短小/失敗なら chromium --dump-dom へフォールバック（Node の多段）。
         let markdown_text = match static_markdown(&url).await {
@@ -173,7 +158,7 @@ impl Tool for FetchDynamicPageTool {
         };
 
         let title = first_heading(&markdown_text);
-        let content = truncate_chars(&markdown_text, MARKDOWN_LIMIT);
+        let content = truncate_chars(&markdown_text, MARKDOWN_LIMIT).to_owned();
         Ok(ToolOutcome::from_payload(json!({
             "success": true,
             "url": url,
@@ -234,18 +219,13 @@ impl Tool for TakePageScreenshotTool {
     }
 
     async fn call(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutcome, ToolError> {
-        let Some(url) = arg_str(&args, "url") else {
-            return Ok(fail("URL を指定してください。"));
+        let url = match safe_url_arg(&args).await {
+            Ok(url) => url,
+            Err(rejected) => return Ok(rejected),
         };
-        if let Err(msg) = ssrf::assert_safe_outbound_url(&url).await {
-            return Ok(fail(msg));
-        }
 
         // 保存先 data/screenshots/screenshot_{ts}.png（Node と同じ・cwd 相対で返す）。
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
+        let stamp = crate::unix_millis();
         let rel: PathBuf = ["data", "screenshots"].iter().collect();
         if let Err(e) = std::fs::create_dir_all(&rel) {
             return Ok(fail(format!("保存先ディレクトリを作成できません: {e}")));
@@ -276,10 +256,7 @@ fn arg_timeout(args: &Value) -> u64 {
 
 /// status 用スクショ保存先（data/screenshots/interactive_screenshot_{ts}.png・cwd 相対）。
 fn interactive_screenshot_path() -> Result<PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+    let stamp = crate::unix_millis();
     let dir: PathBuf = ["data", "screenshots"].iter().collect();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join(format!("interactive_screenshot_{stamp}.png")))
@@ -311,12 +288,10 @@ impl Tool for InteractiveOpenTool {
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutcome, ToolError> {
-        let Some(url) = arg_str(&args, "url") else {
-            return Ok(fail("URL を指定してください。"));
+        let url = match safe_url_arg(&args).await {
+            Ok(url) => url,
+            Err(rejected) => return Ok(rejected),
         };
-        if let Err(msg) = ssrf::assert_safe_outbound_url(&url).await {
-            return Ok(fail(msg));
-        }
         match self.manager.open(ctx.user_id.as_str(), &url).await {
             Ok(v) => Ok(ToolOutcome::from_payload(v)),
             Err(e) => Ok(fail(e)),

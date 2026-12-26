@@ -4,10 +4,11 @@
 //! [`SystemCrypto`](yuuka_crypto::SystemCrypto) で暗号化保存し、変更時は runtime シーム経由で Bot を
 //! （再）起動する（gateway 未配線時は no-op・DB 効果は常に働く）。
 
+use yuuka_web::error::forbidden;
+
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
@@ -22,14 +23,6 @@ use crate::SettingsRuntime;
 pub(crate) struct BotIdQuery {
     #[serde(rename = "botId")]
     bot_id: Option<String>,
-}
-
-fn forbidden(message: &str) -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({ "success": false, "message": message })),
-    )
-        .into_response()
 }
 
 /// `?botId=` を解決する（非空なら採用・空/欠落は `system_default`・Node と一致）。
@@ -47,7 +40,7 @@ pub(crate) async fn get_discord(
     State(state): State<AppState>,
     Query(q): Query<BotIdQuery>,
 ) -> Result<Response, ApiError> {
-    let user_id = &user.0.discord_id;
+    let user_id = &user.0.user_id;
     let bot_id = resolve_bot_id(q.bot_id.as_deref());
     let row = repo::get_bot_discord(&state.db, &bot_id).await?;
 
@@ -89,7 +82,7 @@ pub(crate) async fn post_discord(
     State(state): State<AppState>,
     Json(body): Json<DiscordInput>,
 ) -> Result<Response, ApiError> {
-    let user_id = &user.0.discord_id;
+    let user_id = &user.0.user_id;
     // Node: `typeof botId === "string" && botId ? botId : "system_default"`。
     let bot_id = match body.bot_id.as_ref().and_then(Value::as_str) {
         Some(b) if !b.is_empty() => b.to_owned(),

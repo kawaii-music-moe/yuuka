@@ -8,16 +8,19 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::{Extension, Json};
 use serde_json::json;
+use yuuka_core::text::parse_int_prefix;
 use yuuka_core::WebError;
-use yuuka_web::{AdminUser, ApiError, Db};
+use yuuka_web::error::{bad_request, not_found, status_json};
+use yuuka_web::response::{json_ok, ok_message};
+use yuuka_web::{read_system_setting, write_system_setting, AdminUser, ApiError, Db};
 
 use crate::dto::{
-    AuditQuery, BotIdInput, CodeInput, RoleInput, SystemSettingsInput, TargetUserInput, TokenInput,
+    AuditQuery, BotIdInput, RoleInput, SystemSettingsInput, TargetUserInput, TokenInput,
 };
 use crate::{repo, AdminRuntime};
 
@@ -41,15 +44,9 @@ pub(crate) async fn default_bot_token(
     let enc = crypto
         .encrypt_text(token)
         .map_err(|_| ApiError(WebError::Internal))?;
-    repo::upsert_default_bot_token(&db, &admin.0.discord_id, &enc).await?;
-    yuuka_auth::audit::add_audit_log(
-        &db,
-        &admin.0.discord_id,
-        "admin.default_bot_token",
-        None,
-        None,
-    )
-    .await;
+    repo::upsert_default_bot_token(&db, &admin.0.user_id, &enc).await?;
+    yuuka_auth::audit::add_audit_log(&db, &admin.0.user_id, "admin.default_bot_token", None, None)
+        .await;
     // 2. デフォルト Bot 再起動（runtime シーム）。
     rt.bots.restart_default(token).await;
     Ok(ok_message("デフォルトBotのトークンを更新しました。"))
@@ -69,9 +66,9 @@ pub(crate) async fn system_settings_get(
     Extension(rt): Extension<Arc<AdminRuntime>>,
     State(db): State<Db>,
 ) -> Result<Response, ApiError> {
-    let privacy = non_empty(repo::get_system_setting(&db, "privacy_policy_url").await?)
+    let privacy = non_empty(read_system_setting(&db, "privacy_policy_url").await?)
         .unwrap_or_else(|| rt.privacy_policy_url.clone());
-    let terms = non_empty(repo::get_system_setting(&db, "terms_url").await?)
+    let terms = non_empty(read_system_setting(&db, "terms_url").await?)
         .unwrap_or_else(|| rt.terms_url.clone());
     Ok(json_ok(json!({
         "success": true,
@@ -104,8 +101,8 @@ pub(crate) async fn system_settings_set(
     if !is_valid_setting_url(&terms) {
         return Ok(bad_request("無効な利用規約のURL形式です。"));
     }
-    repo::set_system_setting(&db, "privacy_policy_url", &privacy).await?;
-    repo::set_system_setting(&db, "terms_url", &terms).await?;
+    write_system_setting(&db, "privacy_policy_url", &privacy).await?;
+    write_system_setting(&db, "terms_url", &terms).await?;
     Ok(ok_message("システム設定を保存しました。"))
 }
 
@@ -122,7 +119,7 @@ pub(crate) async fn users_role(
     State(db): State<Db>,
     Json(body): Json<RoleInput>,
 ) -> Result<Response, ApiError> {
-    let admin_id = admin.0.discord_id.as_str();
+    let admin_id = admin.0.user_id.as_str();
     let target = body.target_user_id.as_deref().unwrap_or_default();
     let role = body.role.as_deref().unwrap_or_default();
 
@@ -160,7 +157,7 @@ pub(crate) async fn users_delete(
     State(db): State<Db>,
     Json(body): Json<TargetUserInput>,
 ) -> Result<Response, ApiError> {
-    let admin_id = admin.0.discord_id.as_str();
+    let admin_id = admin.0.user_id.as_str();
     let target = body.target_user_id.as_deref().unwrap_or_default();
     if target.is_empty() {
         return Ok(bad_request("targetUserId が必要です。"));
@@ -168,9 +165,23 @@ pub(crate) async fn users_delete(
     if target == admin_id {
         return Ok(bad_request("自分自身は削除できません。"));
     }
+    if yuuka_auth::users::get_user_by_discord_id(&db, target)
+        .await?
+        .is_none()
+    {
+        return Ok(not_found("ユーザーが見つかりません。"));
+    }
     // 対象ユーザーがオーナーの起動中 Bot を停止（system_default を除く・runtime シーム）。
     for bot_id in repo::bot_ids_owned_by(&db, target).await? {
         rt.bots.stop(&bot_id).await;
+    }
+    // 先に消す（失敗したら利用者を残し、やり直せるようにする）。
+    if let Err(error) = rt.browser_profiles.delete(target).await {
+        tracing::error!(%error, "利用者のブラウザのデータを削除できない");
+        return Ok(status_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ブラウザのデータを削除できなかったため、ユーザーの削除を中止しました。",
+        ));
     }
     if !repo::delete_user(&db, target).await? {
         return Ok(not_found("ユーザーが見つかりません。"));
@@ -178,7 +189,7 @@ pub(crate) async fn users_delete(
     rt.sessions.destroy_all_for_user(target).await;
     yuuka_auth::audit::add_audit_log(&db, admin_id, "admin.user_delete", Some(target), None).await;
     Ok(ok_message(&format!(
-        "ユーザー {target} を削除しました（関連データも削除されました）。"
+        "ユーザー {target} と関連データを削除しました。"
     )))
 }
 
@@ -231,7 +242,7 @@ pub(crate) async fn bots_suspend(
     }
     yuuka_auth::audit::add_audit_log(
         &db,
-        &admin.0.discord_id,
+        &admin.0.user_id,
         "admin.bot_suspend",
         Some(bot_id),
         None,
@@ -256,7 +267,7 @@ pub(crate) async fn bots_unsuspend(
     }
     yuuka_auth::audit::add_audit_log(
         &db,
-        &admin.0.discord_id,
+        &admin.0.user_id,
         "admin.bot_unsuspend",
         Some(bot_id),
         None,
@@ -267,136 +278,16 @@ pub(crate) async fn bots_unsuspend(
     )))
 }
 
-// ─── 招待コード ───────────────────────────────────────────────────────────────
-
-pub(crate) async fn invite_codes_list(
-    _admin: AdminUser,
-    State(db): State<Db>,
-) -> Result<Response, ApiError> {
-    let codes = repo::list_invite_codes(&db).await?;
-    Ok(json_ok(json!({ "success": true, "codes": codes })))
-}
-
-pub(crate) async fn invite_codes_create(
-    admin: AdminUser,
-    State(db): State<Db>,
-    Json(body): Json<CodeInput>,
-) -> Result<Response, ApiError> {
-    let code = body.code.as_deref().map(str::trim).unwrap_or_default();
-    if code.is_empty() {
-        return Ok(bad_request("招待コードを入力してください。"));
-    }
-    repo::create_invite_code(&db, code, &admin.0.discord_id).await?;
-    yuuka_auth::audit::add_audit_log(
-        &db,
-        &admin.0.discord_id,
-        "admin.invite_create",
-        Some(code),
-        None,
-    )
-    .await;
-    Ok(ok_message(&format!("招待コード「{code}」を作成しました。")))
-}
-
-pub(crate) async fn invite_codes_revoke(
-    admin: AdminUser,
-    State(db): State<Db>,
-    Path(code): Path<String>,
-) -> Result<Response, ApiError> {
-    if !repo::revoke_invite_code(&db, &code).await? {
-        return Ok(bad_request("未使用の招待コードのみ無効化できます。"));
-    }
-    yuuka_auth::audit::add_audit_log(
-        &db,
-        &admin.0.discord_id,
-        "admin.invite_revoke",
-        Some(&code),
-        None,
-    )
-    .await;
-    Ok(ok_message(&format!(
-        "招待コード「{code}」を無効化しました。"
-    )))
-}
-
-pub(crate) async fn invite_codes_delete(
-    admin: AdminUser,
-    State(db): State<Db>,
-    Path(code): Path<String>,
-) -> Result<Response, ApiError> {
-    if !repo::delete_invite_code(&db, &code).await? {
-        return Ok(bad_request("未使用の招待コードのみ削除できます。"));
-    }
-    yuuka_auth::audit::add_audit_log(
-        &db,
-        &admin.0.discord_id,
-        "admin.invite_delete",
-        Some(&code),
-        None,
-    )
-    .await;
-    Ok(ok_message(&format!("招待コード「{code}」を削除しました。")))
-}
-
 // ─── レスポンスヘルパ・小ユーティリティ ───────────────────────────────────────
-
-/// 200 で任意の JSON 本文を返す。
-fn json_ok(body: serde_json::Value) -> Response {
-    (StatusCode::OK, Json(body)).into_response()
-}
-
-/// 200 `{success:true, message}`。
-fn ok_message(message: &str) -> Response {
-    json_ok(json!({ "success": true, "message": message }))
-}
-
-/// 400 `{success:false, message}`。
-fn bad_request(message: &str) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({ "success": false, "message": message })),
-    )
-        .into_response()
-}
-
-/// 404 `{success:false, message}`。
-fn not_found(message: &str) -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "success": false, "message": message })),
-    )
-        .into_response()
-}
 
 /// `Some(非空文字列)` のみ通す（Node の `value || fallback` で空文字がフォールバックする挙動）。
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|s| !s.is_empty())
 }
 
-/// JS `parseInt` 相当の寛容パース（先頭の符号 + 数字列のみ解釈・失敗時は `default`）。
-///
-/// clippy の `indexing_slicing` を避けるため文字イテレータで走査する。
+/// 先頭の整数だけを読む（JS `parseInt` 相当・読めなければ `default`）。
 fn parse_int_or(value: Option<&str>, default: i64) -> i64 {
-    let Some(raw) = value else {
-        return default;
-    };
-    let mut chars = raw.trim_start().chars().peekable();
-    let mut sign: i64 = 1;
-    match chars.peek() {
-        Some('+') => {
-            chars.next();
-        }
-        Some('-') => {
-            sign = -1;
-            chars.next();
-        }
-        _ => {}
-    }
-    let digits: String = chars.take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return default;
-    }
-    digits.parse::<i64>().map(|n| sign * n).unwrap_or(default)
+    value.and_then(parse_int_prefix).unwrap_or(default)
 }
 
 /// system-settings の URL 検証（Node: 空欄・`/` 始まりは許可、それ以外は絶対 URL を要求）。
@@ -415,5 +306,90 @@ fn is_valid_setting_url(value: &str) -> bool {
                 && !rest.is_empty()
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::http::StatusCode;
+    use yuuka_test_support::{admin, FakeAuth, TestApp, TestDb};
+
+    use crate::{AdminRuntime, NullBotRuntime};
+
+    /// 消した利用者を記録する。`fail` なら失敗させる。
+    #[derive(Default)]
+    struct FakeProfiles {
+        fail: bool,
+        deleted: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::BrowserProfiles for FakeProfiles {
+        async fn delete(&self, user_id: &str) -> Result<(), String> {
+            if self.fail {
+                return Err("busy".to_owned());
+            }
+            self.deleted.lock().unwrap().push(user_id.to_owned());
+            Ok(())
+        }
+    }
+
+    fn app(profiles: Arc<FakeProfiles>) -> TestApp {
+        let db = TestDb::migrated();
+        db.seed_admin("boss");
+        db.seed_users(&["u"]);
+        let runtime = AdminRuntime::new(
+            yuuka_auth::SessionStore::in_memory(),
+            None,
+            Arc::new(NullBotRuntime),
+            profiles,
+            String::new(),
+            String::new(),
+        );
+        let auth = FakeAuth::none().session("boss", admin("boss"));
+        TestApp::with_auth(crate::routes(Arc::new(runtime)), auth, db)
+    }
+
+    async fn delete(app: &TestApp, target: &str) -> StatusCode {
+        let body = format!(r#"{{"targetUserId":"{target}"}}"#);
+        yuuka_test_support::send(app, "POST", "/api/admin/users/delete", "boss", &body)
+            .await
+            .0
+    }
+
+    fn user_exists(app: &TestApp) -> bool {
+        let count: i64 = app
+            .db()
+            .conn()
+            .query_row("SELECT COUNT(*) FROM users WHERE id = 'u'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        count == 1
+    }
+
+    #[tokio::test]
+    async fn deleting_a_user_also_deletes_the_browser_profile() {
+        let profiles = Arc::new(FakeProfiles::default());
+        let app = app(profiles.clone());
+        // 居ない利用者では何も消さない。
+        assert_eq!(delete(&app, "nobody").await, StatusCode::NOT_FOUND);
+        assert!(profiles.deleted.lock().unwrap().is_empty());
+
+        assert_eq!(delete(&app, "u").await, StatusCode::OK);
+        assert_eq!(*profiles.deleted.lock().unwrap(), ["u"]);
+        assert!(!user_exists(&app));
+    }
+
+    #[tokio::test]
+    async fn the_user_is_kept_when_the_browser_profile_cannot_be_deleted() {
+        let app = app(Arc::new(FakeProfiles {
+            fail: true,
+            ..Default::default()
+        }));
+        assert_eq!(delete(&app, "u").await, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(user_exists(&app));
     }
 }

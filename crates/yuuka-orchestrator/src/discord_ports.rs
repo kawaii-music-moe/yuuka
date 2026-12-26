@@ -17,17 +17,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::Local;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use secrecy::SecretString;
-use yuuka_core::{BotId, DbError, GuildId, UserId};
+use yuuka_core::{BotId, DbError, DiscordUserId, GuildId, UserId};
 use yuuka_crypto::SystemCrypto;
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_opt};
 use yuuka_discord::{
-    BotDirectory, BotRecord, DecisionOutcome, MemberDecision, MembershipService, PersonaRecord,
-    RateDecision, RateExceeded, RateLimiter, ShareRecord, SubmitOutcome,
+    BotDirectory, BotRecord, DecisionOutcome, DmMessageRef, MemberDecision, MembershipService,
+    PersonaRecord, RateDecision, RateExceeded, RateLimiter, ShareRecord, SubmitOutcome,
 };
-use yuuka_web::Db;
+use yuuka_web::{read_system_setting, Db};
 
 use crate::bot_repo;
 
@@ -125,6 +124,72 @@ impl BotDirectory for DbBotDirectory {
         )
     }
 
+    async fn user_for_discord(&self, discord: &DiscordUserId) -> UserId {
+        let raw = discord.as_str().to_owned();
+        let found = self
+            .db
+            .read
+            .read(move |conn| {
+                let linked: Option<String> = query_opt(
+                    conn,
+                    "SELECT id FROM users WHERE discord_id = ?1",
+                    params![raw],
+                    |r| r.get(0),
+                )?;
+                if let Some(id) = linked {
+                    return Ok(id);
+                }
+                // Discord 連携を解除した利用者の ID が Discord ID と同じ（旧来の利用者）なら、その利用者に
+                // 結び付けない。未登録の Discord ユーザーとして、利用者 ID と衝突しない値にする。
+                let unlinked_user: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1)",
+                        params![raw],
+                        |r| r.get(0),
+                    )
+                    .map_err(map_sqlite)?;
+                Ok(if unlinked_user {
+                    format!("discord:{raw}")
+                } else {
+                    raw
+                })
+            })
+            .await;
+        match found {
+            Ok(id) => UserId::new(id),
+            Err(e) => {
+                tracing::warn!(error = %e, "Discord ユーザーの引き当てに失敗（Discord ID のまま扱う）");
+                UserId::new(discord.as_str())
+            }
+        }
+    }
+
+    async fn discord_for_user(&self, user_id: &UserId) -> Option<DiscordUserId> {
+        let uid = user_id.as_str().to_owned();
+        let found = self
+            .db
+            .read
+            .read(move |conn| {
+                query_opt(
+                    conn,
+                    "SELECT discord_id FROM users WHERE id = ?1",
+                    params![uid],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+            })
+            .await;
+        match found {
+            // 利用者の行がある：連携している Discord ID（未連携なら None）。
+            Ok(Some(linked)) => linked.map(DiscordUserId::new),
+            // 利用者の行が無い（未登録の Discord ユーザー宛ての DM など）：ID をそのまま Discord ID とみなす。
+            Ok(None) => Some(DiscordUserId::new(user_id.as_str())),
+            Err(e) => {
+                tracing::warn!(error = %e, "利用者の Discord ID を引けない");
+                None
+            }
+        }
+    }
+
     async fn is_bot_member(&self, bot_id: &BotId, guild_id: &GuildId, user_id: &UserId) -> bool {
         or_default(
             bot_repo::is_bot_member(
@@ -152,16 +217,28 @@ impl BotDirectory for DbBotDirectory {
         channel_id: &str,
     ) -> bool {
         or_default(
-            bot_repo::is_channel_enabled(&self.db, bot_id.as_str(), guild_id.as_str(), channel_id)
-                .await,
+            bot_repo::is_channel_listed(
+                &self.db,
+                bot_repo::ChannelList::Enabled,
+                bot_id.as_str(),
+                guild_id.as_str(),
+                channel_id,
+            )
+            .await,
             "is_channel_enabled",
         )
     }
 
     async fn is_channel_muted(&self, bot_id: &BotId, guild_id: &GuildId, channel_id: &str) -> bool {
         or_default(
-            bot_repo::is_channel_muted(&self.db, bot_id.as_str(), guild_id.as_str(), channel_id)
-                .await,
+            bot_repo::is_channel_listed(
+                &self.db,
+                bot_repo::ChannelList::Muted,
+                bot_id.as_str(),
+                guild_id.as_str(),
+                channel_id,
+            )
+            .await,
             "is_channel_muted",
         )
     }
@@ -203,16 +280,17 @@ impl MembershipService for DbMembership {
         guild_id: &str,
         applicant: &UserId,
         applicant_label: Option<String>,
-        _guild_label: Option<String>,
+        guild_label: Option<String>,
     ) -> SubmitOutcome {
-        // applicant_label/guild_label は owner 宛 DM 用途で interaction ハンドラが直接使う（本ポートは DB のみ）。
-        let _ = (applicant_label, _guild_label);
+        // 表示名は決定後に受付 DM を決定済みの embed へ編集するときに使うので申請に控える。
         let r = bot_repo::submit_member_request(
             &self.db,
             bot_id.as_str(),
             guild_id,
             applicant.as_str(),
             None,
+            applicant_label,
+            guild_label,
         )
         .await;
         match r {
@@ -245,9 +323,7 @@ impl MembershipService for DbMembership {
             Ok(res) => DecisionOutcome {
                 ok: res.ok,
                 message: res.message,
-                status: res.status,
-                bot_name: res.bot_name,
-                applicant_id: res.applicant_id,
+                request: res.request,
             },
             Err(e) => {
                 tracing::warn!(error = %e, "利用申請の承認/却下に失敗");
@@ -257,6 +333,12 @@ impl MembershipService for DbMembership {
                     ..DecisionOutcome::default()
                 }
             }
+        }
+    }
+
+    async fn record_request_dm(&self, request_id: i64, dm: &DmMessageRef) {
+        if let Err(e) = bot_repo::set_member_request_dm(&self.db, request_id, dm).await {
+            tracing::warn!(error = %e, request_id, "利用申請 DM の所在の保存に失敗");
         }
     }
 
@@ -280,11 +362,11 @@ impl MembershipService for DbMembership {
         }
     }
 
-    async fn import_persona(&self, user_id: &UserId, persona_id: i64) -> bool {
-        or_default(
-            bot_repo::import_persona(&self.db, user_id.as_str(), persona_id).await,
-            "import_persona",
-        )
+    async fn import_persona(&self, user_id: &UserId, persona_id: i64) -> Result<bool, String> {
+        match bot_repo::import_persona(&self.db, user_id.as_str(), persona_id).await {
+            Err(DbError::LimitReached(message)) => Err(message),
+            other => Ok(or_default(other, "import_persona")),
+        }
     }
 
     async fn get_public_persona(&self, persona_id: i64) -> Option<PersonaRecord> {
@@ -314,8 +396,9 @@ const COUNTER_SOFT_CAP: usize = 10_000;
 /// 汎用モードのレート制限（Node `consumeRateLimit` の in-memory フォールバックと同一意味論）。
 ///
 /// Discord ゲートウェイ所有は単一プロセス（`YUUKA_RUST_DISCORD` ゲートで排他）なので、プロセス内
-/// 固定窓カウンタで正確。Redis 共有カウンタ（マルチプロセス整合）は後続（Node も in-memory を
-/// 「防衛線として十分」と明記）。上限は毎回 `system_settings` から読む（Node `getRateLimitSettings`）。
+/// 固定窓カウンタで正確。Redis 共有カウンタ（マルチプロセス整合）は仕様として持たない（X02 #134・
+/// Node も in-memory を「防衛線として十分」と明記）。全経路で 1 インスタンスを共有すること。上限は
+/// 毎回 `system_settings` から読む（Node `getRateLimitSettings`）。
 pub struct InMemoryRateLimiter {
     db: Db,
     counters: Mutex<HashMap<String, Window>>,
@@ -363,20 +446,7 @@ impl InMemoryRateLimiter {
 
     /// `system_settings` から上限を読む（未設定/不正/0 以下は既定）。
     async fn limit(&self, key: &'static str, default: u32) -> u32 {
-        let r = self
-            .db
-            .read
-            .read(move |conn| {
-                conn.query_row(
-                    "SELECT value FROM system_settings WHERE key = ?1",
-                    params![key],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)
-            })
-            .await;
-        match r {
+        match read_system_setting(&self.db, key).await {
             Ok(Some(v)) => parse_positive_int(&v).unwrap_or(default),
             Ok(None) => default,
             Err(e) => {
@@ -401,7 +471,7 @@ fn parse_positive_int(raw: &str) -> Option<u32> {
 /// ローカル暦日の `YYYYMMDD`（Node `todaySuffix`＝`new Date()` のローカル年月日）。日窓カウンタを暦日
 /// 境界でリセットするためのキーサフィックス（TTL 25h は日跨ぎの掃除用）。
 fn today_suffix() -> String {
-    Local::now().format("%Y%m%d").to_string()
+    jiff::ZonedDateTime::now().strftime("%Y%m%d").to_string()
 }
 
 #[async_trait]
@@ -432,28 +502,16 @@ impl RateLimiter for InMemoryRateLimiter {
 
 #[cfg(test)]
 mod rate_limiter_tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use yuuka_core::{BotId, GuildId, UserId};
     use yuuka_discord::{RateExceeded, RateLimiter as _};
-    use yuuka_web::Db;
 
     use super::InMemoryRateLimiter;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_ratelimit_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        Db::open(&path).expect("open")
+    fn seed_db() -> TestDb {
+        TestDb::migrated()
     }
 
     /// issue #41 レビュー（P1・`main.rs:209`）の核心: 同一の `InMemoryRateLimiter` インスタンス
@@ -466,7 +524,7 @@ mod rate_limiter_tests {
     #[tokio::test]
     async fn shared_instance_counts_usage_across_discord_and_pwa_guild_slots() {
         let db = seed_db();
-        let limiter = InMemoryRateLimiter::new(db);
+        let limiter = InMemoryRateLimiter::new(db.db());
         let bot_id = BotId::new("b1");
         let user_id = UserId::new("u1");
 
@@ -504,8 +562,8 @@ mod rate_limiter_tests {
     async fn separate_instances_do_not_share_usage_the_bug_this_pr_fixes() {
         let db = seed_db();
         // main.rs の旧実装のように経路ごとに `InMemoryRateLimiter::new` を別々に呼ぶと…
-        let discord_side = InMemoryRateLimiter::new(db.clone());
-        let pwa_side = InMemoryRateLimiter::new(db);
+        let discord_side = InMemoryRateLimiter::new(db.db());
+        let pwa_side = InMemoryRateLimiter::new(db.db());
         let bot_id = BotId::new("b1");
         let user_id = UserId::new("u1");
 

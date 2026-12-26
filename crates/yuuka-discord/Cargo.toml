@@ -1,6 +1,6 @@
 [package]
 name = "yuuka-discord"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -8,6 +8,7 @@ publish.workspace = true
 description = "yuuka Discord 層（twilight 0.17 マルチテナント bot・caller 駆動 Shard poll loop・注入ポート）"
 
 [dependencies]
+yuuka-outbound.workspace = true
 yuuka-core = { workspace = true }
 # P1-4: services::Notifier ポートを DiscordMessenger にアダプトするため（services→discord の
 # 逆依存は無い＝非循環。transport 層が配信ポートを実装して上位へ注入する規律）。
@@ -16,7 +17,7 @@ twilight-gateway = { workspace = true }
 twilight-http = { workspace = true }
 twilight-model = { workspace = true }
 # builder feature: InteractionResponseDataBuilder / EmbedBuilder（既定 off・明示 opt-in が必須）。
-twilight-util = { workspace = true, features = ["builder"] }
+twilight-util = { workspace = true, features = ["builder", "permission-calculator"] }
 tokio = { workspace = true }
 secrecy = { workspace = true }
 # RichEmbed/EmbedField の Serialize/Deserialize（PWA チャット送信の rich_content 永続化・issue #41 PR #75）。
@@ -30,7 +31,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
+# test-util: プロフィール定期同期タイマーの時間制御テスト（`start_paused`）。
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

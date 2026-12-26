@@ -5,7 +5,7 @@
 //! 参照スコープ = `timeline_records` のコア CRUD（day list / add / delete）＋
 //! `day_plan_blocks` CRUD（plan add / update / delete・day に blocks 同梱）＋ cross-domain 副作用
 //! （`type=expense` の expenses 二重登録・`type=task_done` の todos 完了連携）＋ メディア保存/配信
-//! （[`media`]・`/api/timeline/media*`）。tool 経由の Discord 添付 URL 取得のみ deferred（reqwest 依存）。
+//! （[`media`]・`/api/timeline/media*`）。R13 は現在の本人添付を選択してDBへ原子的に保存する。
 
 pub mod dto;
 pub mod media;
@@ -32,6 +32,7 @@ pub fn export_bindings(base_dir: &Path) -> Result<(), ts_rs::ExportError> {
     <dto::NewDayPlanBlock as TS>::export_all(&cfg)?;
     <dto::UpdatePlanBlock as TS>::export_all(&cfg)?;
     <dto::TimelineDayData as TS>::export_all(&cfg)?;
+    <dto::TimelineNeighborsData as TS>::export_all(&cfg)?;
     <dto::TimelineRecordData as TS>::export_all(&cfg)?;
     <dto::DayPlanBlockData as TS>::export_all(&cfg)?;
     <dto::NewTimelineMedia as TS>::export_all(&cfg)?;
@@ -40,52 +41,29 @@ pub fn export_bindings(base_dir: &Path) -> Result<(), ts_rs::ExportError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb};
+
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
-    use yuuka_core::{AuthError, BotId, UserId, UserScope};
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_core::{BotId, UserId, UserScope};
+
+    use yuuka_web::test_support::{with_bot_query, TEST_BOT_ID};
+    use yuuka_web::{AppState, WebConfig};
 
     use crate::dto::{NewDayPlanBlock, NewTimelineRecord, UpdatePlanBlock};
     use crate::repo::TimelineRepo;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     // 実効スキーマは `Db::open`（= 内部で run_migrations）が V17__baseline.sql を丸ごと適用して
     // 作る（timeline_records/day_plan_blocks/expenses/todos すべて含む）。テスト側で部分 DDL を
     // 手書きすると後続 INDEX（例 idx_todos_parent ON todos(parent_id)）と衝突するため、空ファイル
     // からマイグレーションに一任する（finance テストと同方針）。cross-domain（expenses/todos）も
     // これで正しい列構成が揃う。
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_timeline_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            // ReadPool は READ_ONLY で開くため、writer がマイグレーションを流す前に空ファイルを作る。
-            let conn = rusqlite::Connection::open(&path).expect("create empty db file");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open db");
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
         // expenses/todos は users への FK を張るため、対象ユーザーを先に作る（Node は作成済み前提）。
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed users conn");
-            for uid in ["u", "userA", "userB", "other"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt) \
-                     VALUES (?1, ?1, 'x', 'x')",
-                    rusqlite::params![uid],
-                )
-                .expect("seed user");
-            }
-        }
+        db.seed_users(&["u", "userA", "userB", "other"]);
         db
     }
 
@@ -337,67 +315,30 @@ mod tests {
         assert_eq!(status, "done");
     }
 
-    struct FakeAuth {
-        user: SessionUser,
-    }
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| self.user.clone()))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    fn app() -> axum::Router {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                discord_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
-        let state = AppState::new(auth, WebConfig::default(), seed_db());
-        super::routes().with_state(state)
+    async fn app() -> TestApp {
+        let auth = FakeAuth::default().into_backend();
+        let db = seed_db();
+        yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db)
     }
 
     #[tokio::test]
     async fn route_add_then_day() {
-        let app = app();
+        let app = app().await;
         let add = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/record")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"date":"2026-07-06","type":"memo","title":"hi"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(add.status(), StatusCode::OK);
+            .post("/api/timeline/record")
+            .json(r#"{"date":"2026-07-06","type":"memo","title":"hi"}"#)
+            .await;
+        assert_eq!(add.status, StatusCode::OK);
 
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/timeline/day?date=2026-07-06")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/timeline/day?date=2026-07-06").await;
+        assert_eq!(list.status, StatusCode::OK);
+        let j = list.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["records"][0]["title"], serde_json::json!("hi"));
         assert_eq!(j["records"][0]["type"], serde_json::json!("memo"));
@@ -408,28 +349,11 @@ mod tests {
 
     #[tokio::test]
     async fn route_expense_record_double_registers_and_validates() {
-        let app = app();
+        let app = app().await;
         // type=expense: 200・record.expense_id 連結（家計簿へ二重登録された証跡）。
-        let ok = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/record")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"date":"2026-07-06","type":"expense","amount":1500,"category":"食費","title":"ランチ"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(ok.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(ok.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let ok = app.post("/api/timeline/record").json(r#"{"date":"2026-07-06","type":"expense","amount":1500,"category":"食費","title":"ランチ"}"#,).await;
+        assert_eq!(ok.status, StatusCode::OK);
+        let j = ok.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["record"]["type"], serde_json::json!("expense"));
         assert_eq!(j["record"]["expense_category"], serde_json::json!("食費"));
@@ -437,18 +361,10 @@ mod tests {
 
         // amount 欠落は 400（Node `amount が必要です。`）。
         let bad = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/record")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"date":"2026-07-06","type":"expense"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+            .post("/api/timeline/record")
+            .json(r#"{"date":"2026-07-06","type":"expense"}"#)
+            .await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -457,18 +373,18 @@ mod tests {
 
         // media_dir を実ディレクトリ（tempdir）に差し替えた AppState を作る。
         let media_dir = tempfile::tempdir().expect("media tempdir");
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                discord_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
+        let auth = FakeAuth::default().into_backend();
         let config = WebConfig {
             media_dir: media_dir.path().to_path_buf(),
             ..WebConfig::default()
         };
-        let app = super::routes().with_state(AppState::new(auth, config, seed_db()));
+        let db = seed_db();
+        yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
+        let app = TestApp::from_router(with_bot_query(
+            super::routes().with_state(AppState::new(auth, config, db.db())),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db.clone());
 
         // base64 "hello" を image/png としてアップロード。
         let b64 = base64::engine::general_purpose::STANDARD.encode(b"hello");
@@ -479,23 +395,11 @@ mod tests {
             "title": "写真"
         });
         let up = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/media")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(up.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(up.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/timeline/media")
+            .json(serde_json::to_vec(&body).unwrap())
+            .await;
+        assert_eq!(up.status, StatusCode::OK);
+        let j = up.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["record"]["type"], serde_json::json!("media"));
         assert_eq!(j["record"]["media_type"], serde_json::json!("photo"));
@@ -503,84 +407,43 @@ mod tests {
         assert!(filename.ends_with(".png"));
 
         // 配信: 認証付きで 200・Content-Type + 本文一致。
-        let get = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri(format!("/api/timeline/media/{filename}"))
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(get.status(), StatusCode::OK);
+        let get = app.get(format!("/api/timeline/media/{filename}")).await;
+        assert_eq!(get.status, StatusCode::OK);
         assert_eq!(get.headers().get("content-type").unwrap(), "image/png");
         let served = axum::body::to_bytes(get.into_body(), usize::MAX)
             .await
             .unwrap();
         assert_eq!(&served[..], b"hello");
 
+        // 動画の再生のため、一部だけの取得にも答える。どちらも端末には残さない。
+        let part = app
+            .get(format!("/api/timeline/media/{filename}"))
+            .header("range", "bytes=1-3")
+            .await;
+        assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part.header("content-range"), Some("bytes 1-3/5"));
+        assert_eq!(part.header("cache-control"), Some("private, no-store"));
+        assert_eq!(part.text(), "ell");
+
         // 未存在ファイルは 404。
-        let missing = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/timeline/media/nope.jpg")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let missing = app.get("/api/timeline/media/nope.jpg").await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
 
         // 未認証は 401（配信も auth:user）。
         let unauth = app
-            .oneshot(
-                Request::builder()
-                    .uri(format!("/api/timeline/media/{filename}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+            .get(format!("/api/timeline/media/{filename}"))
+            .anonymous()
+            .await;
+        assert_eq!(unauth.status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
     async fn day_without_date_falls_back_to_today() {
         // date 未指定は 400 ではなく本日にフォールバックして 200（Node parity）。
-        let resp = app()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/timeline/day")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let resp = app().await.get("/api/timeline/day").await;
+        assert_eq!(resp.status, StatusCode::OK);
+        let j = resp.json();
         assert_eq!(j["success"], serde_json::json!(true));
-    }
-
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/timeline/day?date=2026-07-06")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
     /// wire 契約の直接凍結: 入力 DTO は camelCase（`recordedAt`/`todoId`）を受理し、snake_case は
@@ -619,26 +482,10 @@ mod tests {
     /// M-8 回帰: クライアントが内部列を送り込んでも INSERT されない（NULL のまま）。
     #[tokio::test]
     async fn route_record_ignores_internal_columns() {
-        let app = app();
-        let add = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/record")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"date":"2026-07-06","type":"memo","title":"t","mediaPath":"/etc/passwd","mediaType":"video","expenseId":99,"expenseCategory":"x"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(add.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(add.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let app = app().await;
+        let add = app.post("/api/timeline/record").json(r#"{"date":"2026-07-06","type":"memo","title":"t","mediaPath":"/etc/passwd","mediaType":"video","expenseId":99,"expenseCategory":"x"}"#,).await;
+        assert_eq!(add.status, StatusCode::OK);
+        let j = add.json();
         // 内部列はクライアント設定不可 → NULL のまま。
         assert!(j["record"]["media_path"].is_null());
         assert!(j["record"]["media_type"].is_null());
@@ -681,6 +528,50 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn neighbor_dates_span_plans_and_records() {
+        let db = seed_db();
+        let repo = TimelineRepo::new(&db);
+        let s = scope("u");
+        repo.add_plan(&s, new_plan("2026-07-01", "task", "p"))
+            .await
+            .unwrap();
+        repo.add(&s, new_memo("2026-07-03", "r")).await.unwrap();
+        repo.add_plan(&s, new_plan("2026-07-05", "task", "p"))
+            .await
+            .unwrap();
+        repo.add(&s, new_memo("2026-07-09", "r")).await.unwrap();
+
+        // 基準日そのものは含めず、計画・記録のどちらでも最寄りを拾う。
+        let (prev, next) = repo
+            .neighbor_dates(&s, Some("2026-07-05".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(prev.as_deref(), Some("2026-07-03"));
+        assert_eq!(next.as_deref(), Some("2026-07-09"));
+
+        // 端では無い方向が None。
+        let (prev, next) = repo
+            .neighbor_dates(&s, Some("2026-07-01".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(prev, None);
+        assert_eq!(next.as_deref(), Some("2026-07-03"));
+        let (_, next) = repo
+            .neighbor_dates(&s, Some("2026-07-09".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(next, None);
+
+        // 別ユーザーのデータは見えない。
+        assert_eq!(
+            repo.neighbor_dates(&scope("other"), Some("2026-07-05".to_owned()))
+                .await
+                .unwrap(),
+            (None, None)
+        );
     }
 
     #[tokio::test]
@@ -850,28 +741,14 @@ mod tests {
 
     #[tokio::test]
     async fn route_plan_add_update_delete_and_day() {
-        let app = app();
+        let app = app().await;
         // 作成。
         let add = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/plan")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"date":"2026-07-06","type":"event","title":"会議","startTime":"10:00"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(add.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(add.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            .post("/api/timeline/plan")
+            .json(r#"{"date":"2026-07-06","type":"event","title":"会議","startTime":"10:00"}"#)
+            .await;
+        assert_eq!(add.status, StatusCode::OK);
+        let j = add.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["block"]["title"], serde_json::json!("会議"));
         // 内部列は露出しない（構造的フェイルクローズ）。
@@ -881,63 +758,27 @@ mod tests {
 
         // 更新。
         let upd = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/plan/update")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"id":{id},"title":"打合せ"}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(upd.status(), StatusCode::OK);
-        let ub = axum::body::to_bytes(upd.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let uj: serde_json::Value = serde_json::from_slice(&ub).unwrap();
+            .post("/api/timeline/plan/update")
+            .json(format!(r#"{{"id":{id},"title":"打合せ"}}"#))
+            .await;
+        assert_eq!(upd.status, StatusCode::OK);
+        let uj = upd.json();
         assert_eq!(uj["block"]["title"], serde_json::json!("打合せ"));
 
         // day は blocks と records の両方を返す（Node parity）。
-        let day = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/timeline/day?date=2026-07-06")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(day.status(), StatusCode::OK);
-        let db_ = axum::body::to_bytes(day.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let dj: serde_json::Value = serde_json::from_slice(&db_).unwrap();
+        let day = app.get("/api/timeline/day?date=2026-07-06").await;
+        assert_eq!(day.status, StatusCode::OK);
+        let dj = day.json();
         assert_eq!(dj["blocks"][0]["title"], serde_json::json!("打合せ"));
         assert!(dj["records"].is_array());
 
         // 削除。
         let del = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/plan/delete")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(r#"{{"id":{id}}}"#)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(del.status(), StatusCode::OK);
-        let delb = axum::body::to_bytes(del.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let dlj: serde_json::Value = serde_json::from_slice(&delb).unwrap();
+            .post("/api/timeline/plan/delete")
+            .json(format!(r#"{{"id":{id}}}"#))
+            .await;
+        assert_eq!(del.status, StatusCode::OK);
+        let dlj = del.json();
         assert_eq!(dlj["success"], serde_json::json!(true));
     }
 
@@ -945,71 +786,230 @@ mod tests {
     async fn route_plan_add_missing_fields_is_400() {
         // title 欠落 → 400（Node parity）。
         let resp = app()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/plan")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"date":"2026-07-06","type":"event"}"#))
-                    .unwrap(),
-            )
             .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            .post("/api/timeline/plan")
+            .json(r#"{"date":"2026-07-06","type":"event"}"#)
+            .await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
     async fn route_plan_update_not_found_is_404() {
         // 存在しない id → 404（Node parity・delete の 200 とは異なる）。
         let resp = app()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/plan/update")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"id":424242,"title":"x"}"#))
-                    .unwrap(),
-            )
             .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            .post("/api/timeline/plan/update")
+            .json(r#"{"id":424242,"title":"x"}"#)
+            .await;
+        assert_eq!(resp.status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
     async fn route_plan_update_id_zero_is_400() {
         // id=0 は Node の `!id` で 400（0 は falsy）。
         let resp = app()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/plan/update")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"id":0,"title":"x"}"#))
-                    .unwrap(),
-            )
             .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            .post("/api/timeline/plan/update")
+            .json(r#"{"id":0,"title":"x"}"#)
+            .await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
+    }
+
+    fn attachment(position: usize, key: &str) -> crate::repo::MediaInput {
+        crate::repo::MediaInput {
+            bytes: vec![position as u8 + 1, 2, 3],
+            mime_type: "image/png".to_owned(),
+            source_message_id: Some("discord:42".to_owned()),
+            attachment_id: Some(position.to_string()),
+            save_key: key.to_owned(),
+            position,
+        }
     }
 
     #[tokio::test]
-    async fn route_plan_requires_auth() {
-        let resp = app()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/timeline/plan")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"date":"2026-07-06","type":"event","title":"x"}"#,
-                    ))
-                    .unwrap(),
+    async fn conversation_media_atomic_replay_order_resave_and_scope() {
+        let db = seed_db();
+        yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
+        let scope = UserScope::new(UserId::new("u"), BotId::new(TEST_BOT_ID));
+        let repo = TimelineRepo::new(&db);
+        let input = new_memo("2026-10-20", "写真");
+        let first = repo
+            .save_media(
+                &scope,
+                input.clone(),
+                vec![attachment(2, ""), attachment(0, "")],
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(first.len(), 2);
+        assert!(first[0].id < first[1].id);
+        let listed = repo
+            .list(&scope, Some("2026-10-20".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(
+            listed.iter().map(|r| r.id).collect::<Vec<_>>(),
+            first.iter().map(|r| r.id).collect::<Vec<_>>()
+        );
+        let replay = repo
+            .save_media(
+                &scope,
+                input.clone(),
+                vec![attachment(0, ""), attachment(2, "")],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            replay.iter().map(|r| r.id).collect::<Vec<_>>(),
+            first.iter().map(|r| r.id).collect::<Vec<_>>()
+        );
+        let resave = repo
+            .save_media(
+                &scope,
+                input.clone(),
+                vec![attachment(0, "explicit-save-2")],
+            )
+            .await
+            .unwrap();
+        assert_ne!(resave[0].id, first[0].id);
+        let foreign = UserScope::new(UserId::new("other"), BotId::new(TEST_BOT_ID));
+        assert!(repo.get(&foreign, first[0].id).await.unwrap().is_none());
+        assert!(repo
+            .owned_media("other", first[0].media_path.as_ref().unwrap())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(!repo.delete(&foreign, first[0].id).await.unwrap());
+        let mut invalid = attachment(4, "");
+        invalid.bytes.clear();
+        assert!(repo
+            .save_media(&scope, input.clone(), vec![attachment(3, ""), invalid])
+            .await
+            .is_err());
+        assert_eq!(
+            repo.list(&scope, Some("2026-10-20".to_owned()))
+                .await
+                .unwrap()
+                .len(),
+            3,
+            "failed batch rolls back metadata and bytes"
+        );
+        assert!(repo.delete(&scope, first[0].id).await.unwrap());
+        let count = db
+            .read
+            .read(|c| {
+                c.query_row("SELECT count(*) FROM timeline_media_assets", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .map_err(yuuka_db::map_sqlite)
+            })
+            .await
+            .unwrap();
+        assert_eq!(count, 2, "record deletion cascades to bytes and provenance");
+        assert!(repo
+            .owned_media("u", first[0].media_path.as_ref().unwrap())
+            .await
+            .unwrap()
+            .is_none());
+        // A second Bot has an independent replay key even for the same source attachment.
+        yuuka_web::test_support::seed_bot(&db, "second-bot", "u").await;
+        let second_scope = UserScope::new(UserId::new("u"), BotId::new("second-bot"));
+        assert!(
+            repo.save_media(&second_scope, input, vec![attachment(2, "")])
+                .await
+                .unwrap()[0]
+                .id
+                != first[1].id
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_media_last_reference_cleanup() {
+        let db = seed_db();
+        let repo = TimelineRepo::new(&db);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("legacy.png"), b"old-photo").unwrap();
+        let input = new_memo("2026-10-20", "legacy");
+        let first = repo
+            .add_media_record(
+                &scope("u"),
+                &input,
+                "legacy.png".to_owned(),
+                "photo".to_owned(),
+            )
+            .await
+            .unwrap();
+        let second = repo
+            .add_media_record(
+                &scope("u"),
+                &input,
+                "legacy.png".to_owned(),
+                "photo".to_owned(),
+            )
+            .await
+            .unwrap();
+        assert!(repo
+            .delete_with_media_dir(&scope("u"), first.id, dir.path().to_path_buf())
+            .await
+            .unwrap());
+        assert!(dir.path().join("legacy.png").exists());
+        assert!(repo
+            .delete_with_media_dir(&scope("u"), second.id, dir.path().to_path_buf())
+            .await
+            .unwrap());
+        assert!(!dir.path().join("legacy.png").exists());
+    }
+
+    #[tokio::test]
+    async fn media_serve_requires_record_owner_and_active_bot_access() {
+        let db = seed_db();
+        yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
+        let auth = |id: &str| {
+            FakeAuth::none()
+                .session(yuuka_test_support::GOOD_TOKEN, yuuka_test_support::user(id))
+                .into_backend()
+        };
+        let scope = UserScope::new(UserId::new("u"), BotId::new(TEST_BOT_ID));
+        let record = TimelineRepo::new(&db)
+            .save_media(
+                &scope,
+                new_memo("2026-10-20", "private"),
+                vec![attachment(0, "")],
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let path = format!("/api/timeline/media/{}", record.media_path.unwrap());
+        let request = || {
+            Request::builder()
+                .uri(&path)
+                .header("cookie", "__Host-yuuka-session=good")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let app =
+            super::routes().with_state(AppState::new(auth("other"), WebConfig::default(), db.db()));
+        assert_eq!(
+            app.oneshot(request()).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        let app =
+            super::routes().with_state(AppState::new(auth("u"), WebConfig::default(), db.db()));
+        assert_eq!(
+            app.clone().oneshot(request()).await.unwrap().status(),
+            StatusCode::OK
+        );
+        db.writer
+            .transaction(|tx| {
+                tx.execute("UPDATE bots SET user_id='other' WHERE id=?1", [TEST_BOT_ID])
+                    .map_err(yuuka_db::map_sqlite)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            app.oneshot(request()).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
     }
 }

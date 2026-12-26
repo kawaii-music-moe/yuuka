@@ -11,17 +11,25 @@
 //! add/list/get+update/delete に素直に対応）＋ クリップボード（一時メモ）の
 //! addClipboardEntry / listClipboardEntries / deleteClipboardEntry（Node `clipboardFunctions.ts`）。
 //! 未移植（deferred・repo 拡張要）: searchContacts（`ContactRepo` に部分一致検索メソッドが無い）。
+//!
+//! コンテキストノート（get/set/appendContextNote）は管理画面・PWA と共通の [`ContextNoteService`]
+//! を通す（D02 #126・上限判定も共通）。
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use yuuka_core::text::group_thousands;
 use yuuka_core::tool::FunctionDeclaration;
-use yuuka_core::{DbError, Tool, ToolContext, ToolError, ToolName, ToolOutcome, UserScope};
-use yuuka_web::Db;
+use yuuka_core::tool_args::{
+    arg_f64, arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of,
+};
+use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
+use yuuka_web::{Db, DomainError};
 
 use crate::dto::{NewContact, CONTEXT_NOTE_MAX_LENGTH};
-use crate::repo::{ClipboardRepo, ContactRepo, ContextNoteRepo};
+use crate::repo::{ClipboardRepo, ContactRepo};
+use crate::service::{content_length, is_valid_birthday, ContextNoteService};
 
 /// このドメインが公開する Native ツール一式を作る。
 ///
@@ -80,79 +88,12 @@ pub fn tools(db: Db) -> Result<Vec<Arc<dyn Tool>>, ToolError> {
 
 // ─── 共通ヘルパ ───────────────────────────────────────────────────────────────
 
-/// `{success:true, message, ...extra}`（Node `ok(msg, extra)`）。
-fn ok_payload(message: impl Into<String>, extra: Value) -> Value {
-    let mut obj = serde_json::Map::new();
-    obj.insert("success".to_owned(), Value::Bool(true));
-    obj.insert("message".to_owned(), Value::String(message.into()));
-    if let Value::Object(map) = extra {
-        for (k, v) in map {
-            obj.insert(k, v);
-        }
-    }
-    Value::Object(obj)
-}
-
-/// `{success:false, message}`（Node `fail(msg)`）。実行エラーではなく「妥当だが失敗」な結果。
-fn fail_payload(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-/// ctx からデータ分離スコープを組む。
-fn scope_of(ctx: &ToolContext) -> UserScope {
-    UserScope::new(ctx.user_id.clone(), ctx.bot_id.clone())
-}
-
-/// `asOptionalString`（trim 後空なら None）。
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// 数値、または数値文字列を i64 へ（Node `Number.isInteger` 相当・小数は弾く）。
-fn arg_i64(args: &Value, key: &str) -> Option<i64> {
-    let v = args.get(key)?;
-    v.as_i64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
-}
-
-/// 数値、または数値文字列を f64 へ（Node `Number(...)` 相当・TTL 用）。
-fn arg_f64(args: &Value, key: &str) -> Option<f64> {
-    let v = args.get(key)?;
-    v.as_f64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
-}
-
 /// JSON 配列引数を `Vec<String>`（文字列要素のみ採用）へ。
 fn arg_str_vec(args: &Value, key: &str) -> Option<Vec<String>> {
     args.get(key).and_then(Value::as_array).map(|arr| {
         arr.iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect()
-    })
-}
-
-/// DbError をツール実行エラーへ（握り潰さず Gemini へ `{success:false}` として返る・§8.4）。
-fn exec_err(e: DbError) -> ToolError {
-    ToolError::Execution(e.to_string())
-}
-
-/// `birthday` の形式検証（`'YYYY-MM-DD'` または `'--MM-DD'`）。Node `isValidBirthday` 相当。
-fn is_valid_birthday(birthday: &str) -> bool {
-    matches_pattern(birthday, "DDDD-DD-DD") || matches_pattern(birthday, "--DD-DD")
-}
-
-/// `pattern`（`D`=ASCII数字・その他=リテラル）に完全一致するか（indexing を避けて判定）。
-fn matches_pattern(value: &str, pattern: &str) -> bool {
-    if value.len() != pattern.len() {
-        return false;
-    }
-    value.bytes().zip(pattern.bytes()).all(|(v, p)| match p {
-        b'D' => v.is_ascii_digit(),
-        other => v == other,
     })
 }
 
@@ -581,20 +522,6 @@ impl Tool for SearchContactsTool {
     }
 }
 
-/// 整数を 3 桁区切りにする（Node `Number.toLocaleString()` の桁区切り・上限メッセージ用）。
-fn format_thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let len = digits.len();
-    let mut out = String::with_capacity(len + len / 3);
-    for (i, ch) in digits.chars().enumerate() {
-        if i != 0 && (len - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 // ─── getContextNote ──────────────────────────────────────────────────────────
 
 struct GetContextNoteTool {
@@ -617,11 +544,11 @@ impl Tool for GetContextNoteTool {
     }
 
     async fn call(&self, ctx: &ToolContext, _args: Value) -> Result<ToolOutcome, ToolError> {
-        let (content, _updated) = ContextNoteRepo::new(&self.db)
+        let (content, _updated) = ContextNoteService::new(&self.db)
             .get(&scope_of(ctx))
             .await
             .map_err(exec_err)?;
-        let length = content.chars().count();
+        let length = content_length(&content);
         Ok(ToolOutcome::from_payload(json!({
             "success": true,
             "content": content,
@@ -646,12 +573,12 @@ impl Tool for SetContextNoteTool {
             description: format!(
                 "メモ帳（コンテキストノート）の全文を書き換える（全置換）。{}文字まで。\
                  誤って消さないため、先に getContextNote で今の中身を読み、書き換え後の全文をユーザーに見せて承認を得てから呼ぶ。",
-                format_thousands(CONTEXT_NOTE_MAX_LENGTH)
+                group_thousands(CONTEXT_NOTE_MAX_LENGTH)
             ),
             parameters_json_schema: json!({
                 "type": "object",
                 "properties": {
-                    "content": { "type": "string", "description": format!("書き換え後のメモ帳の全文（{}文字まで・改行区切りの箇条書き推奨）", format_thousands(CONTEXT_NOTE_MAX_LENGTH)) }
+                    "content": { "type": "string", "description": format!("書き換え後のメモ帳の全文（{}文字まで・改行区切りの箇条書き推奨）", group_thousands(CONTEXT_NOTE_MAX_LENGTH)) }
                 },
                 "required": ["content"]
             }),
@@ -662,18 +589,15 @@ impl Tool for SetContextNoteTool {
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutcome, ToolError> {
         // Node: `String(args.content ?? "")`（trim せず・空許容）。
         let content = args.get("content").and_then(Value::as_str).unwrap_or("");
-        let length = content.chars().count();
-        if length > CONTEXT_NOTE_MAX_LENGTH {
-            return Ok(fail_payload(format!(
-                "コンテキストノートは{}文字以内です（現在: {}文字）",
-                format_thousands(CONTEXT_NOTE_MAX_LENGTH),
-                format_thousands(length),
-            )));
-        }
-        ContextNoteRepo::new(&self.db)
-            .set(&scope_of(ctx), content.to_owned())
+        let length = match ContextNoteService::new(&self.db)
+            .set_content(&scope_of(ctx), content.to_owned())
             .await
-            .map_err(exec_err)?;
+        {
+            Ok(length) => length,
+            // 上限超過は管理画面と同じ案内文で返す。
+            Err(DomainError::Invalid(message)) => return Ok(fail_payload(message)),
+            Err(e) => return Err(exec_err(e)),
+        };
         Ok(ToolOutcome::from_payload(json!({
             "success": true,
             "message": "コンテキストノートを更新しました📝",
@@ -719,23 +643,26 @@ impl Tool for AppendContextNoteTool {
             return Ok(fail_payload("記憶する内容が空です。"));
         }
         let scope = scope_of(ctx);
-        let repo = ContextNoteRepo::new(&self.db);
-        let (current, _updated) = repo.get(&scope).await.map_err(exec_err)?;
+        let service = ContextNoteService::new(&self.db);
+        let (current, _updated) = service.get(&scope).await.map_err(exec_err)?;
         // Node parity: 現在が空でなければ改行で連結。
         let next = if current.is_empty() {
             trimmed
         } else {
             format!("{current}\n{trimmed}")
         };
-        let next_len = next.chars().count();
-        if next_len > CONTEXT_NOTE_MAX_LENGTH {
-            return Ok(fail_payload(format!(
-                "コンテキストノートの上限（{}文字）を超えるため追記できません。不要な項目を整理してから追記してください（現在: {}文字）",
-                format_thousands(CONTEXT_NOTE_MAX_LENGTH),
-                format_thousands(current.chars().count()),
-            )));
-        }
-        repo.set(&scope, next).await.map_err(exec_err)?;
+        let next_len = match service.set_content(&scope, next).await {
+            Ok(length) => length,
+            // 上限判定はサービス。追記できない理由は整理を促す追記専用の案内文で返す。
+            Err(DomainError::Invalid(_)) => {
+                return Ok(fail_payload(format!(
+                    "コンテキストノートの上限（{}文字）を超えるため追記できません。不要な項目を整理してから追記してください（現在: {}文字）",
+                    group_thousands(CONTEXT_NOTE_MAX_LENGTH),
+                    group_thousands(content_length(&current)),
+                )));
+            }
+            Err(e) => return Err(exec_err(e)),
+        };
         Ok(ToolOutcome::from_payload(json!({
             "success": true,
             "message": "コンテキストノートに追記しました📝",
@@ -747,42 +674,20 @@ impl Tool for AppendContextNoteTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use rusqlite::Connection;
+    use yuuka_test_support::{find_tool as find, TestDb};
+
     use yuuka_core::{BotId, UserId};
 
     use super::*;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
     // 実効スキーマは `Db::open`（= run_migrations）が V17__baseline.sql を丸ごと適用して作る
     // （contacts + clipboard_entries を含む）。部分 DDL は後続 INDEX と衝突しうるため空ファイルから
     // マイグレーションに一任する（他ドメインのテストと同方針）。
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_personal_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = Connection::open(&path).unwrap();
-            drop(conn);
-        }
-        let db = Db::open(&path).unwrap();
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
         // contacts/clipboard_entries は users への FK を張るため、対象ユーザーを先に作る。
-        {
-            let conn = Connection::open(&path).unwrap();
-            for uid in ["userA", "userB"] {
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt) \
-                     VALUES (?1, ?1, 'x', 'x')",
-                    rusqlite::params![uid],
-                )
-                .unwrap();
-            }
-        }
+        db.seed_users(&["userA", "userB"]);
         db
     }
 
@@ -790,17 +695,10 @@ mod tests {
         ToolContext::new(BotId::system_default(), UserId::new("userA"))
     }
 
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
-    }
-
     #[tokio::test]
     async fn add_list_update_delete_roundtrip() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -883,7 +781,7 @@ mod tests {
     #[tokio::test]
     async fn add_validates_name_and_birthday() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addContact");
 
         // name 欠落 → fail。
@@ -913,7 +811,7 @@ mod tests {
     #[tokio::test]
     async fn scope_isolation_across_users() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addContact");
         let list = find(&tools, "listContacts");
 
@@ -929,7 +827,7 @@ mod tests {
     #[tokio::test]
     async fn clipboard_add_list_delete_roundtrip() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
 
         // 3 ツールが bare 名で登録されている。
         let names: Vec<String> = tools
@@ -1006,7 +904,7 @@ mod tests {
     #[tokio::test]
     async fn clipboard_scope_isolation() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addClipboardEntry");
         let list = find(&tools, "listClipboardEntries");
 
@@ -1022,7 +920,7 @@ mod tests {
     #[tokio::test]
     async fn context_note_get_set_append() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let get = find(&tools, "getContextNote");
         let set = find(&tools, "setContextNote");
         let append = find(&tools, "appendContextNote");
@@ -1070,7 +968,7 @@ mod tests {
     #[tokio::test]
     async fn search_contacts_matches_fields() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addContact");
         let search = find(&tools, "searchContacts");
 

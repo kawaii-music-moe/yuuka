@@ -2,10 +2,10 @@
 // Bot共有管理カード（旧 fetchBotShares / renderBotShares / bot-share-invite-form）。
 // owner のみ表示（403 = 非オーナーなら親が描画しない or 自己判定で非表示）。
 
-import { ApiError } from "$lib/api/client";
 import { botAttributeApi } from "$lib/api/services";
+import { componentAsyncState } from "$lib/componentAsyncState";
 import { Button, confirmDialog } from "$lib/components/ui";
-import { pushToast } from "$lib/stores/toast";
+import { pushToast, toastError } from "$lib/stores/toast";
 import type { BotShare, BotSharesResp } from "./configTypes";
 
 interface Props {
@@ -16,6 +16,10 @@ let { botId }: Props = $props();
 let shares = $state<BotShare[]>([]);
 let visible = $state(false);
 let inviteId = $state("");
+let inviting = $state(false);
+const canInvite = $derived(!inviting && !!inviteId.trim());
+
+const request = componentAsyncState();
 
 $effect(() => {
 	void botId;
@@ -23,24 +27,28 @@ $effect(() => {
 });
 
 async function load() {
-	try {
-		const res = (await botAttributeApi.shares(botId)) as BotSharesResp;
-		if (!res.success) {
+	await request.run(
+		async () => (await botAttributeApi.shares(botId)) as BotSharesResp,
+		(res) => {
+			if (!res.success) {
+				visible = false;
+				return;
+			}
+			shares = (res.shares ?? []).filter((s) => s.status !== "revoked");
+			visible = true;
+		},
+		() => {
+			// 403（非オーナー）→ 非表示
 			visible = false;
-			return;
-		}
-		shares = (res.shares ?? []).filter((s) => s.status !== "revoked");
-		visible = true;
-	} catch {
-		// 403（非オーナー）→ 非表示
-		visible = false;
-	}
+		},
+	);
 }
 
 async function invite(e: SubmitEvent) {
 	e.preventDefault();
 	const targetUserId = inviteId.trim();
-	if (!targetUserId) return;
+	if (!canInvite) return;
+	inviting = true;
 	try {
 		const res = await botAttributeApi.inviteShare({ botId, targetUserId });
 		pushToast(
@@ -52,10 +60,9 @@ async function invite(e: SubmitEvent) {
 			await load();
 		}
 	} catch (err) {
-		pushToast(
-			err instanceof ApiError ? err.message : "通信エラーが発生しました。",
-			"error",
-		);
+		toastError(err, "通信エラーが発生しました。");
+	} finally {
+		inviting = false;
 	}
 }
 
@@ -75,23 +82,36 @@ async function revoke(share: BotShare) {
 		if (res.success) await load();
 		else pushToast(res.message ?? "取り消しに失敗しました。", "error");
 	} catch (err) {
-		pushToast(
-			err instanceof ApiError ? err.message : "通信エラーが発生しました。",
-			"error",
-		);
+		toastError(err, "通信エラーが発生しました。");
 	}
 }
 </script>
 
 {#if visible}
 	<section class="config-card card">
-		<div class="column-header badge-right">
+		<div class="column-header">
 			<h3><span class="material-symbols-outlined header-icon-symbol">group_add</span>Bot 共有管理</h3>
-			<span class="badge badge-accent">オーナー専用</span>
 		</div>
-		<p class="description-text">
-			このBotを他のユーザーと共有できます。招待DMが送信され、相手が承認するとアクセスが有効になります。
-		</p>
+		<form onsubmit={invite} class="invite-form plain-fields">
+			<input
+				type="text"
+				required
+				placeholder="招待するユーザーの Discord ID"
+				autocomplete="off"
+				aria-label="招待するユーザーの Discord ID"
+				disabled={inviting}
+				bind:value={inviteId}
+			/>
+			<button
+				type="submit"
+				class="icon-action"
+				disabled={!canInvite}
+				aria-label="招待を送信"
+				title="招待を送信"
+			>
+				<span class="material-symbols-outlined" aria-hidden="true">check</span>
+			</button>
+		</form>
 		<div class="shares-list">
 			{#if shares.length === 0}
 				<p class="empty">共有中のユーザーはいません。</p>
@@ -110,22 +130,13 @@ async function revoke(share: BotShare) {
 								{share.status === "active" ? "承認済み" : "招待中"}
 							</span>
 						</div>
-						<Button variant="secondary" small onclick={() => revoke(share)}>
+						<Button variant="secondary" class="revoke-button" small onclick={() => revoke(share)}>
 							取り消し
 						</Button>
 					</div>
 				{/each}
 			{/if}
 		</div>
-		<form onsubmit={invite} class="invite-form">
-			<input
-				type="text"
-				required
-				placeholder="招待するユーザーの Discord ID"
-				bind:value={inviteId}
-			/>
-			<Button type="submit" variant="primary">招待を送信</Button>
-		</form>
 	</section>
 {/if}
 
@@ -150,6 +161,12 @@ async function revoke(share: BotShare) {
 		border: 1px solid var(--border-matte);
 		border-radius: var(--radius);
 	}
+	.share-row :global(.revoke-button) {
+		border: 0;
+	}
+	.share-row :global(.revoke-button:hover) {
+		background-color: transparent;
+	}
 	.share-info {
 		display: flex;
 		align-items: center;
@@ -164,9 +181,11 @@ async function revoke(share: BotShare) {
 	.invite-form {
 		display: flex;
 		gap: 12px;
-		margin-top: 16px;
+		margin-top: 12px;
 	}
 	.invite-form input {
-		flex-grow: 1;
+		flex: 1;
+		min-width: 0;
+		box-sizing: border-box;
 	}
 </style>

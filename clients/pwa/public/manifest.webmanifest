@@ -1,0 +1,17 @@
+{
+	"name": "Yuuka",
+	"short_name": "Yuuka",
+	"description": "Personal AI agent control panel",
+	"start_url": "/",
+	"display": "standalone",
+	"background_color": "#121212",
+	"theme_color": "#121212",
+	"icons": [
+		{
+			"src": "/icons/app-icon.svg",
+			"sizes": "any",
+			"type": "image/svg+xml",
+			"purpose": "any maskable"
+		}
+	]
+}

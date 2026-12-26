@@ -1,6 +1,6 @@
 [package]
 name = "yuuka-client-api"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,23 +12,30 @@ yuuka-core.workspace = true
 yuuka-db.workspace = true
 yuuka-web.workspace = true
 yuuka-gemini.workspace = true          # ALLOWED_MODELS（issue #39: モデル許可リストの唯一の正）
-yuuka-orchestrator.workspace = true    # message_log（PWA source 分離）・context_note（共有ノート）・ChatEngine（チャット送信・#41）
+yuuka-orchestrator.workspace = true    # message_log（PWA source 分離）・ChatEngine（チャット送信・#41）
 yuuka-discord.workspace = true         # IncomingChat/StatusSink/TurnReply DTO・RateLimiter シーム（チャット送信・#41）
-yuuka-todo.workspace = true            # TodoRepo 再利用
-yuuka-finance.workspace = true         # ExpenseRepo 再利用
-yuuka-schedule.workspace = true        # ScheduleRepo 再利用
+yuuka-todo.workspace = true            # TodoService（書き込み・D02）・TodoRepo（一覧）
+yuuka-finance.workspace = true         # FinanceService（記帳・D02）・ExpenseRepo（集計）
+yuuka-schedule.workspace = true        # ScheduleService（登録・D03）・ScheduleRepo（一覧）
+yuuka-personal.workspace = true        # ContextNoteService（共有ノート・D02）
 yuuka-persona.workspace = true         # PersonaRepo 再利用
+yuuka-device.workspace = true          # 端末連携（`/api/client/device/*`・返信の通知）
 axum.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-chrono.workspace = true                # JST 日境界・startsAt/endsAt の UTC ISO8601 変換
+base64.workspace = true
+jiff.workspace = true                # ローカル暦の日境界・startsAt/endsAt の UTC ISO8601 変換
 tracing.workspace = true
 tokio.workspace = true                 # チャット送信のターン全体タイムアウト（issue #41・§チャット送信の設計）
+reqwest = { workspace = true }         # サーバーでの音声生成への中継（`/api/client/tts/*`・ストリーム応答）
+ring.workspace = true                  # 音声生成サーバーへの要求の Ed25519 署名と本文の SHA-256（rustls と同じ ring）
+hex.workspace = true                   # 署名する本文の SHA-256 の hex（音声生成サーバーの Node と同じ表現）
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
+yuuka-timeline.workspace = true        # R13: real conversation-save integration
 tower = { workspace = true, features = ["util"] }
-tempfile = "3"
 yuuka-types.workspace = true
 yuuka-auth.workspace = true
 yuuka-crypto.workspace = true          # チャット送信テスト: users.gemini_api_key_* の暗号化 seed

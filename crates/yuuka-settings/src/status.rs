@@ -1,7 +1,7 @@
 //! `GET /api/status` — ユーザー個別ダッシュボードの集計（Node `settingsRoutes.ts` `/api/status` パリティ）。
 //!
 //! 秘書業務データは `(user_id, bot_id)` スコープで集計する。`?botId=` はアクセス検証を通ったときのみ採用し、
-//! それ以外は `system_default` へフォールバックする（`resolveBotId` と一致）。Google カレンダー一覧は連携済み
+//! 未指定・`system_default` は 403、アクセス不可は 404（システム Bot へは落とさない）。Google カレンダー一覧は連携済み
 //! （primary アカウントあり）のときのみ [`CalendarPort`](yuuka_google::CalendarPort) 経由で取得する。
 
 use std::sync::Arc;
@@ -44,9 +44,9 @@ pub(crate) async fn status(
     State(state): State<AppState>,
     Query(q): Query<StatusQuery>,
 ) -> Result<Response, ApiError> {
-    let user_id = &user.0.discord_id;
+    let user_id = &user.0.user_id;
 
-    // ダッシュボードは選択中の Bot スコープで集計する（アクセス不可は system_default）。
+    // ダッシュボードは選択中の Bot スコープで集計する（未指定・system_default は 403、アクセス不可は 404）。
     // 共通の resolve_scope で bot アクセス検証 + オーナー解決を行う。適用中ペルソナだけは
     // owner-canonical（共有 bot はオーナー基準・runtime と一致）、その他の秘書業務データは
     // 発話ユーザー自身で集計する。
@@ -72,6 +72,10 @@ pub(crate) async fn status(
 
     let notify_target = if snap.notify_target_type == "channel" && snap.notify_target_id.is_some() {
         json!({ "type": "channel", "id": snap.notify_target_id })
+    } else if snap.notify_target_type == "device" && snap.notify_target_id.is_some() {
+        json!({ "type": "device", "id": snap.notify_target_id })
+    } else if snap.notify_target_type == "web" {
+        json!({ "type": "web" })
     } else {
         json!({ "type": "dm" })
     };
@@ -79,11 +83,12 @@ pub(crate) async fn status(
     let gemini_model = snap
         .gemini_model
         .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| "gemini-3.1-flash-lite".to_owned());
+        .unwrap_or_else(|| yuuka_gemini::LlmSettings::default().model);
     let gemini_api_key = mask(snap.gemini_key_present.then_some("configured"));
 
     Ok(Json(json!({
         "success": true,
+        "version": state.config.version,
         "user": {
             "discordId": user_id,
             "username": snap.username.clone().unwrap_or_else(|| user_id.clone()),

@@ -9,17 +9,19 @@
 //! system prompt が参照する **bare 名**（`addReminder` 等・namespace 無し）を使う。
 //!
 //! 移植済み: addReminder / listReminders / cancelReminder（Node reminderFunctions の全 3 ツール）。
-//! 各ツールが依存する副機能のうち repo が持たないものは deferred（repo.rs / lib.rs の deferred
-//! 記述と同一）: trigger_at の ISO/Date 正規化（`toDbDateTime`）・過去日時の次回時刻補正・
-//! cron 式の厳密検証（cron-parser。ここでは todo と同じ 5 フィールドの簡易検証）・
-//! 既定送信先解決（`getUserNotifyTarget`＝userRepo 跨ぎ。未指定時は repo が `"dm"` へ）。
+//! trigger_at の ISO/Date 正規化、過去日時補正、cron 式検証、既定送信先解決を実装済み。
+//! 送信先省略時の既定送信先解決（`getUserNotifyTarget`）は repo の `add` が行う（R17）。
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use jiff::civil::DateTime;
+use jiff::{SignedDuration, ZonedDateTime};
 use serde_json::{json, Value};
+use yuuka_core::cron_util;
 use yuuka_core::tool::FunctionDeclaration;
-use yuuka_core::{DbError, Tool, ToolContext, ToolError, ToolName, ToolOutcome, UserScope};
+use yuuka_core::tool_args::{arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of};
+use yuuka_core::{DbError, Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::Db;
 
 use crate::dto::{NewReminder, Reminder};
@@ -50,45 +52,6 @@ pub fn tools(db: Db) -> Result<Vec<Arc<dyn Tool>>, ToolError> {
 
 // ─── 共通ヘルパ ───────────────────────────────────────────────────────────────
 
-/// `{success:true, message, ...extra}`（Node `ok`/各 handler の成功応答）。
-fn ok_payload(message: impl Into<String>, extra: Value) -> Value {
-    let mut obj = serde_json::Map::new();
-    obj.insert("success".to_owned(), Value::Bool(true));
-    obj.insert("message".to_owned(), Value::String(message.into()));
-    if let Value::Object(map) = extra {
-        for (k, v) in map {
-            obj.insert(k, v);
-        }
-    }
-    Value::Object(obj)
-}
-
-/// `{success:false, message}`。実行エラーではなく「妥当だが失敗」な結果。
-fn fail_payload(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-/// ctx からデータ分離スコープを組む。
-fn scope_of(ctx: &ToolContext) -> UserScope {
-    UserScope::new(ctx.user_id.clone(), ctx.bot_id.clone())
-}
-
-/// `asOptionalString`（trim 後空なら None）。
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// 数値、または数値文字列を i64 へ（todo の `arg_i64` を踏襲）。
-fn arg_i64(args: &Value, key: &str) -> Option<i64> {
-    let v = args.get(key)?;
-    v.as_i64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
-}
-
 /// `asOptionalTarget`（`'dm' | 'channel'` 以外は None）。
 fn arg_target(args: &Value, key: &str) -> Option<String> {
     match args.get(key).and_then(Value::as_str) {
@@ -98,15 +61,38 @@ fn arg_target(args: &Value, key: &str) -> Option<String> {
     }
 }
 
-/// DbError をツール実行エラーへ（握り潰さず Gemini へ `{success:false}` として返る・§8.4）。
-fn exec_err(e: DbError) -> ToolError {
-    ToolError::Execution(e.to_string())
-}
+/// 過去とみなすまでの猶予（Node `Date.now() - 60_000`）。
+const PAST_GRACE_SECS: i64 = 60;
 
-/// 最小 cron 妥当性（5 フィールド・空でない）。厳密検証（cron-parser）は deferred（todo と同じ簡約）。
-fn is_valid_cron_basic(rule: &str) -> bool {
-    let fields: Vec<&str> = rule.split_whitespace().collect();
-    fields.len() == 5 && fields.iter().all(|f| !f.is_empty())
+/// DB 形式の `trigger_at` が過去なら、繰り返しは次回時刻へ補正し、単発は拒否する
+/// （旧 `reminderFunctions.ts:230` パリティ・1 分の猶予あり）。
+///
+/// 返り値は保存する DB 形式の日時。`Err` はユーザーへ返す失敗メッセージ。
+fn guard_past_trigger(
+    trigger_db: String,
+    raw: &str,
+    repeat_rule: Option<&str>,
+    now: &ZonedDateTime,
+) -> Result<String, String> {
+    let Ok(at) = DateTime::strptime("%Y-%m-%d %H:%M:%S", &trigger_db) else {
+        return Ok(trigger_db);
+    };
+    if at
+        >= now
+            .saturating_sub(SignedDuration::from_secs(PAST_GRACE_SECS))
+            .datetime()
+    {
+        return Ok(trigger_db);
+    }
+    let now_db = now.strftime("%Y-%m-%d %H:%M:%S").to_string();
+    let Some(rule) = repeat_rule else {
+        return Err(format!(
+            "送信日時が過去です: {raw}（現在日時: {now_db}。未来の日時を指定してください）"
+        ));
+    };
+    cron_util::next_reminder_trigger(rule, now).ok_or_else(|| {
+        format!("repeat_rule のcron式が不正です: {rule}（例: 毎週月曜9時 = '0 9 * * 1'）")
+    })
 }
 
 /// `s` が `mask` に一致するか（mask の `'d'`=数字、それ以外=リテラル。長さ一致必須）。
@@ -243,24 +229,35 @@ impl Tool for AddReminderTool {
         };
         // B4: DB 形式へ正規化できない日時は Node 同様に弾いて理由を返す（repo でも正規化されるが、
         // ここで検証してユーザーに再入力を促す。空白/T 区切り・日付のみ・実在日付を受理）。
-        if crate::datetime::to_db_datetime(&trigger_at).is_none() {
+        let Some(trigger_db) = yuuka_core::datetime::input_to_db_local(&trigger_at) else {
             return Ok(fail_payload(format!(
                 "送信日時を解釈できません: {trigger_at}（ISO 8601形式 YYYY-MM-DDTHH:MM:SS で指定してください）"
             )));
-        }
+        };
 
-        // 繰り返しの cron 式は簡易検証（厳密検証・過去日時の次回時刻補正は deferred）。
+        // 繰り返しの cron 式は実行時と同じ parser で検証する（保存後に実行側で止まらないように）。
         let repeat_rule = arg_str(&args, "repeat_rule");
         if let Some(rule) = &repeat_rule {
-            if !is_valid_cron_basic(rule) {
+            if !cron_util::is_valid(rule) {
                 return Ok(fail_payload(format!(
                     "repeat_rule のcron式が不正です: {rule}（例: 毎週月曜9時 = '0 9 * * 1'）"
                 )));
             }
         }
 
-        // 送信先: 明示指定のみ採用（既定送信先解決 getUserNotifyTarget は deferred。
-        // target_type 未指定時は repo が "dm" へ既定化する）。target_id は既定送信先由来のため None。
+        // 過去日時: 単発は拒否、繰り返しは次回時刻へ補正（次の走査で即時通知させない）。
+        let trigger_at = match guard_past_trigger(
+            trigger_db,
+            &trigger_at,
+            repeat_rule.as_deref(),
+            &ZonedDateTime::now(),
+        ) {
+            Ok(at) => at,
+            Err(msg) => return Ok(fail_payload(msg)),
+        };
+
+        // 送信先: 明示指定が無ければ repo がユーザー設定の既定送信先を保存する。
+        // target_id は既定送信先由来のため None。
         let new = NewReminder {
             message,
             trigger_at,
@@ -269,10 +266,11 @@ impl Tool for AddReminderTool {
             target_id: None,
         };
 
-        let reminder = ReminderRepo::new(&self.db)
-            .add(&scope_of(ctx), new)
-            .await
-            .map_err(exec_err)?;
+        let reminder = match ReminderRepo::new(&self.db).add(&scope_of(ctx), new).await {
+            Ok(reminder) => reminder,
+            Err(DbError::LimitReached(message)) => return Ok(fail_payload(message)),
+            Err(e) => return Err(exec_err(e)),
+        };
 
         let repeat_note = match &reminder.repeat_rule {
             Some(rule) => format!("、繰り返し: cron '{rule}'（送信後に次回へ自動再設定）"),
@@ -427,59 +425,27 @@ impl Tool for CancelReminderTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use rusqlite::Connection;
+    use yuuka_test_support::{find_tool as find, TestDb};
+
     use yuuka_core::{BotId, UserId};
 
     use super::*;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    // lib.rs の #[cfg(test)] REMINDERS_DDL と同一（Node migrations.ts の reminders 表 + bot_id 列）。
-    const REMINDERS_DDL: &str = "CREATE TABLE reminders (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL DEFAULT 'system_default',
-        message TEXT NOT NULL,
-        trigger_at TEXT NOT NULL,
-        repeat_rule TEXT,
-        target_type TEXT NOT NULL DEFAULT 'dm',
-        target_id TEXT,
-        status TEXT NOT NULL DEFAULT 'pending',
-        source TEXT NOT NULL DEFAULT 'manual',
-        source_id TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );";
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_reminder_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(REMINDERS_DDL).unwrap();
-        }
-        Db::open(&path).unwrap()
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&["userA", "userB"]);
+        db
     }
 
     fn ctx() -> ToolContext {
         ToolContext::new(BotId::system_default(), UserId::new("userA"))
     }
 
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
-    }
-
     #[tokio::test]
     async fn add_list_cancel_roundtrip() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -550,7 +516,7 @@ mod tests {
     #[tokio::test]
     async fn add_validates_message_trigger_and_cron() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addReminder");
 
         // message 欠落 → fail。
@@ -564,15 +530,17 @@ mod tests {
         let out = add.call(&ctx(), json!({"message": "x"})).await.unwrap();
         assert_eq!(out.payload["success"], false);
 
-        // 不正 cron（5 フィールドでない）→ fail。
-        let out = add
-            .call(
-                &ctx(),
-                json!({"message": "x", "trigger_at": "2999-01-01 09:00:00", "repeat_rule": "bad"}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(out.payload["success"], false);
+        // 不正 cron（5 フィールドでない／5 フィールドでも範囲外）→ fail。
+        for rule in ["bad", "99 99 * * *"] {
+            let out = add
+                .call(
+                    &ctx(),
+                    json!({"message": "x", "trigger_at": "2999-01-01 09:00:00", "repeat_rule": rule}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(out.payload["success"], false, "{rule}");
+        }
 
         // 正しい cron + trigger_at → 成功し repeat_rule が入る。
         let out = add
@@ -591,7 +559,7 @@ mod tests {
         // B4 回帰: LLM の T 区切り ISO を渡すと、保存値は空白区切りに正規化される
         // （cron の `trigger_at <= datetime('now','localtime')` 字句比較が正しく効く）。
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addReminder");
         let out = add
             .call(
@@ -614,13 +582,114 @@ mod tests {
         assert_eq!(bad.payload["success"], false);
     }
 
+    fn local(s: &str) -> ZonedDateTime {
+        DateTime::strptime("%Y-%m-%d %H:%M:%S", s)
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap()
+    }
+
+    #[test]
+    fn guard_past_trigger_keeps_future_and_grace_minute() {
+        let now = local("2026-07-12 10:00:00");
+        for at in [
+            "2026-07-12 10:30:00",
+            "2026-07-12 09:59:30",
+            "2026-07-12 09:59:00",
+        ] {
+            assert_eq!(
+                guard_past_trigger(at.to_owned(), at, None, &now).as_deref(),
+                Ok(at),
+                "未来・猶予 1 分以内はそのまま: {at}"
+            );
+        }
+    }
+
+    #[test]
+    fn guard_past_trigger_rejects_past_one_shot() {
+        let now = local("2026-07-12 10:00:00");
+        let err = guard_past_trigger(
+            "2026-07-12 09:58:59".to_owned(),
+            "2026-07-12T09:58:59",
+            None,
+            &now,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("送信日時が過去です: 2026-07-12T09:58:59"),
+            "{err}"
+        );
+        assert!(err.contains("現在日時: 2026-07-12 10:00:00"), "{err}");
+    }
+
+    #[test]
+    fn guard_past_trigger_moves_past_repeat_to_next_run() {
+        // 2026-07-12 は日曜。毎週月曜 9 時の次回は翌日。
+        let now = local("2026-07-12 10:00:00");
+        let out = guard_past_trigger(
+            "2026-07-06 09:00:00".to_owned(),
+            "2026-07-06T09:00:00",
+            Some("0 9 * * 1"),
+            &now,
+        );
+        assert_eq!(out.as_deref(), Ok("2026-07-13 09:00:00"));
+        // 5 フィールドでも解釈できない式は cron 不正として返す。
+        let err = guard_past_trigger(
+            "2026-07-06 09:00:00".to_owned(),
+            "2026-07-06T09:00:00",
+            Some("99 9 * * 1"),
+            &now,
+        )
+        .unwrap_err();
+        assert!(err.contains("repeat_rule のcron式が不正です"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn add_rejects_past_one_shot_and_reschedules_past_repeat() {
+        let db = seed_db();
+        let tools = tools(db.db()).unwrap();
+        let add = find(&tools, "addReminder");
+        let list = find(&tools, "listReminders");
+
+        // 単発の過去日時は保存しない。
+        let out = add
+            .call(
+                &ctx(),
+                json!({"message": "過去", "trigger_at": "2000-01-01T09:00:00"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.payload["success"], false);
+        let out = list.call(&ctx(), json!({})).await.unwrap();
+        assert_eq!(out.payload["reminders"].as_array().unwrap().len(), 0);
+
+        // 繰り返しの過去日時は次回時刻（現在より後）へ補正して保存する。
+        let before = ZonedDateTime::now()
+            .strftime("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let out = add
+            .call(
+                &ctx(),
+                json!({"message": "毎朝", "trigger_at": "2000-01-01T09:00:00", "repeat_rule": "0 9 * * *"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.payload["success"], true);
+        let saved = out.payload["reminder"]["trigger_at"].as_str().unwrap();
+        assert!(
+            saved > before.as_str(),
+            "次回時刻へ補正されていない: {saved}"
+        );
+        assert!(saved.ends_with(" 09:00:00"), "{saved}");
+    }
+
     #[tokio::test]
     async fn add_channel_target_is_persisted() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addReminder");
 
-        // target=channel は保持。無効値は None（repo が "dm" 既定化）。
+        // target=channel は保持。無効値は None（repo が既定送信先へ・未設定なので "dm"）。
         let out = add
             .call(
                 &ctx(),
@@ -640,10 +709,51 @@ mod tests {
         assert_eq!(out.payload["reminder"]["target_type"], "dm");
     }
 
+    /// R17: target 省略時はユーザー設定の既定送信先（チャンネル）を保存する。明示 dm は DM のまま。
+    #[tokio::test]
+    async fn add_without_target_saves_user_default_channel() {
+        let db = seed_db();
+        // users 表は `Db::open` のマイグレーションが作る。
+        db.writer
+            .execute(|conn| {
+                conn.execute(
+                    "UPDATE users SET notify_target_type = 'channel', notify_target_id = 'chan-1' \
+                     WHERE id = 'userA'",
+                    [],
+                )
+                .map_err(yuuka_db::map_sqlite)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let tools = tools(db.db()).unwrap();
+        let add = find(&tools, "addReminder");
+
+        let out = add
+            .call(
+                &ctx(),
+                json!({"message": "x", "trigger_at": "2999-01-01 09:00:00"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.payload["reminder"]["target_type"], "channel");
+        assert_eq!(out.payload["reminder"]["target_id"], "chan-1");
+
+        let out = add
+            .call(
+                &ctx(),
+                json!({"message": "y", "trigger_at": "2999-01-01 09:00:00", "target": "dm"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.payload["reminder"]["target_type"], "dm");
+        assert!(out.payload["reminder"]["target_id"].is_null());
+    }
+
     #[tokio::test]
     async fn scope_isolation_across_users() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addReminder");
         let list = find(&tools, "listReminders");
 
@@ -658,5 +768,46 @@ mod tests {
         let ctx_b = ToolContext::new(BotId::system_default(), UserId::new("userB"));
         let out = list.call(&ctx_b, json!({})).await.unwrap();
         assert_eq!(out.payload["reminders"].as_array().unwrap().len(), 0);
+    }
+
+    /// 件数は全 Bot の合計で、未送信だけを数える。断るときは理由を返す（ツールのエラーにしない）。
+    #[tokio::test]
+    async fn add_is_refused_at_the_limit() {
+        let db = seed_db().with_limits(yuuka_core::Limits {
+            reminders: Some(1),
+            schedule_min_interval_minutes: 30,
+            ..Default::default()
+        });
+        db.exec(
+            "INSERT INTO bots (id, user_id, name) VALUES ('b1', 'userA', 'B'); \
+             INSERT INTO reminders (user_id, bot_id, message, trigger_at, status) VALUES \
+               ('userA', 'b1', 'done', '2020-01-01 09:00:00', 'sent'), \
+               ('userB', 'b1', 'other', '2999-01-01 09:00:00', 'pending');",
+        );
+        let tools = tools(db.db()).unwrap();
+        let add = find(&tools, "addReminder");
+        let call = |ctx: ToolContext, rule: Option<&str>| {
+            let mut args = json!({"message": "m", "trigger_at": "2999-01-01 09:00:00"});
+            if let Some(rule) = rule {
+                args["repeat_rule"] = json!(rule);
+            }
+            async move { add.call(&ctx, args).await.unwrap().payload }
+        };
+
+        let out = call(ctx(), Some("*/5 * * * *")).await;
+        assert_eq!(out["success"], false);
+        assert!(out["message"].as_str().unwrap().contains("30 分"), "{out}");
+
+        // 送信済みと他人の分は数えない。
+        assert_eq!(call(ctx(), Some("0 9 * * *")).await["success"], true);
+
+        // 別の Bot からでも、合計で数える。
+        let other_bot = ToolContext::new(BotId::new("b1"), UserId::new("userA"));
+        let out = call(other_bot, None).await;
+        assert_eq!(out["success"], false);
+        assert!(
+            out["message"].as_str().unwrap().contains("1 件まで"),
+            "{out}"
+        );
     }
 }

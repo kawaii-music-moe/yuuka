@@ -25,14 +25,31 @@ async function copy() {
 }
 </script>
 
-<div class="form-group copy-field">
+<div class="copy-field plain-fields">
 	<label for={fieldId}>{label}</label>
 	<div class="copy-row">
-		<input id={fieldId} type="text" readonly value={value} class="copy-input" />
-		<button type="button" class="btn btn-secondary" onclick={copy}>
-			{copied ? "コピー済み" : "コピー"}
-		</button>
-		<a class="btn btn-primary" href={value} target="_blank" rel="noopener">開く</a>
+		<div class="input-wrap copy-input-wrap">
+			<input id={fieldId} type="text" readonly value={value} class="copy-input" />
+			<button
+				type="button"
+				class="inline-button"
+				onclick={copy}
+				aria-label={copied ? "コピー済み" : "コピー"}
+				title={copied ? "コピー済み" : "コピー"}
+			>
+				<span class="material-symbols-outlined" aria-hidden="true">{copied ? "check" : "content_copy"}</span>
+			</button>
+		</div>
+		<a
+			class="icon-action"
+			href={value}
+			target="_blank"
+			rel="noopener"
+			aria-label="開く"
+			title="開く"
+		>
+			<span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+		</a>
 	</div>
 	{#if sub}
 		<span class="field-sub">{sub}</span>
@@ -40,18 +57,23 @@ async function copy() {
 </div>
 
 <style>
+	.copy-field label {
+		font-size: 0.9rem;
+		color: var(--text-primary);
+	}
 	.copy-field {
-		margin-bottom: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
 	}
 	.copy-row {
 		display: flex;
-		gap: 12px;
+		gap: 4px;
+	}
+	.copy-input-wrap {
+		margin-right: 8px;
 	}
 	.copy-input {
-		flex-grow: 1;
 		font-family: var(--font-family-mono);
-	}
-	.copy-row .btn {
-		white-space: nowrap;
 	}
 </style>

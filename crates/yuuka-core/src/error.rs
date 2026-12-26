@@ -27,7 +27,7 @@ pub enum ConfigError {
     #[error("config parse failed")]
     Parse {
         #[source]
-        source: serde_yaml::Error,
+        source: crate::config::YamlError,
     },
 
     #[error("required config field missing: {field}")]
@@ -58,6 +58,11 @@ pub enum DbError {
 
     #[error("database operation failed: {0}")]
     Operation(String),
+
+    /// 利用者ごとの上限（[`crate::Limits`]）に当たったため書き込まなかった。件数の確認を書き込みと
+    /// 同じトランザクションで行うため、この層から返す。メッセージは利用者へそのまま返してよい。
+    #[error("{0}")]
+    LimitReached(String),
 }
 
 impl DbError {
@@ -76,7 +81,7 @@ impl DbError {
     pub fn fatality(&self) -> Fatality {
         match self {
             DbError::Migration { .. } => Fatality::Fatal,
-            DbError::WriterGone => Fatality::Permanent,
+            DbError::WriterGone | DbError::LimitReached(_) => Fatality::Permanent,
             DbError::Busy | DbError::Operation(_) => Fatality::Transient,
         }
     }

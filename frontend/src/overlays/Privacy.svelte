@@ -1,146 +1,204 @@
 <script lang="ts">
-// プライバシーポリシー（旧 index.html #privacy-overlay）。公開ルート・API 不要。
+// プライバシーポリシーのテンプレート。公開ルート（未ログインで開ける）。
+// 保存するデータ・送信先・削除の範囲を変えたら、この文面も合わせて直す。
 
-import { Icon } from "$lib/components/ui";
-import { goto } from "$lib/router";
+import LegalPage from "./LegalPage.svelte";
 </script>
 
-<div class="overlay active">
-	<div class="usage-card">
-		<div class="login-header">
-			<div class="usage-title-row">
-				<div class="logo-icon-container">
-					<Icon name="security" class="usage-title-icon" />
-				</div>
-				<h1 class="usage-title">Privacy Policy</h1>
-			</div>
-			<p class="usage-subtitle">
-				Yuuka (Discord 秘書 Bot 兼 管理画面) プライバシーポリシー
-			</p>
-		</div>
-
-		<div class="usage-content">
-			<div class="usage-section">
-				<h3>1. 収集する情報</h3>
-				<p>本システムは、機能提供のために以下の情報を収集・利用します。</p>
-				<ul>
-					<li>
-						<strong>アカウント情報:</strong> Discord
-						ユーザーID、表示名、ログイン用パスワード（ハッシュ化して保存）。
-					</li>
-					<li>
-						<strong>AI設定情報:</strong> ユーザーが個別に登録した Google Gemini API キー。
-					</li>
-					<li>
-						<strong>外部サービス連携情報:</strong> Google Calendar API 連携のための OAuth
-						認証情報。
-					</li>
-					<li>
-						<strong>システム利用データ:</strong>
-						タスク、スケジュール、家計簿データ（レシート解析画像を含む）、および自動実行用プレイブック。
-					</li>
-				</ul>
-			</div>
-
-			<div class="usage-section">
-				<h3>2. 情報の利用目的</h3>
-				<p>収集した情報は、以下の目的でのみ使用します。</p>
-				<ul>
-					<li>本サービスにおけるログイン認証およびユーザー識別のため。</li>
-					<li>
-						Gemini API を利用した Discord 秘書 Bot
-						による応答およびレシート画像の解析処理のため。
-					</li>
-					<li>
-						Google カレンダーとのスケジュール同期、および Google Drive
-						へのバックアップ実行のため。
-					</li>
-					<li>登録されたプレイブックに基づいた自動ブラウジング等の実行のため。</li>
-				</ul>
-			</div>
-
-			<div class="usage-section">
-				<h3>3. データの安全管理</h3>
-				<ul>
-					<li>
-						Gemini API
-						キー、Discord Token、およびブラウザ自動実行用の外部サービスパスワードなどの機密情報は、暗号化（AES-256-GCM）を施した上でデータベースに保存されます。
-					</li>
-					<li>
-						データの漏洩、紛失、改ざんを防止するため、適切なセキュリティ対策を講じています。
-					</li>
-				</ul>
-			</div>
-
-			<div class="usage-section">
-				<h3>4. 第三者への開示・提供</h3>
-				<p>
-					本システムは、ユーザーの同意がある場合、または法令に基づく場合を除き、収集した個人情報を第三者に提供・開示することはありません。
-				</p>
-			</div>
-
-			<div class="usage-section">
-				<h3>5. 外部APIの利用</h3>
-				<p>
-					AI機能の処理にあたり、ユーザーが登録したAPIキーを使用して Google Gemini API
-					にリクエストを送信します。送信されたデータの取り扱いは、Googleのプライバシーポリシーに従います。
-				</p>
-			</div>
-
-			<div class="usage-section">
-				<h3>6. ポリシーの変更</h3>
-				<p>
-					管理者は、本ポリシーを必要に応じて変更することができます。変更後のポリシーは本画面に表示された時点から適用されます。
-				</p>
-			</div>
-		</div>
-
-		<div class="usage-footer">
-			<button
-				type="button"
-				class="btn btn-secondary usage-back-btn"
-				onclick={() => goto("/login")}>ログイン画面に戻る</button
-			>
-		</div>
+<LegalPage
+	icon="security"
+	title="Privacy Policy"
+	subtitle="Yuuka プライバシーポリシー"
+	path="/privacy"
+>
+	<div class="usage-section">
+		<h3>1. 保存する情報</h3>
+		<p>このサーバーは、使った機能に応じて次の情報を保存します。</p>
+		<ul>
+			<li>
+				<strong>アカウント:</strong>
+				ログインサービス（OIDC プロバイダー）の利用者識別子と表示名。Discord
+				を連携した場合は、Discord のユーザー
+				ID・表示名・アイコンの URL。パスワードは受け取らず、保存もしません。
+			</li>
+			<li>
+				<strong>会話:</strong>
+				アプリや Discord で Yuuka とやり取りしたメッセージと、保存された添付ファイル。Discord
+				サーバーで Bot に話しかけた内容は、アカウントを登録していない人のものも、Discord
+				のユーザー ID とともに保存します。
+			</li>
+			<li>
+				<strong>会話の記憶:</strong>
+				会話から取り出した、利用者についての短い文（好みや習慣など）。
+			</li>
+			<li>
+				<strong>利用者が記録した内容:</strong>
+				ToDo、予定、リマインダー、家計、連絡先、クリップボード、共有ノート、タイムライン（写真・動画・場所を含む）、1日の計画、定期実行の手順と結果、通知。
+			</li>
+			<li>
+				<strong>登録した認証情報:</strong>
+				Gemini API キー、Discord Bot のトークン、Google
+				連携のトークン、外部サイトのログイン情報、MCP サーバーや Webhook の認証情報。
+			</li>
+			<li>
+				<strong>Google アカウント（連携した場合）:</strong>
+				メールアドレス、表示名、画像の URL、同期するカレンダーの設定。
+			</li>
+			<li>
+				<strong>Gmail のメール（「メールの要約」を有効にした場合）:</strong>
+				有効にしたあとに届いたメールの差出人・宛先・件名・日時・本文の文字・添付ファイルの名前と、AI
+				による分類と要約。添付ファイルの中身は保存しません。Gmail のメールは読み取るだけで、変更や送信はしません。
+			</li>
+			<li>
+				<strong>自動操作ブラウザ:</strong>
+				Yuuka が操作するブラウザの Cookie・ログイン状態などのデータと、画面の画像。
+			</li>
+			<li>
+				<strong>声:</strong>
+				読み上げの声を作るために登録したサンプルから計算した、声の特徴のデータ。サンプルの音声そのものは保存しません。
+			</li>
+			<li>
+				<strong>端末:</strong>
+				端末の名前、最後に使った日時、通知を届けるための識別子。PWA
+				でプッシュ通知を登録した場合は、ブラウザが発行する通知の宛先（URL）と、通知を暗号化するための鍵。端末の位置情報は、利用者が許可した場合に返答のために使い、位置情報としては保存しません（返答に含めた場所は会話に残ります）。
+			</li>
+			<li>
+				<strong>操作の記録:</strong>
+				ログイン、連携、設定の変更、削除などの操作と日時。
+			</li>
+		</ul>
 	</div>
-</div>
 
-<style>
-	.usage-title-row {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 12px;
-		margin-bottom: 12px;
-	}
-	.logo-icon-container {
-		width: 48px;
-		height: 48px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		background-color: var(--surface-1dp);
-		border: 1px solid var(--border-matte);
-		border-radius: 50%;
-	}
-	.usage-title-row :global(.usage-title-icon) {
-		font-size: 24px;
-		color: var(--color-primary);
-	}
-	.usage-title {
-		font-size: 1.5rem;
-		margin: 0;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-	}
-	.usage-subtitle {
-		margin-bottom: 16px;
-	}
-	.usage-footer {
-		margin-top: 24px;
-		text-align: center;
-	}
-	.usage-back-btn {
-		min-width: 150px;
-	}
-</style>
+	<div class="usage-section">
+		<h3>2. 利用目的</h3>
+		<ul>
+			<li>ログインと利用者の識別</li>
+			<li>AI による返答、記録の読み取り・整理、通知、定期実行</li>
+			<li>利用者が連携した外部サービスとの同期とバックアップ</li>
+			<li>不正利用の防止、障害の調査</li>
+		</ul>
+	</div>
+
+	<div class="usage-section">
+		<h3>3. 外部への送信</h3>
+		<p>機能を使うときに、次の相手へ必要な情報を送ります。送った情報は、それぞれの提供者の方針に従って扱われます。</p>
+		<ul>
+			<li>
+				<strong>Google Gemini API:</strong>
+				会話、会話の記憶、ToDo・予定・家計・連絡先などの記録、画像や音声を、登録された API
+				キーで送ります。API
+				の契約によっては、送った内容が Google の製品の改善に使われ、人が確認することがあります。「メールの要約」を有効にした場合は、Gmail
+				のメールの差出人・宛先・件名・本文・添付ファイルの名前も送ります（除外したメールは、利用者が要約し直さない限り送りません）。
+			</li>
+			<li>
+				<strong>ログインサービス（OIDC プロバイダー）:</strong>
+				ログインに必要な情報。
+			</li>
+			<li>
+				<strong>Discord:</strong>
+				Bot の返答と通知（「メールの要約」を有効にした場合は、メールの要約を含みます）。
+			</li>
+			<li>
+				<strong>Google カレンダー・Google ドライブ（連携した場合）:</strong>
+				予定の同期と、利用者自身のドライブへのバックアップ（会話を含みます）。
+			</li>
+			<li>
+				<strong>Firebase Cloud Messaging（Android アプリを使う場合）:</strong>
+				端末を起こすための合図。通知の本文は含みません。
+			</li>
+			<li>
+				<strong>ブラウザのプッシュサービス（PWA でプッシュ通知を登録した場合）:</strong>
+				通知の宛先と、暗号化した通知（題名と本文）。使っているブラウザの提供元（Google、Apple、Mozilla、Microsoft
+				など）のサービスを通して届けます。内容は登録した端末でしか復号できませんが、提供元には、このサーバーの
+				URL と、通知を送った日時や大きさが伝わります。
+			</li>
+			<li>
+				<strong>天気・検索・ニュース:</strong>
+				地点（Open-Meteo）、検索した言葉（DuckDuckGo）、登録したニュースの配信元への接続。
+			</li>
+			<li>
+				<strong>利用者が使うサイトや MCP サーバー、通知先:</strong>
+				操作や連携に必要な内容。
+			</li>
+			<li>
+				<strong>画面の表示:</strong>
+				文字の表示に Google Fonts を使うため、利用者のブラウザが Google
+				に接続します。音声入力では、利用者のブラウザの提供元が音声を処理することがあります。
+			</li>
+		</ul>
+		<p>
+			このほか、利用者の同意がある場合と法令に基づく場合を除き、運営者は個人情報を第三者に提供しません。
+		</p>
+		<p>
+			Google の API から受け取った情報の利用と他のアプリへの転送は、<a
+				href="https://developers.google.com/terms/api-services-user-data-policy"
+				target="_blank"
+				rel="noopener noreferrer">Google API Services User Data Policy</a
+			>（Limited Use の要件を含む）に従います。Gmail
+			のメールは、利用者に要約と報告を届けるためだけに使い、広告には使いません。
+		</p>
+	</div>
+
+	<div class="usage-section">
+		<h3>4. 安全管理</h3>
+		<ul>
+			<li>
+				API キー、トークン、外部サイトのパスワードなどの認証情報は、暗号化（AES-256-GCM）して保存します。
+			</li>
+			<li>
+				会話や ToDo などの記録は、Yuuka
+				では暗号化せずに保存します。サーバーを管理する運営者は、技術的には内容を見ることができます。
+			</li>
+		</ul>
+	</div>
+
+	<div class="usage-section">
+		<h3>5. 保存期間と削除</h3>
+		<ul>
+			<li>
+				会話の記録に保存期限はありません。会話の記憶は、使われないまま時間がたつと自動で消えることがあります。
+			</li>
+			<li>
+				Gmail
+				から保存したメールと要約は、設定した日数（7〜365日、はじめは30日）が過ぎると自動で消えます。すぐに消すこともでき、Google
+				の連携を解除したときにも消えます。届いた通知の文面は、会話の記録と通知一覧に残ります。
+			</li>
+			<li>
+				ToDo や予定、会話の記憶などは、管理画面や会話から個別に削除できます。
+			</li>
+			<li>
+				プッシュ通知の登録は、PWA
+				の設定で受け取りをやめたとき、ログアウトしたとき、または登録が失効したあとに通知を送ろうとしたときに消えます。
+			</li>
+			<li>
+				アカウントは、管理画面の「アカウントの削除」から削除できます。アカウントの情報、会話の記録と添付ファイル、会話の記憶、登録した認証情報、ToDo・予定・家計・タイムラインなどの記録、自動操作ブラウザのデータ、プッシュ通知の登録、所有する
+				Bot が消えます。所有する Bot の会話の記録は、ほかの人の発言も含めて消えます。
+			</li>
+			<li>
+				アカウントを削除しても、操作の記録、自動操作ブラウザの画面の画像、ほかの人の
+				Bot での利用許可と設定は残ります。運営者が取ったサーバーのバックアップにも、そのバックアップが消されるまでデータが残ります。
+			</li>
+			<li>
+				アカウントを登録せずに Discord サーバーで Bot と話した人の発言は、Bot
+				の持ち主がアカウントを削除するまで残ります。残っている情報の削除を希望する場合は、運営者に連絡してください。
+			</li>
+			<li>
+				Google ドライブに作成したバックアップや、外部のサービスに送った情報は、それぞれのサービスで削除してください。
+			</li>
+		</ul>
+	</div>
+
+	<div class="usage-section">
+		<h3>6. 開示・訂正・削除などの請求</h3>
+		<p>
+			自分の情報の開示、訂正、利用の停止、削除を希望する場合は、下の連絡先から運営者に連絡してください。
+		</p>
+	</div>
+
+	<div class="usage-section">
+		<h3>7. ポリシーの変更</h3>
+		<p>
+			運営者は、本ポリシーを変更することがあります。変更後の内容は、この画面に表示した時点から適用します。
+		</p>
+	</div>
+</LegalPage>

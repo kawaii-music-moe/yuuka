@@ -7,8 +7,8 @@
 //! スコープ = コア CRUD（list/save/delete、name キーの upsert）＋定期実行スケジュール
 //! （schedules の CRUD/toggle）と実行履歴（runs）＋ cron 横断走査 [`cron`]（全ユーザーの有効
 //! スケジュール列挙・run 記録・last_run 更新）。cron 式の due 判定と `executePlaybook` 本体は
-//! croner と会話エンジンを持つ `yuuka-services` の `PlaybookScheduleService` が担う（本 crate は
-//! croner 非依存を保つ）。route 層の cron 式の妥当性検証は依然 deferred（後述の routes.rs 参照）。
+//! 会話エンジンを持つ `yuuka-services` の `PlaybookScheduleService` が担う（本 crate は
+//! 会話エンジン非依存を保つ）。route 層の cron 式の妥当性検証は `yuuka_core::cron_util::is_valid`（実行側と同じ parser）。
 
 pub mod cron;
 pub mod dto;
@@ -46,16 +46,15 @@ pub fn export_bindings(base_dir: &Path) -> Result<(), ts_rs::ExportError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-    use yuuka_core::{AuthError, BotId, UserId, UserScope};
-    use yuuka_types::{Role, SessionUser};
-    use yuuka_web::{AppState, AuthBackend, Db, WebConfig};
+    use yuuka_test_support::{FakeAuth, TestApp, TestDb, TestResponse};
+
+    use axum::http::StatusCode;
+
+    use yuuka_core::{BotId, UserId, UserScope};
+
+    use yuuka_web::test_support::{with_bot_query, TEST_BOT_ID};
+    use yuuka_web::{AppState, WebConfig};
 
     use crate::dto::{NewPlaybook, NewSchedule};
     use crate::repo::PlaybookRepo;
@@ -69,64 +68,14 @@ mod tests {
         }
     }
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    // V17__baseline.sql と同一スキーマ（schedules/runs は enabled 0/1・UNIQUE(user_id,
-    // playbook_name)・bot_id 列・FK CASCADE を含む）。
-    const PLAYBOOKS_DDL: &str = "CREATE TABLE playbooks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL DEFAULT 'system_default',
-        name TEXT NOT NULL,
-        title TEXT NOT NULL,
-        keywords TEXT DEFAULT '[]',
-        description TEXT DEFAULT '',
-        steps TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        UNIQUE(user_id, bot_id, name)
-    );
-    CREATE TABLE playbook_schedules (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL DEFAULT 'system_default',
-        playbook_name TEXT NOT NULL,
-        cron_expression TEXT NOT NULL,
-        description TEXT DEFAULT '',
-        enabled INTEGER NOT NULL DEFAULT 1,
-        last_run_at TEXT,
-        next_run_at TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        UNIQUE(user_id, playbook_name)
-    );
-    CREATE TABLE playbook_runs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        schedule_id INTEGER NOT NULL,
-        user_id TEXT NOT NULL,
-        playbook_name TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'running',
-        output TEXT DEFAULT '',
-        started_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        finished_at TEXT,
-        bot_id TEXT NOT NULL DEFAULT 'system_default'
-    );";
-
-    fn seed_db_with_path() -> (Db, std::path::PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_playbook_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed db");
-            conn.execute_batch(PLAYBOOKS_DDL).expect("create playbooks");
-        }
-        let db = Db::open(&path).expect("open db");
+    fn seed_db_with_path() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::migrated();
+        db.seed_users(&["u", "userA", "userB", "owner", "other", "intruder"]);
+        let path = db.path().to_path_buf();
         (db, path)
     }
 
-    fn seed_db() -> Db {
+    fn seed_db() -> TestDb {
         seed_db_with_path().0
     }
 
@@ -307,6 +256,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn enabling_or_retiming_counts_from_now() {
+        let db = seed_db();
+        let repo = PlaybookRepo::new(&db);
+        let user = scope("u");
+        repo.save(&user, new_playbook("daily", "Daily", vec![]))
+            .await
+            .unwrap();
+        let set_long_ago = "UPDATE playbook_schedules SET due_from = '2020-01-01 00:00:00'";
+        let saved = repo
+            .upsert_schedule(&user, new_schedule("daily", "0 8 * * *", true))
+            .await
+            .unwrap()
+            .unwrap();
+
+        // 時刻も有効・無効も変えない保存では、過ぎた予定を失わない。時刻を変えたら、変える前の予定を数えない。
+        for (cron, counts_from_now) in [("0 8 * * *", false), ("30 9 * * *", true)] {
+            db.exec(set_long_ago);
+            repo.upsert_schedule(&user, new_schedule("daily", cron, true))
+                .await
+                .unwrap();
+            assert_eq!(
+                due_from(&repo).await.as_str() > "2026",
+                counts_from_now,
+                "{cron}"
+            );
+        }
+        // 止めていた間の予定も数えない。
+        repo.toggle_schedule(&user, saved.id, false).await.unwrap();
+        db.exec(set_long_ago);
+        repo.toggle_schedule(&user, saved.id, true).await.unwrap();
+        assert!(due_from(&repo).await.as_str() > "2026");
+    }
+
+    async fn due_from(repo: &PlaybookRepo<'_>) -> String {
+        let cross = yuuka_core::CrossUserAccess::for_scheduled_task();
+        let mut schedules = repo.list_enabled_schedules(cross).await.unwrap();
+        schedules.remove(0).due_from
+    }
+
+    #[tokio::test]
     async fn list_schedules_is_user_scoped() {
         let db = seed_db();
         let repo = PlaybookRepo::new(&db);
@@ -373,7 +362,10 @@ mod tests {
         {
             let conn = rusqlite::Connection::open(&path).expect("open");
             conn.execute_batch(
-                "INSERT INTO playbook_runs (schedule_id, user_id, bot_id, playbook_name, status, output, started_at) \
+                "INSERT INTO playbook_schedules (id, user_id, bot_id, playbook_name, cron_expression) VALUES \
+                   (1, 'u', 'system_default', 'pb', '0 9 * * *'), \
+                   (2, 'u', 'system_default', 'other', '0 9 * * *');
+                 INSERT INTO playbook_runs (schedule_id, user_id, bot_id, playbook_name, status, output, started_at) \
                    VALUES (1, 'u', 'system_default', 'pb', 'success', 'ok1', '2026-07-01 10:00:00');
                  INSERT INTO playbook_runs (schedule_id, user_id, bot_id, playbook_name, status, output, started_at) \
                    VALUES (1, 'u', 'system_default', 'pb', 'failed', 'err', '2026-07-02 10:00:00');
@@ -395,67 +387,30 @@ mod tests {
         assert!(s1.iter().all(|r| r.schedule_id == 1));
     }
 
-    struct FakeAuth {
-        user: SessionUser,
-    }
-
-    #[async_trait]
-    impl AuthBackend for FakeAuth {
-        async fn session_user(&self, token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok((token == "good").then(|| self.user.clone()))
-        }
-        async fn desktop_user(&self, _token: &str) -> Result<Option<SessionUser>, AuthError> {
-            Ok(None)
-        }
-    }
-
-    fn app() -> axum::Router {
-        let auth = Arc::new(FakeAuth {
-            user: SessionUser {
-                discord_id: "u".to_owned(),
-                username: "u".to_owned(),
-                role: Role::User,
-            },
-        });
-        let state = AppState::new(auth, WebConfig::default(), seed_db());
-        super::routes().with_state(state)
+    async fn app() -> TestApp {
+        let auth = FakeAuth::default().into_backend();
+        let db = seed_db();
+        yuuka_web::test_support::seed_bot(&db, TEST_BOT_ID, "u").await;
+        let state = AppState::new(auth, WebConfig::default(), db.db());
+        TestApp::from_router(with_bot_query(
+            super::routes().with_state(state),
+            TEST_BOT_ID,
+        ))
+        .keep_db(db)
     }
 
     #[tokio::test]
     async fn route_save_then_list() {
-        let app = app();
+        let app = app().await;
         let save = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/playbooks/save")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"name":"hello","title":"Hi","keywords":["home"],"steps":"do it"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(save.status(), StatusCode::OK);
+            .post("/api/playbooks/save")
+            .json(r#"{"name":"hello","title":"Hi","keywords":["home"],"steps":"do it"}"#)
+            .await;
+        assert_eq!(save.status, StatusCode::OK);
 
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/playbooks")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(list.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let list = app.get("/api/playbooks").await;
+        assert_eq!(list.status, StatusCode::OK);
+        let j = list.json();
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["playbooks"][0]["name"], serde_json::json!("hello"));
         assert_eq!(j["playbooks"][0]["keywords"][0], serde_json::json!("home"));
@@ -466,51 +421,19 @@ mod tests {
         assert!(j["playbooks"][0]["created_at"].is_null());
     }
 
-    #[tokio::test]
-    async fn route_requires_auth() {
-        let resp = app()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/playbooks")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    }
-
     // ── 定期実行スケジュール / 実行履歴（route レベル） ──
 
-    async fn post_json(
-        app: &axum::Router,
-        uri: &str,
-        body: &'static str,
-    ) -> axum::response::Response {
-        app.clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
+    async fn post_json(app: &TestApp, uri: &str, body: &'static str) -> TestResponse {
+        app.post(uri).json(body).await
     }
 
-    async fn body_json(resp: axum::response::Response) -> serde_json::Value {
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+    async fn body_json(resp: TestResponse) -> serde_json::Value {
+        resp.json()
     }
 
     #[tokio::test]
     async fn route_schedule_save_list_toggle_delete() {
-        let app = app();
+        let app = app().await;
         // playbook を先に作らないと schedule save は 400（マクロが見つかりません）。
         let pb = post_json(
             &app,
@@ -518,7 +441,7 @@ mod tests {
             r#"{"name":"daily","title":"Daily","steps":"go"}"#,
         )
         .await;
-        assert_eq!(pb.status(), StatusCode::OK);
+        assert_eq!(pb.status, StatusCode::OK);
 
         // schedules/save 成功 → 200 + {success, message, schedule}。
         let save = post_json(
@@ -527,7 +450,7 @@ mod tests {
             r#"{"playbook_name":"daily","cron_expression":"0 8 * * *"}"#,
         )
         .await;
-        assert_eq!(save.status(), StatusCode::OK);
+        assert_eq!(save.status, StatusCode::OK);
         let sj = body_json(save).await;
         assert_eq!(sj["success"], serde_json::json!(true));
         assert_eq!(
@@ -541,18 +464,8 @@ mod tests {
         let id = sj["schedule"]["id"].as_i64().expect("id");
 
         // schedules 一覧に 1 件。
-        let list = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/playbooks/schedules")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(list.status(), StatusCode::OK);
+        let list = app.get("/api/playbooks/schedules").await;
+        assert_eq!(list.status, StatusCode::OK);
         let lj = body_json(list).await;
         assert_eq!(lj["schedules"].as_array().unwrap().len(), 1);
 
@@ -565,7 +478,7 @@ mod tests {
         )
         .await;
         assert_eq!(id, 1);
-        assert_eq!(toggle.status(), StatusCode::OK);
+        assert_eq!(toggle.status, StatusCode::OK);
         let tj = body_json(toggle).await;
         assert_eq!(
             tj["message"],
@@ -574,7 +487,7 @@ mod tests {
 
         // delete → 200 + 削除メッセージ。
         let del = post_json(&app, "/api/playbooks/schedules/delete", r#"{"id":1}"#).await;
-        assert_eq!(del.status(), StatusCode::OK);
+        assert_eq!(del.status, StatusCode::OK);
         let dj = body_json(del).await;
         assert_eq!(
             dj["message"],
@@ -584,14 +497,14 @@ mod tests {
 
     #[tokio::test]
     async fn route_schedule_save_missing_fields_400() {
-        let app = app();
+        let app = app().await;
         let resp = post_json(
             &app,
             "/api/playbooks/schedules/save",
             r#"{"playbook_name":"","cron_expression":""}"#,
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
         let j = body_json(resp).await;
         assert_eq!(j["success"], serde_json::json!(false));
         assert_eq!(
@@ -602,14 +515,14 @@ mod tests {
 
     #[tokio::test]
     async fn route_schedule_save_unknown_playbook_400() {
-        let app = app();
+        let app = app().await;
         let resp = post_json(
             &app,
             "/api/playbooks/schedules/save",
             r#"{"playbook_name":"ghost","cron_expression":"0 8 * * *"}"#,
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
         let j = body_json(resp).await;
         assert_eq!(
             j["message"],
@@ -618,38 +531,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn route_schedule_save_invalid_cron_400() {
+        // 5 フィールドでも実行時 parser が解釈できない式は保存させない（playbook 不在より先に判定）。
+        let app = app().await;
+        let resp = post_json(
+            &app,
+            "/api/playbooks/schedules/save",
+            r#"{"playbook_name":"ghost","cron_expression":"99 99 * * *"}"#,
+        )
+        .await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
+        let j = body_json(resp).await;
+        assert_eq!(j["message"], serde_json::json!("無効なcron式です。"));
+    }
+
+    #[tokio::test]
     async fn route_toggle_missing_id_400() {
-        let app = app();
+        let app = app().await;
         let resp = post_json(
             &app,
             "/api/playbooks/schedules/toggle",
             r#"{"enabled":true}"#,
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
         let j = body_json(resp).await;
         assert_eq!(j["message"], serde_json::json!("idは必須です。"));
     }
 
     #[tokio::test]
     async fn route_delete_missing_id_400() {
-        let app = app();
+        let app = app().await;
         let resp = post_json(&app, "/api/playbooks/schedules/delete", r#"{}"#).await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
         let j = body_json(resp).await;
         assert_eq!(j["message"], serde_json::json!("idは必須です。"));
     }
 
     #[tokio::test]
     async fn route_toggle_unknown_id_400() {
-        let app = app();
+        let app = app().await;
         let resp = post_json(
             &app,
             "/api/playbooks/schedules/toggle",
             r#"{"id":999,"enabled":true}"#,
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST);
         let j = body_json(resp).await;
         assert_eq!(
             j["message"],
@@ -659,20 +587,59 @@ mod tests {
 
     #[tokio::test]
     async fn route_runs_empty_ok() {
-        let app = app();
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/playbooks/runs")
-                    .header("cookie", "__Host-yuuka-session=good")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        let app = app().await;
+        let resp = app.get("/api/playbooks/runs").await;
+        assert_eq!(resp.status, StatusCode::OK);
         let j = body_json(resp).await;
         assert_eq!(j["success"], serde_json::json!(true));
         assert_eq!(j["runs"].as_array().unwrap().len(), 0);
+    }
+
+    /// 件数は新規だけ、最短間隔は新規か式を変えるときだけ見る（既存の行の編集は止めない）。
+    #[tokio::test]
+    async fn schedule_limits_apply_to_new_rows_and_changed_exprs() {
+        let db = seed_db();
+        let repo = PlaybookRepo::new(&db);
+        for name in ["a", "b"] {
+            repo.save(&scope("u"), new_playbook(name, name, vec![]))
+                .await
+                .unwrap();
+        }
+        // 上限を設定する前からある、毎分のスケジュール。
+        repo.upsert_schedule(&scope("u"), new_schedule("a", "* * * * *", true))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let db = db.with_limits(yuuka_core::Limits {
+            playbook_schedules: Some(1),
+            schedule_min_interval_minutes: 10,
+            ..Default::default()
+        });
+        let repo = PlaybookRepo::new(&db);
+        let refused = |r| matches!(r, Err(yuuka_core::DbError::LimitReached(_)));
+
+        // 式を変えない編集（無効化）は通る。
+        let kept = repo
+            .upsert_schedule(&scope("u"), new_schedule("a", "* * * * *", false))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!kept.enabled);
+        // 短い式への変更と、2 件目は断る。
+        assert!(refused(
+            repo.upsert_schedule(&scope("u"), new_schedule("a", "*/5 * * * *", true))
+                .await
+        ));
+        assert!(refused(
+            repo.upsert_schedule(&scope("u"), new_schedule("b", "0 9 * * *", true))
+                .await
+        ));
+        // 十分に長い式へは変えられる。
+        assert!(repo
+            .upsert_schedule(&scope("u"), new_schedule("a", "*/10 * * * *", true))
+            .await
+            .unwrap()
+            .is_some());
     }
 }

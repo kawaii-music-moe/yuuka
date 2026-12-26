@@ -3,7 +3,7 @@
 # 公開 URL（YUUKA_API_BASE）はビルド時に焼き込まれる（config.rs の option_env!）。
 # ここで未設定なら config.rs の既定 http://127.0.0.1:7854（ローカル backend）が使われる。
 # 本番ビルドは環境変数で上書きする:
-#   YUUKA_API_BASE=https://yuuka.kawaii-music.moe cargo build --release
+#   YUUKA_API_BASE=https://yuuka.example.com cargo build --release
 #
 # ローカル backend を別ポートで動かす場合だけ、下の env を有効化して上書きする。
 [env]

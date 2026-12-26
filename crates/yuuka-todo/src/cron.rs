@@ -8,7 +8,7 @@
 
 use rusqlite::{params, Row};
 use yuuka_core::{CrossUserAccess, DbError};
-use yuuka_db::map_sqlite;
+use yuuka_db::{execute_changed, map_sqlite, query_all};
 
 use crate::repo::TodoRepo;
 
@@ -20,6 +20,8 @@ pub struct DueTodo {
     pub bot_id: String,
     pub title: String,
     pub due_date: Option<String>,
+    /// 続けて期限通知の送信に失敗した回数。
+    pub remind_failures: i64,
 }
 
 /// 期日を過ぎた繰り返し（ルーチン）タスク（cron ルーチン生成用・内部列を持つ）。
@@ -36,7 +38,8 @@ pub struct OverdueRoutine {
 
 impl TodoRepo<'_> {
     /// 期限が `hours` 時間以内に迫った未通知の open ToDo を**全ユーザー横断**で返す
-    /// （現行 `listOpenTodosDueWithinAcrossUsers`）。
+    /// （現行 `listOpenTodosDueWithinAcrossUsers`）。通知の送信に失敗した分は、送り直す時刻
+    /// （[`TodoRepo::retry_due_reminder_later`]）まで返さない。
     ///
     /// # Errors
     /// クエリ失敗時 [`DbError`]。
@@ -48,19 +51,14 @@ impl TodoRepo<'_> {
         let window = format!("+{} hours", hours.max(0));
         self.read
             .read(move |conn| {
-                let sql = "SELECT id, user_id, bot_id, title, due_date FROM todos \
+                let sql = "SELECT id, user_id, bot_id, title, due_date, due_remind_failures \
+                     FROM todos \
                      WHERE status = 'open' AND due_reminded = 0 AND due_date IS NOT NULL \
                      AND datetime(due_date) <= datetime('now', 'localtime', ?1) \
+                     AND (due_remind_next_at IS NULL \
+                          OR due_remind_next_at <= datetime('now', 'localtime')) \
                      ORDER BY datetime(due_date) ASC";
-                let mut stmt = conn.prepare(sql).map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![window], row_to_due)
-                    .map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, sql, params![window], row_to_due)
             })
             .await
     }
@@ -76,6 +74,29 @@ impl TodoRepo<'_> {
                     "UPDATE todos SET due_reminded = 1, updated_at = datetime('now', 'localtime') \
                      WHERE id = ?1",
                     params![id],
+                )
+                .map_err(map_sqlite)?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// 期限通知の送信の失敗を数え、`at`（DB 形式）まで送り直さない。
+    ///
+    /// # Errors
+    /// 更新失敗時 [`DbError`]。
+    pub async fn retry_due_reminder_later(
+        &self,
+        _cron: CrossUserAccess,
+        id: i64,
+        at: String,
+    ) -> Result<(), DbError> {
+        self.writer
+            .execute(move |conn| {
+                conn.execute(
+                    "UPDATE todos SET due_remind_failures = due_remind_failures + 1, \
+                       due_remind_next_at = ?2 WHERE id = ?1",
+                    params![id, at],
                 )
                 .map_err(map_sqlite)?;
                 Ok(())
@@ -99,13 +120,7 @@ impl TodoRepo<'_> {
                      WHERE repeat_rule IS NOT NULL AND parent_id IS NULL AND due_date IS NOT NULL \
                      AND datetime(due_date) <= datetime('now', 'localtime') \
                      ORDER BY datetime(due_date) ASC";
-                let mut stmt = conn.prepare(sql).map_err(map_sqlite)?;
-                let rows = stmt.query_map([], row_to_routine).map_err(map_sqlite)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-                Ok(out)
+                query_all(conn, sql, [], row_to_routine)
             })
             .await
     }
@@ -124,15 +139,14 @@ impl TodoRepo<'_> {
     ) -> Result<bool, DbError> {
         self.writer
             .execute(move |conn| {
-                let n = conn
-                    .execute(
-                        "UPDATE todos SET due_date = ?1, status = 'open', progress = 0, \
-                         due_reminded = 0, repeat_count = ?2, \
+                execute_changed(
+                    conn,
+                    "UPDATE todos SET due_date = ?1, status = 'open', progress = 0, \
+                         due_reminded = 0, due_remind_failures = 0, due_remind_next_at = NULL, \
+                         repeat_count = ?2, \
                          updated_at = datetime('now', 'localtime') WHERE id = ?3",
-                        params![next_due, next_count, id],
-                    )
-                    .map_err(map_sqlite)?;
-                Ok(n > 0)
+                    params![next_due, next_count, id],
+                )
             })
             .await
     }
@@ -163,6 +177,7 @@ fn row_to_due(row: &Row) -> rusqlite::Result<DueTodo> {
         bot_id: row.get("bot_id")?,
         title: row.get("title")?,
         due_date: row.get("due_date")?,
+        remind_failures: row.get("due_remind_failures")?,
     })
 }
 

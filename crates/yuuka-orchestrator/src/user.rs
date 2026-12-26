@@ -3,9 +3,9 @@
 //! 秘書経路の LLM 呼び出しは**発話ユーザー本人の Gemini キー**を使う（Node `getUserGenAI` → `users`
 //! テーブル）。キーは `system_settings` 由来のシステム鍵で AES-256-GCM 暗号化されている（P1-5）。
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::query_opt;
 use yuuka_web::Db;
 
 /// ユーザーの暗号化 Gemini 設定（Node `getUserGeminiConfig`）。3 列が揃っていれば復号可能。
@@ -34,15 +34,13 @@ pub async fn user_gemini(db: &Db, user_id: &str) -> Result<Option<UserGemini>, D
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            let row: Option<RawGeminiRow> = conn
-                .query_row(
-                    "SELECT gemini_api_key_encrypted, gemini_api_key_iv, gemini_api_key_tag, gemini_model \
-                     FROM users WHERE discord_id = ?1",
-                    params![user_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let row: Option<RawGeminiRow> = query_opt(
+                conn,
+                "SELECT gemini_api_key_encrypted, gemini_api_key_iv, gemini_api_key_tag, gemini_model \
+                     FROM users WHERE id = ?1",
+                params![user_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
             let Some((Some(encrypted), Some(iv), Some(tag), model)) = row else {
                 return Ok(None);
             };
@@ -50,7 +48,7 @@ pub async fn user_gemini(db: &Db, user_id: &str) -> Result<Option<UserGemini>, D
                 encrypted,
                 iv,
                 tag,
-                model: model.filter(|m| !m.is_empty()).unwrap_or_else(|| "gemini-3.1-flash-lite".to_owned()),
+                model: model.filter(|m| !m.is_empty()).unwrap_or_else(|| yuuka_gemini::LlmSettings::default().model),
             }))
         })
         .await
@@ -62,13 +60,12 @@ pub async fn rich_reply_enabled(db: &Db, user_id: &str) -> bool {
     let result = db
         .read
         .read(move |conn| {
-            conn.query_row(
-                "SELECT rich_reply_enabled FROM users WHERE discord_id = ?1",
+            query_opt(
+                conn,
+                "SELECT rich_reply_enabled FROM users WHERE id = ?1",
                 params![user_id],
                 |r| r.get::<_, i64>(0),
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await;
     match result {

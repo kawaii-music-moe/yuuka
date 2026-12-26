@@ -1,59 +1,69 @@
 <script lang="ts">
 // ─────────────────────────────────────────────────────────────────────────
-// Bot 統合管理オーバービュー（旧 app.js: fetchIntegratedOverview / wireIntegratedForms /
-// renderIntBots / renderIntCredentials / renderIntMcp / renderIntGoogle / closeIntMenus）。
+// 連携サービス（旧 Bot 統合管理。旧 app.js: fetchIntegratedOverview / wireIntegratedForms /
+// renderIntCredentials / renderIntMcp / renderIntGoogle）。
+// 外部サービス（Google / MCP / 認証情報）の登録と、各登録を使えるBotの切り替えを扱う。
+// 再構成（docs/design/settings-restructure.md）で、Bot の起動・停止は Bot一覧とダッシュボードへ、
+// 会話履歴のクリアは Bot設定 › 人格へ移した。
 //
 // 全面書換方針（§11.4 XSS）:
 //   - 旧 innerHTML テンプレートリテラル + data-int-* 属性 + 後付けリスナー →
 //     {#each} + onclick=/onchange= 直結。手動 intEsc() は撤去（Svelte 自動エスケープ）。
-//   - ⋮ メニューは openMenuId を単一 state で保持し、window クリックで閉じる（旧 closeIntMenus）。
-//   - 起動/停止/再起動後は少し待って overview を再取得（Discord 接続確立待ち）。
 //   - 許可トグルは overview を即時再取得せず楽観更新（旧 wireIntGrantChips の局所再描画）せず、
 //     ここではシンプルに toggle 成功後 overview を再取得する（正確性優先・少データ）。
 // ─────────────────────────────────────────────────────────────────────────
 
-import { ApiError } from "$lib/api/client";
-import {
-	credentialApi,
-	integratedApi,
-	mcpApi,
-	settingsApi,
-} from "$lib/api/services";
+import { credentialApi, integratedApi, mcpApi } from "$lib/api/services";
 import type {
 	IntegratedBotView,
 	IntegratedCredentialView,
 	IntegratedGoogleAccountView,
 	IntegratedMcpServerView,
+	McpServerView,
 } from "$lib/api/types";
-import type { ChipStatus } from "$lib/components/ui";
-import { Button, confirmDialog, Icon, StatusChip } from "$lib/components/ui";
+import { componentAsyncState } from "$lib/componentAsyncState";
+import {
+	Button,
+	Checkbox,
+	confirmDialog,
+	Icon,
+	SecretInput,
+	Select,
+} from "$lib/components/ui";
+import { googleEnabled, googleGrantBody } from "$lib/googleAssign";
+import { startGoogleOAuth } from "$lib/googleOAuth";
 import { INTEGRATED_SECTIONS } from "$lib/managementSections";
 import { isAdmin } from "$lib/stores/session";
-import { pushToast } from "$lib/stores/toast";
-import McpDashboardModal from "../routes/mcp/McpDashboardModal.svelte";
+import { pushToast, toastError } from "$lib/stores/toast";
+import { replaceQueryWithout } from "$lib/urlQuery";
+import DiscordLinkCard from "./integrated/DiscordLinkCard.svelte";
 import IntCalendarsModal from "./integrated/IntCalendarsModal.svelte";
+import IntCard from "./integrated/IntCard.svelte";
 import IntGrantChips from "./integrated/IntGrantChips.svelte";
+import LinkedAccountRow from "./integrated/LinkedAccountRow.svelte";
+import McpServerCard from "./integrated/McpServerCard.svelte";
 import ManagementOverlayShell from "./ManagementOverlayShell.svelte";
 
 let bots = $state<IntegratedBotView[]>([]);
 let mcpServers = $state<IntegratedMcpServerView[]>([]);
 let credentials = $state<IntegratedCredentialView[]>([]);
 let googleAccounts = $state<IntegratedGoogleAccountView[]>([]);
-let loading = $state(false);
 
-// dashboard 提供有無キャッシュ（serverId → available）
-let dashAvailable = $state<Record<number, boolean>>({});
-
-// ⋮ メニュー開閉（単一のみ開く）
-let openMenuId = $state<string | null>(null);
+// MCP の詳細（認証の状態・画面付きツール）。overview には無いので mcpApi.list で引く（serverId → view）。
+let mcpDetails = $state<Record<number, McpServerView>>({});
 
 // カレンダーモーダル
 let calOpen = $state(false);
 let calAccount = $state<IntegratedGoogleAccountView | null>(null);
 
-// MCP ダッシュボードモーダル
-let dashOpen = $state(false);
-let dashServer = $state<{ id: number; name: string } | null>(null);
+// MCP Apps（ツールの画面）モーダル
+let appOpen = $state(false);
+let appTarget = $state<{
+	serverId: number;
+	serverName: string;
+	tool: string;
+	requiresConfirmation: boolean;
+} | null>(null);
 
 // 認証情報フォーム
 let credService = $state("");
@@ -67,98 +77,87 @@ let mcpEndpoint = $state("");
 let mcpAuth = $state("");
 let mcpConfirm = $state(true);
 let mcpScope = $state<"user" | "system">("user");
-
-function reportError(e: unknown) {
-	pushToast(
-		e instanceof ApiError ? e.message : "エラーが発生しました",
-		"error",
-	);
-}
+const MCP_SCOPE_OPTIONS: { value: "user" | "system"; label: string }[] = [
+	{ value: "user", label: "ユーザーレベル（自分のみ）" },
+	{ value: "system", label: "システムレベル（全ユーザー）" },
+];
 
 // ── オーバービュー取得（旧 fetchIntegratedOverview） ──
+// 許可を続けて切り替えると取り直しが重なるので、最後に取った結果だけを反映する。
+const overviewRequest = componentAsyncState();
+const mcpDetailsRequest = componentAsyncState();
+
 async function loadOverview() {
-	loading = true;
-	try {
-		const data = await integratedApi.overview();
-		bots = data.bots ?? [];
-		mcpServers = data.mcpServers ?? [];
-		credentials = data.credentials ?? [];
-		googleAccounts = data.googleAccounts ?? [];
-		void probeDashboards();
-	} catch (e) {
-		reportError(e);
-	} finally {
-		loading = false;
-	}
+	await overviewRequest.run(
+		() => integratedApi.overview(),
+		(data) => {
+			bots = data.bots ?? [];
+			mcpServers = data.mcpServers ?? [];
+			credentials = data.credentials ?? [];
+			googleAccounts = data.googleAccounts ?? [];
+			void loadMcpDetails();
+		},
+		(e) => toastError(e),
+	);
 }
 
-// dashboard 提供有無を各 MCP サーバについて判定（旧 fire-and-forget probe）。
-// overview には含まれないため mcpApi.dashboardStatus を個別に叩く。
-async function probeDashboards() {
-	const next: Record<number, boolean> = {};
-	await Promise.all(
-		mcpServers.map(async (s) => {
-			try {
-				const r = await mcpApi.dashboardStatus(s.id);
-				next[s.id] = r.available === true;
-			} catch {
-				next[s.id] = false;
-			}
-		}),
+// MCP の詳細（認証の状態・画面付きツール）を取得する。失敗しても一覧は overview で出せる。
+async function loadMcpDetails() {
+	await mcpDetailsRequest.run(
+		() => mcpApi.list(),
+		(res) => {
+			const next: Record<number, McpServerView> = {};
+			for (const s of res.servers ?? []) next[s.id] = s;
+			mcpDetails = next;
+		},
+		() => {
+			mcpDetails = {};
+		},
 	);
-	dashAvailable = next;
 }
+
+// OAuth の認可から戻ってきたとき（/integrated/mcp?mcp_oauth=...）に結果を知らせ、クエリを消す。
+$effect(() => {
+	const params = new URLSearchParams(window.location.search);
+	const result = params.get("mcp_oauth");
+	if (!result) return;
+	const message = params.get("message") ?? "";
+	pushToast(
+		message ||
+			(result === "success" ? "認可が完了しました。" : "認可に失敗しました。"),
+		result === "success" ? "success" : "error",
+	);
+	replaceQueryWithout(params, ["mcp_oauth", "message"]);
+});
+
+// Google の認可から戻ってきたとき（/integrated/accounts?oauth=...&msg=...）に結果を知らせ、クエリを消す。
+const GOOGLE_OAUTH_ERRORS: Record<string, string> = {
+	already_linked:
+		"Google アカウントは 1 つだけ連携できます。別のアカウントにするには、いまの連携を解除してください。",
+	gmail_not_granted:
+		"Google アカウントは連携しましたが、Gmail の読み取りが許可されていません。メールの要約を使うには、もう一度許可してください。",
+};
+$effect(() => {
+	const params = new URLSearchParams(window.location.search);
+	const result = params.get("oauth");
+	if (!result) return;
+	const msg = params.get("msg") ?? "";
+	pushToast(
+		result === "success"
+			? msg === "gmail"
+				? "Gmail の読み取りを許可しました。Bot設定の「メールの要約」から有効にできます。"
+				: "Google アカウントを連携しました。"
+			: (GOOGLE_OAUTH_ERRORS[msg] ??
+					"Google アカウントを連携できませんでした。"),
+		result === "success" ? "success" : "error",
+	);
+	replaceQueryWithout(params, ["oauth", "msg"]);
+});
 
 // 初回・再表示時に取得。
 $effect(() => {
 	void loadOverview();
 });
-
-// ── Bot 起動/停止/再起動（旧 intBotAction） ──
-async function botAction(action: "start" | "stop" | "restart", botId: string) {
-	openMenuId = null;
-	try {
-		if (action === "start") await integratedApi.startBot(botId);
-		else if (action === "stop") await integratedApi.stopBot(botId);
-		else await integratedApi.restartBot(botId);
-	} catch (e) {
-		reportError(e);
-	}
-	// stop は即時反映、start/restart は接続確立を待って少し遅らせて再取得。
-	setTimeout(loadOverview, action === "stop" ? 300 : 1500);
-}
-
-// ── 会話履歴クリア（旧 intClearHistory） ──
-async function clearHistory(botId: string) {
-	openMenuId = null;
-	const ok = await confirmDialog({
-		message:
-			"このBotとの会話履歴をクリアしますか？\n次のメッセージから新しい会話になります（永続ログは保持され、検索・監査では引き続き利用できます）。",
-		danger: true,
-		confirmLabel: "クリア",
-	});
-	if (!ok) return;
-	try {
-		await integratedApi.clearHistory(botId);
-		pushToast("会話履歴をクリアしました。", "success");
-	} catch (e) {
-		reportError(e);
-	}
-}
-
-function toggleMenu(botId: string) {
-	openMenuId = openMenuId === botId ? null : botId;
-}
-
-// ── Bot の状態チップ（旧 renderIntBots のバッジ分岐） ──
-function botChip(b: IntegratedBotView): { status: ChipStatus; label: string } {
-	if (b.suspended) return { status: "stopped", label: "停止中(管理者)" };
-	if (b.connected) return { status: "running", label: "稼働中" };
-	if (b.running) return { status: "pending", label: "接続中…" };
-	if (!b.has_token && !b.is_system_default)
-		return { status: "unset", label: "トークン未設定" };
-	return { status: "unset", label: "停止" };
-}
 
 // ── 許可トグル（credential / mcp） ──
 async function toggleCred(
@@ -170,7 +169,7 @@ async function toggleCred(
 		await integratedApi.grantCredential({ botId, serviceName, granted });
 		await loadOverview();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 		await loadOverview();
 	}
 }
@@ -179,7 +178,7 @@ async function toggleMcp(botId: string, serverId: number, granted: boolean) {
 		await integratedApi.grantMcp({ botId, serverId, granted });
 		await loadOverview();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 		await loadOverview();
 	}
 }
@@ -212,7 +211,7 @@ async function deleteCredential(serviceName: string) {
 		await credentialApi.delete(serviceName);
 		await loadOverview();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
@@ -235,17 +234,27 @@ async function submitCredential(e: SubmitEvent) {
 		credUrl = "";
 		await loadOverview();
 	} catch (err) {
-		reportError(err);
+		toastError(err);
 	}
 }
 
-// ── MCP 操作（toggle/delete/dashboard） ──
+// ── MCP 操作（Tool 再取得/toggle/delete/dashboard） ──
+// Tool 再取得は旧 Bot設定 › MCPサーバータブから移した（登録済みサーバーの操作はここに集約）。
+async function refreshMcpTools(server: IntegratedMcpServerView) {
+	try {
+		const res = await mcpApi.refresh(server.id);
+		pushToast(res.message || "Tool一覧を更新しました。", "success");
+		await loadOverview();
+	} catch (e) {
+		toastError(e);
+	}
+}
 async function toggleMcpServer(server: IntegratedMcpServerView) {
 	try {
 		await mcpApi.toggle({ id: server.id, enabled: !server.enabled });
 		await loadOverview();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 async function deleteMcpServer(server: IntegratedMcpServerView) {
@@ -259,12 +268,56 @@ async function deleteMcpServer(server: IntegratedMcpServerView) {
 		await mcpApi.delete(server.id);
 		await loadOverview();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
-function openDashboard(server: IntegratedMcpServerView) {
-	dashServer = { id: server.id, name: server.name };
-	dashOpen = true;
+
+// MCP Apps のモーダル。公式 SDK（AppBridge・zod）を含み大きいので、初めて開くときに読み込む。
+let McpAppModal = $state<
+	typeof import("../routes/mcp/McpAppModal.svelte").default | null
+>(null);
+
+// MCP Apps：ツールの画面を開く。
+async function openApp(server: IntegratedMcpServerView, tool: string) {
+	try {
+		McpAppModal ??= (await import("../routes/mcp/McpAppModal.svelte")).default;
+	} catch (e) {
+		toastError(e);
+		return;
+	}
+	appTarget = {
+		serverId: server.id,
+		serverName: server.name,
+		tool,
+		requiresConfirmation: mcpDetails[server.id]?.requires_confirmation ?? true,
+	};
+	appOpen = true;
+}
+
+// ── OAuth 2.1 認可 ──
+// 認可 URL へ画面ごと遷移する。認可サーバーから戻ると /integrated/mcp に結果付きで戻ってくる。
+async function startOAuth(server: IntegratedMcpServerView) {
+	try {
+		const res = await mcpApi.oauthStart(server.id);
+		window.location.assign(res.authorizationUrl);
+	} catch (e) {
+		toastError(e);
+	}
+}
+async function disconnectOAuth(server: IntegratedMcpServerView) {
+	const ok = await confirmDialog({
+		message: "このMCPサーバーの OAuth 認可を解除しますか？",
+		danger: true,
+		confirmLabel: "解除",
+	});
+	if (!ok) return;
+	try {
+		await mcpApi.oauthDisconnect(server.id);
+		pushToast("OAuth の認可を解除しました。", "success");
+		await loadOverview();
+	} catch (e) {
+		toastError(e);
+	}
 }
 
 // ── MCP 登録フォーム（旧 int-mcp-form） ──
@@ -286,7 +339,7 @@ async function submitMcp(e: SubmitEvent) {
 		mcpScope = "user";
 		await loadOverview();
 	} catch (err) {
-		reportError(err);
+		toastError(err);
 	}
 }
 
@@ -296,7 +349,7 @@ async function setPrimary(accountId: number) {
 		await integratedApi.setPrimaryGoogleAccount(accountId);
 		await loadOverview();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 async function deleteGoogle(accountId: number) {
@@ -310,7 +363,7 @@ async function deleteGoogle(accountId: number) {
 		await integratedApi.deleteGoogleAccount(accountId);
 		await loadOverview();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 function openCalendars(acct: IntegratedGoogleAccountView) {
@@ -326,145 +379,42 @@ async function saveCalendars(payload: {
 		calOpen = false;
 		await loadOverview();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
-// Bot 別 使用 Google アカウント割当（primary / none / account）。
-const ownedBots = $derived(bots.filter((b) => !b.is_system_default));
-function assignValue(b: IntegratedBotView): string {
-	const gs = b.google_setting;
-	return gs === "primary" || gs === "none" ? String(gs) : `acct:${gs}`;
-}
-async function onAssignChange(botId: string, value: string) {
+// Bot ごとに Google アカウントを使うかどうか（使う＝primary / 使わない＝none）。
+// overview はシステム Bot を含まない（案内役のため・issue #143）ので、bots はすべて所有 Bot。
+const ownedBots = $derived(bots);
+async function onAssignChange(botId: string, enabled: boolean) {
 	try {
-		let body:
-			| { botId: string; mode: "primary" }
-			| { botId: string; mode: "none" }
-			| { botId: string; mode: "account"; accountId: number };
-		if (value === "primary") body = { botId, mode: "primary" };
-		else if (value === "none") body = { botId, mode: "none" };
-		else body = { botId, mode: "account", accountId: Number(value.slice(5)) };
-		await integratedApi.grantGoogle(body);
+		await integratedApi.grantGoogle(googleGrantBody(botId, enabled));
 		await loadOverview();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
-// Google 連携開始（旧 int-google-connect → OAuth URL へ遷移）。
-async function connectGoogle() {
-	try {
-		const r = await settingsApi.googleOAuthUrl();
-		if (r.url) window.location.href = r.url;
-	} catch (e) {
-		reportError(e);
-	}
+// Google 連携の開始と、切れた連携のやり直し（旧 int-google-connect → OAuth URL へ遷移）。
+// Gmail を許可済みのアカウントなら、やり直しでもサーバーが Gmail の許可を求める。
+function connectGoogle() {
+	void startGoogleOAuth();
 }
 </script>
 
-<svelte:window onclick={() => (openMenuId = null)} />
-
 <ManagementOverlayShell
 	id="integrated-overlay"
-	title="Bot統合管理"
+	title="連携サービス"
 	base="/integrated"
 	sections={INTEGRATED_SECTIONS}
 >
 	{#snippet children(section)}
 <section id="tab-integrated" class="tab-view">
-	{#if section === "health"}
-		<div class="int-refresh-row">
-			<Button variant="secondary" small onclick={loadOverview}>
-				<Icon name="refresh" size={16} /> 更新
-			</Button>
-		</div>
-		<div class="int-bots-list">
-			{#each bots as b (b.id)}
-				{@const chip = botChip(b)}
-				<div class="glass int-bot-row">
-					<div class="int-bot-info">
-						<Icon
-							name={b.is_system_default ? "shield_person" : "smart_toy"}
-							class="int-bot-icon"
-						/>
-						<div class="int-bot-meta">
-							<div class="int-bot-name">
-								{b.name}
-								{#if b.is_system_default}<span class="int-bot-sub">(共有秘書)</span
-									>{/if}
-							</div>
-							<div class="int-bot-detail">
-								{b.preset}・{b.discord_username || b.id}
-							</div>
-						</div>
-					</div>
-					<div class="int-bot-actions">
-						<StatusChip status={chip.status} label={chip.label} />
-						{#if !b.is_system_default}
-							{#if b.suspended || !b.has_token}
-								<Button variant="secondary" small disabled
-									>{b.running ? "停止" : "起動"}</Button
-								>
-							{:else if b.running}
-								<Button variant="secondary" small onclick={() => botAction("stop", b.id)}
-									>停止</Button
-								>
-							{:else}
-								<Button variant="secondary" small onclick={() => botAction("start", b.id)}
-									>起動</Button
-								>
-							{/if}
-						{/if}
-						<div class="int-menu-wrap">
-							<button
-								type="button"
-								class="int-menu-toggle"
-								title="その他の操作"
-								aria-label="その他の操作"
-								onclick={(e) => {
-									e.stopPropagation();
-									toggleMenu(b.id);
-								}}>⋮</button
-							>
-							{#if openMenuId === b.id}
-								<div class="int-action-menu open" role="menu">
-									{#if !b.is_system_default}
-										<button
-											type="button"
-											class="int-menu-item"
-											disabled={b.suspended || !b.has_token}
-											onclick={(e) => {
-												e.stopPropagation();
-												botAction("restart", b.id);
-											}}>再起動</button
-										>
-									{/if}
-									<button
-										type="button"
-										class="int-menu-item int-menu-danger"
-										title="このBotとの自分の会話履歴をクリア（Redisキャッシュ削除＋境界記録。永続ログは保持）"
-										onclick={(e) => {
-											e.stopPropagation();
-											clearHistory(b.id);
-										}}>会話履歴をクリア</button
-									>
-								</div>
-							{/if}
-						</div>
-					</div>
-				</div>
-			{/each}
-		</div>
-	{/if}
 
 	<!-- Credentials -->
 	{#if section === "credentials"}
 		<div class="expense-actions-columns int-cols">
 			<div class="action-column">
-				<p class="description-text int-col-note">
-					新規登録（暗号化保存）。登録後、下の一覧で使わせるBotを許可してください。
-				</p>
 				<form class="int-form" onsubmit={submitCredential}>
 					<div class="form-group">
 						<label for="int-cred-service">サービス名 *</label>
@@ -489,13 +439,7 @@ async function connectGoogle() {
 					</div>
 					<div class="form-group">
 						<label for="int-cred-password">パスワード *</label>
-						<input
-							type="password"
-							id="int-cred-password"
-							bind:value={credPassword}
-							required
-							autocomplete="new-password"
-						/>
+						<SecretInput id="int-cred-password" bind:value={credPassword} required />
 					</div>
 					<div class="form-group">
 						<label for="int-cred-url">ログインURL（任意）</label>
@@ -510,14 +454,13 @@ async function connectGoogle() {
 				</form>
 			</div>
 			<div class="action-column">
-				<p class="description-text int-col-note">登録済み（Bot別の利用許可）</p>
 				<div class="int-list">
 					{#if credentials.length === 0}
 						<p class="description-text">未登録です。</p>
 					{:else}
 						{#each credentials as c (c.service_name)}
-							<div class="glass int-card">
-								<div class="int-card-head">
+							<IntCard>
+								{#snippet head()}
 									<div>
 										<strong>{c.service_name}</strong>
 										<span class="int-card-sub">{c.username}</span>
@@ -527,14 +470,14 @@ async function connectGoogle() {
 										small
 										onclick={() => deleteCredential(c.service_name)}>削除</Button
 									>
-								</div>
+								{/snippet}
 								<IntGrantChips
 									{bots}
 									grantedIds={credGrantedIds(c.service_name)}
 									ontoggle={(botId, granted) =>
 										toggleCred(botId, c.service_name, granted)}
 								/>
-							</div>
+							</IntCard>
 						{/each}
 					{/if}
 				</div>
@@ -546,9 +489,6 @@ async function connectGoogle() {
 	{#if section === "mcp"}
 		<div class="expense-actions-columns int-cols">
 			<div class="action-column">
-				<p class="description-text int-col-note">
-					外部MCPサーバーを登録。登録後、使わせるBotを許可してください。
-				</p>
 				<form class="int-form" onsubmit={submitMcp}>
 					<div class="form-group">
 						<label for="int-mcp-name">名前 *</label>
@@ -567,11 +507,9 @@ async function connectGoogle() {
 					</div>
 					<div class="form-group">
 						<label for="int-mcp-auth">認証情報（Bearerトークン等・任意）</label>
-						<input
-							type="password"
+						<SecretInput
 							id="int-mcp-auth"
 							bind:value={mcpAuth}
-							autocomplete="new-password"
 							placeholder="登録後は表示されません"
 						/>
 					</div>
@@ -584,51 +522,35 @@ async function connectGoogle() {
 					{#if $isAdmin}
 						<div class="form-group">
 							<label for="int-mcp-scope">登録スコープ (Adminのみ)</label>
-							<select id="int-mcp-scope" bind:value={mcpScope}>
-								<option value="user">ユーザーレベル（自分のみ）</option>
-								<option value="system">システムレベル（全ユーザー）</option>
-							</select>
+							<Select
+								id="int-mcp-scope"
+								options={MCP_SCOPE_OPTIONS}
+								bind:value={mcpScope}
+							/>
 						</div>
 					{/if}
 					<Button variant="primary" type="submit" block>MCPサーバーを登録</Button>
 				</form>
 			</div>
 			<div class="action-column">
-				<p class="description-text int-col-note">登録済み（Bot別の利用許可）</p>
 				<div class="int-list">
 					{#if mcpServers.length === 0}
 						<p class="description-text">未登録です。</p>
 					{:else}
 						{#each mcpServers as s (s.id)}
-							<div class="glass int-card">
-								<div class="int-card-head">
-									<div class="int-mcp-info">
-										<strong>{s.name}</strong>
-										<span class="int-mcp-state" class:on={s.enabled}
-											>{s.enabled ? "有効" : "無効"}</span
-										>
-										<div class="int-mcp-url">{s.endpoint_url} ・ {s.tools} tools</div>
-									</div>
-									<div class="int-mcp-actions">
-										{#if dashAvailable[s.id]}
-											<Button variant="secondary" small onclick={() => openDashboard(s)}
-												>管理ページ</Button
-											>
-										{/if}
-										<Button variant="secondary" small onclick={() => toggleMcpServer(s)}
-											>{s.enabled ? "無効化" : "有効化"}</Button
-										>
-										<Button variant="secondary" small onclick={() => deleteMcpServer(s)}
-											>削除</Button
-										>
-									</div>
-								</div>
-								<IntGrantChips
-									{bots}
-									grantedIds={mcpGrantedIds(s.id)}
-									ontoggle={(botId, granted) => toggleMcp(botId, s.id, granted)}
-								/>
-							</div>
+							<McpServerCard
+								server={s}
+								detail={mcpDetails[s.id]}
+								{bots}
+								grantedIds={mcpGrantedIds(s.id)}
+								ongrant={(botId, granted) => toggleMcp(botId, s.id, granted)}
+								onauthorize={() => startOAuth(s)}
+								ondisconnect={() => disconnectOAuth(s)}
+								onrefresh={() => refreshMcpTools(s)}
+								ontoggle={() => toggleMcpServer(s)}
+								ondelete={() => deleteMcpServer(s)}
+								onopenapp={(tool) => openApp(s, tool)}
+							/>
 						{/each}
 					{/if}
 				</div>
@@ -636,174 +558,91 @@ async function connectGoogle() {
 		</div>
 	{/if}
 
-	<!-- Google accounts -->
-	{#if section === "google"}
+	<!-- 外部アカウント連携（Google / Discord） -->
+	{#if section === "accounts"}
+		<h3 class="int-account-heading">Google</h3>
 		<div class="int-google-body">
-			<Button variant="primary" onclick={connectGoogle}>
-				<Icon name="add" size={16} /> Googleアカウントを連携
-			</Button>
-			<p class="description-text int-col-note">
-				複数のGoogleアカウントを連携でき、Botごとに使うアカウントを選べます。バックアップはprimaryアカウントを使用します。
-			</p>
 			<div class="int-list">
+				{#each googleAccounts as a (a.id)}
+					<LinkedAccountRow
+						name={a.display_name}
+						sub={a.email || "(メール不明)"}
+						avatarUrl={a.picture_url}
+					>
+						{#snippet extra()}
+							{#if a.needs_reauth}
+								<span class="int-ga-sub warn">連携が切れています</span>
+							{:else}
+								<span class="int-ga-sub">同期対象: {a.calendars.length}件</span>
+							{/if}
+						{/snippet}
+						{#snippet actions()}
+							{#if a.needs_reauth}
+								<Button variant="primary" small onclick={connectGoogle}
+									>連携し直す</Button
+								>
+							{/if}
+							{#if !a.is_primary}
+								<!-- 1 人 1 アカウントになる前の連携が複数残っている場合だけ出る -->
+								<Button variant="secondary" small onclick={() => setPrimary(a.id)}
+									>primaryに</Button
+								>
+							{/if}
+							<Button variant="secondary" small onclick={() => openCalendars(a)}
+								>カレンダー</Button
+							>
+							<Button variant="secondary" small onclick={() => deleteGoogle(a.id)}
+								>連携を解除</Button
+							>
+						{/snippet}
+					</LinkedAccountRow>
+					{#if a.needs_reauth}
+						<p class="description-text">
+							連携し直すまで、カレンダーの同期・Google Drive へのバックアップ・メールの要約は止まります。同じ Google アカウントを選んで許可してください。
+						</p>
+					{/if}
+				{/each}
+				<!-- Google 連携は 1 人 1 アカウント。連携中なら追加ボタンは出さない。 -->
 				{#if googleAccounts.length === 0}
-					<p class="description-text">連携アカウントはありません。</p>
-				{:else}
-					{#each googleAccounts as a (a.id)}
-						<div class="glass int-ga-row">
-							<div>
-								<strong>{a.email || "(メール不明)"}</strong>
-								{#if a.is_primary}<span class="int-ga-primary">primary</span>{/if}
-								<div class="int-ga-sub">同期対象: {a.calendars.length}件</div>
-							</div>
-							<div class="int-ga-actions">
-								{#if !a.is_primary}
-									<Button variant="secondary" small onclick={() => setPrimary(a.id)}
-										>primaryに</Button
-									>
-								{/if}
-								<Button variant="secondary" small onclick={() => openCalendars(a)}
-									>カレンダー</Button
-								>
-								<Button variant="secondary" small onclick={() => deleteGoogle(a.id)}
-									>削除</Button
-								>
-							</div>
-						</div>
-					{/each}
+					<Button variant="secondary" block onclick={connectGoogle}>
+						<Icon name="add" size={16} /> Google アカウントを追加
+					</Button>
 				{/if}
 			</div>
 
-			<p class="description-text int-assign-heading"><strong>Bot別 使用アカウント</strong></p>
+			{#if googleAccounts.length > 0}
+			<p class="description-text int-assign-heading"><strong>各Botで Google アカウントを使う</strong></p>
 			<div class="int-assign-list">
 				{#if ownedBots.length === 0}
 					<p class="description-text">所有Botがありません。</p>
 				{:else}
 					{#each ownedBots as b (b.id)}
-						<div class="int-assign-row">
-							<span class="int-assign-name">{b.name}</span>
-							<select
-								class="int-assign-select"
-								value={assignValue(b)}
-								onchange={(e) =>
-									onAssignChange(b.id, (e.currentTarget as HTMLSelectElement).value)}
-							>
-								<option value="primary">（primaryを使用）</option>
-								<option value="none">連携なし</option>
-								{#each googleAccounts as a (a.id)}
-									<option value="acct:{a.id}">{a.email || `アカウント#${a.id}`}</option>
-								{/each}
-							</select>
-						</div>
+						<Checkbox
+							label={b.name}
+							checked={googleEnabled(b)}
+							onchange={(v) => onAssignChange(b.id, v)}
+						/>
 					{/each}
 				{/if}
 			</div>
+			{/if}
 		</div>
+
+		<h3 class="int-account-heading">Discord</h3>
+		<DiscordLinkCard />
 	{/if}
 </section>
 	{/snippet}
 </ManagementOverlayShell>
 
 <IntCalendarsModal bind:open={calOpen} account={calAccount} onsave={saveCalendars} />
-<McpDashboardModal bind:open={dashOpen} server={dashServer} />
+{#if McpAppModal}
+	<McpAppModal bind:open={appOpen} target={appTarget} />
+{/if}
 
 <style>
-	.int-refresh-row {
-		display: flex;
-		justify-content: flex-end;
-		margin-top: 12px;
-	}
-	.int-bots-list {
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-		margin-top: 12px;
-	}
-	.int-bot-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		padding: 12px 14px;
-		border-radius: 8px;
-	}
-	.int-bot-info {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		min-width: 0;
-	}
-	.int-bot-meta {
-		min-width: 0;
-	}
-	.int-bot-name {
-		font-weight: 600;
-	}
-	.int-bot-sub {
-		font-size: 0.7rem;
-		color: var(--color-zinc-muted, #a1a1aa);
-	}
-	.int-bot-detail {
-		font-size: 0.75rem;
-		color: var(--color-zinc-muted, #a1a1aa);
-	}
-	.int-bot-actions {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		flex-shrink: 0;
-	}
-	.int-menu-wrap {
-		position: relative;
-	}
-	.int-menu-toggle {
-		background: none;
-		border: 0;
-		color: var(--text-secondary, #a1a1aa);
-		cursor: pointer;
-		font-size: 1.1rem;
-		line-height: 1;
-		padding: 2px 6px;
-	}
-	.int-action-menu {
-		position: absolute;
-		right: 0;
-		top: 100%;
-		z-index: 20;
-		display: flex;
-		flex-direction: column;
-		min-width: 160px;
-		background: var(--surface-2dp, #27272a);
-		border: 1px solid var(--border-matte, #333);
-		border-radius: 8px;
-		padding: 4px;
-		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-	}
-	.int-menu-item {
-		background: none;
-		border: 0;
-		color: var(--text-high, #fff);
-		text-align: left;
-		padding: 8px 10px;
-		border-radius: 6px;
-		cursor: pointer;
-		font-size: 0.85rem;
-	}
-	.int-menu-item:hover:not(:disabled) {
-		background: var(--surface-1dp, rgba(255, 255, 255, 0.06));
-	}
-	.int-menu-item:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
-	}
-	.int-menu-danger {
-		color: #ef4444;
-	}
 	.int-cols {
 		margin-top: 12px;
-	}
-	.int-col-note {
-		margin-bottom: 8px;
 	}
 	.int-form {
 		display: flex;
@@ -817,39 +656,9 @@ async function connectGoogle() {
 		max-height: 520px;
 		overflow-y: auto;
 	}
-	.int-card {
-		padding: 12px 14px;
-		border-radius: 8px;
-	}
-	.int-card-head {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 8px;
-	}
 	.int-card-sub {
 		font-size: 0.78rem;
 		color: var(--color-zinc-muted, #a1a1aa);
-	}
-	.int-mcp-info {
-		min-width: 0;
-	}
-	.int-mcp-state {
-		font-size: 0.72rem;
-		color: #71717a;
-	}
-	.int-mcp-state.on {
-		color: #10b981;
-	}
-	.int-mcp-url {
-		font-size: 0.72rem;
-		color: var(--color-zinc-muted, #a1a1aa);
-		word-break: break-all;
-	}
-	.int-mcp-actions {
-		display: flex;
-		gap: 6px;
-		flex-shrink: 0;
 	}
 	.int-mono {
 		font-family: var(--font-family-mono);
@@ -866,28 +675,19 @@ async function connectGoogle() {
 	.int-cb-label {
 		margin: 0;
 	}
-	.int-google-body {
-		margin-top: 12px;
+	.int-account-heading {
+		margin: 20px 0 8px;
+		font-size: 0.95rem;
 	}
-	.int-ga-row {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 8px;
-		padding: 12px 14px;
-		border-radius: 8px;
-	}
-	.int-ga-primary {
-		font-size: 0.7rem;
-		color: #10b981;
+	.int-account-heading:first-child {
+		margin-top: 4px;
 	}
 	.int-ga-sub {
 		font-size: 0.72rem;
 		color: var(--color-zinc-muted, #a1a1aa);
 	}
-	.int-ga-actions {
-		display: flex;
-		gap: 6px;
+	.int-ga-sub.warn {
+		color: #f59e0b;
 	}
 	.int-assign-heading {
 		margin-top: 16px;
@@ -897,17 +697,5 @@ async function connectGoogle() {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
-	}
-	.int-assign-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 10px;
-	}
-	.int-assign-name {
-		font-size: 0.85rem;
-	}
-	.int-assign-select {
-		min-width: 200px;
 	}
 </style>

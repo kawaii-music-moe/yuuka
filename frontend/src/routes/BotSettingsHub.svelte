@@ -2,51 +2,76 @@
 // ─────────────────────────────────────────────────────────────────────────
 // BotSettingsHub — 設定ハブ（/bot/settings）。
 //
-// サイドバー2階層化に伴い、低頻度の設定系タブ（ペルソナ/Playbook/MCP/
-// 配信/Webhook/Discord/Bot基本設定/接続端末）の入口を縦並びリスト（罫線区切り）に集約する。
-// 各行は既存の /bot/<tab> へ遷移するだけで、遷移先ページ自体は不変。
-// 項目定義・プリセット別表示条件は $lib/botTabs が単一情報源
+// 設定系タブの入口をカテゴリ見出し付きの縦並びリスト（罫線区切り）にまとめる
+// （構成は docs/design/settings-restructure.md「Bot設定」）。各行は /bot/<tab> へ遷移するだけ。
+// カテゴリの並びはプリセットで変えず、プリセットで使えないカテゴリは出さない。
+// 項目定義・表示条件は $lib/botTabs が単一情報源
 // （BotShell のパンくず/アクティブ判定も同じ集合を参照する）。
 // ─────────────────────────────────────────────────────────────────────────
 
-import { botPreset, filterHubItems, type SettingsHubItem } from "$lib/botTabs";
+import { botAttributeApi } from "$lib/api/services";
+import { botPreset, hubGroups } from "$lib/botTabs";
+import { Icon } from "$lib/components/ui";
 import { navigateTo } from "$lib/router";
 import { activeBot } from "$lib/stores/activeBot";
+import { disabledTabs } from "$lib/stores/disabledTabs";
+import { isAdmin } from "$lib/stores/session";
+import {
+	type AssistantConfigResp,
+	isDefaultBot,
+	isSystemDefaultBot,
+} from "./config/configTypes";
 
-const items = $derived(filterHubItems(botPreset($activeBot)));
-type HubGroup = { category?: string; items: SettingsHubItem[] };
-const groups = $derived.by(() => {
-	const result: HubGroup[] = [];
-	const byCategory = new Map<string | undefined, HubGroup>();
-	for (const item of items) {
-		let group = byCategory.get(item.category);
-		if (!group) {
-			group = { category: item.category, items: [] };
-			byCategory.set(item.category, group);
-			result.push(group);
-		}
-		group.items.push(item);
-	}
-	return result;
+const groups = $derived(
+	hubGroups({
+		preset: botPreset($activeBot),
+		defaultBot: isDefaultBot($activeBot?.id),
+		systemDefaultBot: isSystemDefaultBot($activeBot?.id),
+		isAdmin: $isAdmin,
+		disabledTabs: $disabledTabs,
+	}),
+);
+
+// 汎用属性で Bot 専用 API キーが未設定なら「LLM機能」に警告を出す（設定を見られる人だけ）。
+let missingLlmKey = $state(false);
+$effect(() => {
+	const id = $activeBot?.id ?? "";
+	missingLlmKey = false;
+	if (!id || botPreset($activeBot) !== "mcp_assistant") return;
+	botAttributeApi
+		.assistantConfig(id)
+		.then((r) => {
+			const res = r as AssistantConfigResp;
+			if (id === ($activeBot?.id ?? ""))
+				missingLlmKey = res.success && !res.has_gemini_key;
+		})
+		.catch(() => {
+			/* 警告を出さないだけ */
+		});
 });
 </script>
 
 <section class="tab-view">
 	<div class="settings-hub-list">
-		{#each groups as group, groupIndex (`${group.category ?? "uncategorized"}-${groupIndex}`)}
-			{#if group.category}
-				<h3 class="settings-hub-category">{group.category}</h3>
-			{/if}
-			{#each group.items as item (item.tab)}
+		{#each groups as group (group.category.id)}
+			<h3 class="settings-hub-category">{group.category.label}</h3>
+				{#each group.items as item (item.tab)}
 				<button
 					type="button"
 					class="settings-hub-item"
 					onclick={() => navigateTo(`/bot/${item.tab}`)}
 				>
 					<span class="settings-hub-text">
-						<span class="settings-hub-label">{item.label}</span>
+						<span class="settings-hub-label"
+							>{item.label}{#if item.tab === "llm" && missingLlmKey}<span
+									class="settings-hub-warn"
+									title="API キーが未設定です"
+									aria-label="API キーが未設定です"><Icon name="warning" size={16} /></span
+								>{/if}</span
+						>
 						<span class="settings-hub-desc">{item.desc}</span>
 					</span>
+					<Icon name="chevron_right" class="settings-hub-chevron" />
 				</button>
 			{/each}
 		{/each}
@@ -54,12 +79,10 @@ const groups = $derived.by(() => {
 </section>
 
 <style>
-	/* 縦並びリスト。カード枠は持たず、行間を罫線で区切る */
+	/* 縦並びリスト。カード枠は持たず、行間を罫線で区切る（先頭は常にカテゴリ見出し） */
 	.settings-hub-list {
 		display: flex;
 		flex-direction: column;
-		margin-top: 16px;
-		border-top: 1px solid var(--border-divider);
 	}
 	.settings-hub-item {
 		display: flex;
@@ -80,6 +103,11 @@ const groups = $derived.by(() => {
 	.settings-hub-item:focus-visible {
 		background-color: var(--surface-1dp);
 	}
+	.settings-hub-item :global(.settings-hub-chevron) {
+		flex-shrink: 0;
+		margin-left: auto;
+		color: var(--text-secondary);
+	}
 	.settings-hub-category {
 		margin: 18px 12px 4px;
 		font-size: 0.9rem;
@@ -93,7 +121,14 @@ const groups = $derived.by(() => {
 		min-width: 0;
 	}
 	.settings-hub-label {
+		display: flex;
+		align-items: center;
+		gap: 6px;
 		font-weight: 600;
+	}
+	.settings-hub-warn {
+		display: inline-flex;
+		color: #f59e0b;
 	}
 	.settings-hub-desc {
 		font-size: 0.82rem;

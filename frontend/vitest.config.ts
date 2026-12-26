@@ -9,10 +9,16 @@ export default defineConfig({
 	// （legacy Node 版）の src/**/*.test.ts を拾ってしまう（include はこの root からの相対）。
 	root: __dirname,
 	// #34: router.ts の BASE_PATH は `import.meta.env.BASE_URL` から導出される
-	// （frontend/vite.config.ts の `base: "/admin/"` と一致させる設計）。テストでも
-	// 同じ base を与えないと BASE_PATH が空文字列になり、/admin プレフィックスの
+	// （frontend/vite.config.ts の `base: "/manage/"` と一致させる設計）。テストでも
+	// 同じ base を与えないと BASE_PATH が空文字列になり、/manage プレフィックスの
 	// 検証にならないため、ここで明示的に一致させる。
-	base: "/admin/",
+	base: "/manage/",
+	resolve: {
+		alias: {
+			// vite.config.ts と同じ（$lib/... を frontend/src/lib へ解決する）。
+			$lib: path.resolve(__dirname, "src/lib"),
+		},
+	},
 	test: {
 		// Node 環境（DOM 不要）。router.ts の純粋関数のみを対象とする。
 		environment: "node",

@@ -17,9 +17,10 @@
 
 use std::sync::Arc;
 
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
-use yuuka_admin::BotRuntime;
+use yuuka_admin::{BotRuntime, BrowserProfiles};
 use yuuka_auth::SessionStore;
 use yuuka_crypto::SystemCrypto;
 use yuuka_google::{BackupPort, CalendarPort, GoogleOAuthPort, OAuthStateStore};
@@ -28,6 +29,8 @@ use yuuka_web::AppState;
 mod discord;
 mod dto;
 mod google;
+mod notifications;
+mod package;
 mod repo;
 mod routes;
 mod status;
@@ -42,6 +45,8 @@ pub struct SettingsRuntime {
     crypto: Option<Arc<SystemCrypto>>,
     /// 所有 Bot 停止/再起動の runtime シーム（Discord gateway 未配線時は `NullBotRuntime`）。
     bots: Arc<dyn BotRuntime>,
+    /// アカウント削除で一緒に消すブラウザのデータ（admin と同じ実体）。
+    browser_profiles: Arc<dyn BrowserProfiles>,
     /// Google OAuth2 認可フローのシーム（未配線時は `NullGoogleOAuth`＝未設定扱い）。
     oauth: Arc<dyn GoogleOAuthPort>,
     /// Google Calendar 取得/無効化のシーム（未配線時は `NullCalendar`＝空一覧）。
@@ -61,6 +66,7 @@ impl SettingsRuntime {
         session_ttl_days: u32,
         crypto: Option<Arc<SystemCrypto>>,
         bots: Arc<dyn BotRuntime>,
+        browser_profiles: Arc<dyn BrowserProfiles>,
         oauth: Arc<dyn GoogleOAuthPort>,
         calendar: Arc<dyn CalendarPort>,
         backup: Arc<dyn BackupPort>,
@@ -71,6 +77,7 @@ impl SettingsRuntime {
             session_ttl_secs: u64::from(session_ttl_days) * 24 * 60 * 60,
             crypto,
             bots,
+            browser_profiles,
             oauth,
             calendar,
             backup,
@@ -83,11 +90,21 @@ impl SettingsRuntime {
 pub fn routes(runtime: Arc<SettingsRuntime>) -> Router<AppState> {
     Router::new()
         .route("/api/settings/profile", post(routes::profile))
-        .route("/api/settings/password", post(routes::password))
         .route("/api/settings/delete-account", post(routes::delete_account))
-        .route("/api/settings/user", post(routes::user_settings))
-        .route("/api/settings/gemini", post(routes::gemini))
-        .route("/api/settings/backup", post(routes::backup))
+        .route(
+            "/api/settings/user",
+            get(routes::user_settings_get).post(routes::user_settings),
+        )
+        .route(
+            "/api/settings/gemini",
+            get(routes::gemini_get).post(routes::gemini),
+        )
+        .route(
+            "/api/settings/backup",
+            get(routes::backup_get).post(routes::backup),
+        )
+        .route("/api/notifications", get(notifications::list))
+        .route("/api/notifications/read", post(notifications::mark_read))
         .route("/api/status", get(status::status))
         .route(
             "/api/settings/discord",
@@ -100,5 +117,11 @@ pub fn routes(runtime: Arc<SettingsRuntime>) -> Router<AppState> {
         )
         .route("/api/settings/calendars", post(google::calendars))
         .route("/api/settings/backup/trigger", post(google::backup_trigger))
+        .route("/api/settings/backup/pin", post(package::set_pin))
+        .route("/api/settings/package/download", post(package::download))
+        .route(
+            "/api/settings/package/import",
+            post(package::import).layer(DefaultBodyLimit::max(package::IMPORT_BODY_LIMIT)),
+        )
         .layer(Extension(runtime))
 }

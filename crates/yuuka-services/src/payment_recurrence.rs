@@ -5,12 +5,11 @@
 //! 期日前通知は本サービスでは行わない（リマインド連携はユーザーが明示設定する方式）。
 
 use async_trait::async_trait;
-use chrono::Local;
 
 use crate::context::ServiceContext;
-use crate::cron_util;
 use crate::planned_payment;
 use crate::schedule::{CronService, Schedule};
+use yuuka_core::cron_util;
 
 /// 支払い予定 繰り返し自動生成サービス。
 pub struct PaymentRecurrenceService;
@@ -38,7 +37,8 @@ async fn run(ctx: &ServiceContext) -> Result<(), yuuka_core::DbError> {
         let Some(rule) = plan.repeat_rule.as_deref() else {
             continue; // repo フィルタの保険。
         };
-        let Some(next_due) = cron_util::next_recurring_due_date(rule, &plan.due_date, Local::now())
+        let Some(next_due) =
+            cron_util::next_recurring_due_date(rule, &plan.due_date, &jiff::ZonedDateTime::now())
         else {
             // cron 式が壊れている場合は pending のまま残し修正を待つ。
             tracing::error!(id = plan.id, rule, user = %plan.user_id, "❌ repeat_rule 解釈失敗のためスキップ");
@@ -65,24 +65,16 @@ mod tests {
     use crate::test_support::{ctx_null, seeded_db};
     use yuuka_db::map_sqlite;
 
-    const PLANNED_DDL: &str = "CREATE TABLE planned_payments (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, title TEXT NOT NULL,
-        amount INTEGER NOT NULL, category TEXT, memo TEXT, due_date TEXT NOT NULL, repeat_rule TEXT,
-        status TEXT NOT NULL DEFAULT 'pending',
-        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-    );";
-
     #[tokio::test]
     async fn overdue_plan_settled_and_next_created() {
-        let (db, _dir) = seeded_db(PLANNED_DDL);
+        let (db, _dir) = seeded_db(&["u"]);
         let ctx = ctx_null(db);
         ctx.db
             .writer
             .execute(|conn| {
                 conn.execute(
-                    "INSERT INTO planned_payments (user_id,title,amount,category,due_date,repeat_rule,status) \
-                     VALUES ('u','家賃',80000,'housing','2000-01-01','0 0 1 * *','pending')",
+                    "INSERT INTO planned_payments (user_id,bot_id,title,amount,category,due_date,repeat_rule,status) \
+                     VALUES ('u','test-bot','家賃',80000,'housing','2000-01-01','0 0 1 * *','pending')",
                     [],
                 )
                 .map_err(map_sqlite)?;
@@ -131,5 +123,42 @@ mod tests {
             next_due.ends_with("-01"),
             "next_due should be a month start: {next_due}"
         );
+    }
+
+    #[tokio::test]
+    async fn next_plan_keeps_bot_id() {
+        // 次回分は元の行の bot_id を引き継ぐ（V27 以降、省略は NOT NULL 制約で拒否される）。
+        let (db, _dir) = seeded_db(&["u"]);
+        let ctx = ctx_null(db);
+        ctx.db
+            .writer
+            .execute(|conn| {
+                conn.execute(
+                    "INSERT INTO planned_payments (user_id,bot_id,title,amount,category,due_date,repeat_rule,status) \
+                     VALUES ('u','bot_a','家賃',80000,'housing','2000-01-01','0 0 1 * *','pending')",
+                    [],
+                )
+                .map_err(map_sqlite)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        run(&ctx).await.unwrap();
+
+        let bot_id: String = ctx
+            .db
+            .read
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT bot_id FROM planned_payments WHERE status='pending'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(map_sqlite)
+            })
+            .await
+            .unwrap();
+        assert_eq!(bot_id, "bot_a");
     }
 }

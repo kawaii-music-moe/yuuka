@@ -1,6 +1,6 @@
 [package]
 name = "yuuka-orchestrator"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -20,6 +20,7 @@ yuuka-google.workspace = true       # CalendarPort（連携カレンダー一覧
 yuuka-discord.workspace = true      # provider 中立 DTO（TurnProcessor/TurnReply/IncomingChat 等）+ MemberDmSender
 yuuka-richcontent.workspace = true  # embed_recover の Embed 切り詰め上限を showRichContent と共有（#37）
 yuuka-auth.workspace = true         # 監査ログ（add_audit_log）— 利用申請 Web-API
+yuuka-types.workspace = true        # Bot ID の書式（bot_<uuidv4>）
 axum.workspace = true               # 利用申請 Web-API（member_routes）
 rusqlite.workspace = true
 serde.workspace = true
@@ -27,16 +28,16 @@ serde_json.workspace = true
 secrecy.workspace = true
 getrandom.workspace = true          # Bot ID（bot_<uuidv4>）の CSPRNG 生成
 base64.workspace = true             # ツール生成メディア（rich_parts）の base64 デコード + Bot トークンの app-id 導出
-chrono.workspace = true             # システムプロンプトのローカル日時（Node formatDateTimeJa）
+jiff.workspace = true             # システムプロンプトのローカル日時（Node formatDateTimeJa）
 async-trait.workspace = true
 tokio.workspace = true              # シナプス抽出の fire-and-forget（spawn）+ 索引の Arc<Mutex> 直列化
 tracing.workspace = true
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 tower.workspace = true
-yuuka-types.workspace = true
-tempfile = "3"
+yuuka-web = { workspace = true, features = ["test-support"] }  # memory_routes / memory_tools の Bot 認可テスト
 
 [lints]
 workspace = true

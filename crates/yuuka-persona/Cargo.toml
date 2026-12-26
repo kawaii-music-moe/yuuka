@@ -1,6 +1,6 @@
 [package]
 name = "yuuka-persona"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -19,10 +19,12 @@ serde_json.workspace = true
 ts-rs.workspace = true
 
 [dev-dependencies]
+yuuka-test-support.workspace = true
 tokio.workspace = true
 tower = { workspace = true, features = ["util"] }
 async-trait.workspace = true
 tempfile = "3"
+yuuka-web = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

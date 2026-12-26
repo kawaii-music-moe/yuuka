@@ -5,24 +5,20 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
+use yuuka_test_support::TestDb;
 
 use secrecy::{ExposeSecret, SecretString};
-use yuuka_core::{BotId, GuildId, UserId};
+use yuuka_core::{BotId, DiscordUserId, GuildId, UserId};
 use yuuka_crypto::SystemCrypto;
-use yuuka_discord::{BotDirectory, MemberDecision, MembershipService, RateExceeded, RateLimiter};
-use yuuka_orchestrator::{DbBotDirectory, DbMembership, InMemoryRateLimiter};
-use yuuka_web::Db;
+use yuuka_discord::{
+    BotDirectory, DecidedRequest, DmMessageRef, MemberDecision, MembershipService, RateExceeded,
+    RateLimiter,
+};
+use yuuka_orchestrator::{bot_repo, DbBotDirectory, DbMembership, InMemoryRateLimiter};
 
-static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn fresh_db() -> (Db, std::path::PathBuf) {
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path =
-        std::env::temp_dir().join(format!("yuuka_ports_it_{}_{n}.sqlite", std::process::id()));
-    {
-        rusqlite::Connection::open(&path).expect("seed file");
-    }
-    let db = Db::open(&path).expect("open db");
+fn fresh_db() -> (TestDb, std::path::PathBuf) {
+    let db = TestDb::migrated();
+    let path = db.path().to_path_buf();
     (db, path)
 }
 
@@ -33,8 +29,8 @@ fn conn(path: &std::path::Path) -> rusqlite::Connection {
 fn seed_user(path: &std::path::Path, discord_id: &str, role: &str) {
     conn(path)
         .execute(
-            "INSERT INTO users (discord_id, username, password_hash, salt, role) \
-             VALUES (?1, ?1, 'x', '00', ?2)",
+            "INSERT INTO users (id, username, salt, role) \
+             VALUES (?1, ?1, '00', ?2)",
             rusqlite::params![discord_id, role],
         )
         .expect("seed user");
@@ -62,7 +58,7 @@ async fn directory_get_bot_maps_record_fields() {
     seed_bot(&path, "botA", "owner1", "アシスタント", true);
     // 秘書 Bot（capabilities に secretary あり）。
     seed_bot(&path, "botS", "owner1", "秘書", false);
-    let dir = DbBotDirectory::new(db, None);
+    let dir = DbBotDirectory::new(db.db(), None);
 
     let a = dir.get_bot(&BotId::new("botA")).await.expect("botA");
     assert_eq!(a.name, "アシスタント");
@@ -92,7 +88,7 @@ async fn directory_list_bots_for_user_includes_owner_shared_and_default() {
             [],
         )
         .expect("share");
-    let dir = DbBotDirectory::new(db, None);
+    let dir = DbBotDirectory::new(db.db(), None);
 
     let ids = dir.list_bots_for_user(&UserId::new("guest")).await;
     // guest はオーナーではないが system_default + 共有 active を見られる。
@@ -129,7 +125,7 @@ async fn directory_membership_and_guild_role_checks() {
             [],
         )
         .unwrap();
-    let dir = DbBotDirectory::new(db, None);
+    let dir = DbBotDirectory::new(db.db(), None);
     let (bot, g1) = (BotId::new("botA"), GuildId::new("g1"));
 
     assert!(dir.is_guild_allowed(&bot, &g1).await);
@@ -166,12 +162,12 @@ async fn directory_decrypts_discord_token_with_crypto() {
         .unwrap();
 
     // crypto 有り → 復号できる。
-    let dir = DbBotDirectory::new(db.clone(), Some(Arc::new(crypto)));
+    let dir = DbBotDirectory::new(db.db(), Some(Arc::new(crypto)));
     let token = dir.decrypt_token(&BotId::new("botA")).await.expect("token");
     assert_eq!(token.expose_secret(), "super-secret-bot-token");
 
     // crypto 無し → None（起動対象 0 に縮退）。
-    let dir_no_crypto = DbBotDirectory::new(db, None);
+    let dir_no_crypto = DbBotDirectory::new(db.db(), None);
     assert!(dir_no_crypto
         .decrypt_token(&BotId::new("botA"))
         .await
@@ -183,8 +179,8 @@ async fn membership_submit_and_decide_adds_member() {
     let (db, path) = fresh_db();
     seed_user(&path, "owner1", "user");
     seed_bot(&path, "botA", "owner1", "A", true);
-    let ms = DbMembership::new(db.clone());
-    let dir = DbBotDirectory::new(db, None);
+    let ms = DbMembership::new(db.db());
+    let dir = DbBotDirectory::new(db.db(), None);
     let (bot, g1) = (BotId::new("botA"), GuildId::new("g1"));
 
     // owner 自身の申請は拒否。
@@ -218,7 +214,10 @@ async fn membership_submit_and_decide_adds_member() {
         .decide_member_request(request_id, MemberDecision::Approved, &UserId::new("owner1"))
         .await;
     assert!(decided.ok, "{}", decided.message);
-    assert_eq!(decided.status, Some(MemberDecision::Approved));
+    assert_eq!(
+        decided.request.map(|r| r.decision),
+        Some(MemberDecision::Approved)
+    );
     assert!(
         dir.is_bot_member(&bot, &g1, &UserId::new("applicant"))
             .await,
@@ -245,6 +244,69 @@ async fn membership_submit_and_decide_adds_member() {
     assert!(!forbidden.ok, "オーナー/Admin のみ");
 }
 
+/// ボタン経由の申請は表示名を控え、決定時に受付 DM の所在とあわせて返す。再申請では前回の DM の所在を外す。
+#[tokio::test]
+async fn member_request_keeps_labels_and_resets_dm_on_resubmit() {
+    let (db, path) = fresh_db();
+    seed_user(&path, "owner1", "user");
+    seed_bot(&path, "botA", "owner1", "A", true);
+    let ms = DbMembership::new(db.db());
+    let bot = BotId::new("botA");
+
+    let applied = ms
+        .submit_member_request(
+            &bot,
+            "g1",
+            &UserId::new("applicant"),
+            Some("  申請太郎 ".to_owned()),
+            Some("テストギルド".to_owned()),
+        )
+        .await;
+    let request_id = applied.request_id.expect("request id");
+    let dm = DmMessageRef {
+        channel_id: "dmch".to_owned(),
+        message_id: "dmmsg".to_owned(),
+    };
+    ms.record_request_dm(request_id, &dm).await;
+
+    let decided =
+        bot_repo::decide_member_request(&db, request_id, MemberDecision::Rejected, "owner1")
+            .await
+            .unwrap();
+    assert!(decided.ok, "{}", decided.message);
+    assert_eq!(
+        decided.request,
+        Some(DecidedRequest {
+            decision: MemberDecision::Rejected,
+            bot_name: "A".to_owned(),
+            applicant_id: "applicant".to_owned(),
+            applicant_label: Some("申請太郎".to_owned()),
+            guild_id: "g1".to_owned(),
+            guild_label: Some("テストギルド".to_owned()),
+            note: None,
+        })
+    );
+    assert_eq!(decided.request_dm, Some(dm));
+
+    // 却下後の再申請: 新しい受付 DM を控えるまで、決定済みの前回 DM を編集対象にしない。
+    let again = ms
+        .submit_member_request(&bot, "g1", &UserId::new("applicant"), None, None)
+        .await;
+    assert!(again.ok, "{}", again.message);
+    let (dm_channel, applicant_label): (Option<String>, Option<String>) = conn(&path)
+        .query_row(
+            "SELECT dm_channel_id, applicant_label FROM bot_member_requests WHERE id = ?1",
+            [request_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(dm_channel, None);
+    assert_eq!(
+        applicant_label, None,
+        "表示名も今回の申請のものに置き換える"
+    );
+}
+
 #[tokio::test]
 async fn membership_share_and_persona_import() {
     let (db, path) = fresh_db();
@@ -266,7 +328,7 @@ async fn membership_share_and_persona_import() {
             [],
         )
         .unwrap();
-    let ms = DbMembership::new(db);
+    let ms = DbMembership::new(db.db());
 
     let share_id: i64 = conn(&path)
         .query_row(
@@ -300,7 +362,15 @@ async fn membership_share_and_persona_import() {
         )
         .unwrap();
     assert!(ms.get_public_persona(persona_id).await.is_some());
-    assert!(ms.import_persona(&UserId::new("guest"), persona_id).await);
+    let guest = UserId::new("guest");
+    assert_eq!(ms.import_persona(&guest, persona_id).await, Ok(true));
+    // 件数の上限なら、断る理由を返して何も作らない。
+    let limited = DbMembership::new(db.db().with_limits(yuuka_core::Limits {
+        personas: Some(1),
+        ..Default::default()
+    }));
+    let refused = limited.import_persona(&guest, persona_id).await;
+    assert_eq!(refused, Err("ペルソナは 1 件までです。".to_owned()));
     let copies: i64 = conn(&path)
         .query_row(
             "SELECT COUNT(*) FROM personas WHERE owner_id = 'guest' AND name = '公開ペルソナ'",
@@ -321,7 +391,7 @@ async fn rate_limiter_denies_after_user_minute_limit() {
             [],
         )
         .unwrap();
-    let rl = InMemoryRateLimiter::new(db);
+    let rl = InMemoryRateLimiter::new(db.db());
     let (bot, g1, user) = (BotId::new("botA"), GuildId::new("g1"), UserId::new("mem1"));
 
     assert!(rl.consume(&bot, &g1, &user).await.allowed, "1 回目 allow");
@@ -332,4 +402,56 @@ async fn rate_limiter_denies_after_user_minute_limit() {
 
     // 別ユーザーは独立カウント（影響を受けない）。
     assert!(rl.consume(&bot, &g1, &UserId::new("mem2")).await.allowed);
+}
+
+#[tokio::test]
+async fn directory_maps_discord_users_through_users_discord_id() {
+    let (db, path) = fresh_db();
+    // 旧来の利用者（id = Discord ID・連携済み）、後から連携した UUID の利用者、連携を解除した旧来の利用者。
+    conn(&path)
+        .execute_batch(
+            "INSERT INTO users (id, discord_id, username, salt) VALUES ('100', '100', 'old', '00');
+             INSERT INTO users (id, discord_id, username, salt)
+               VALUES ('0190f5c2-7a3b-7c1d-8e9f-0123456789ab', '200', 'new', '00');
+             INSERT INTO users (id, discord_id, username, salt) VALUES ('300', NULL, 'unlinked', '00');
+             INSERT INTO users (id, discord_id, username, salt)
+               VALUES ('0190f5c2-0000-7000-8000-000000000000', NULL, 'web', '00');",
+        )
+        .unwrap();
+    let dir = DbBotDirectory::new(db.db(), None);
+    let user = |d: &str| DiscordUserId::new(d);
+
+    assert_eq!(dir.user_for_discord(&user("100")).await.as_str(), "100");
+    assert_eq!(
+        dir.user_for_discord(&user("200")).await.as_str(),
+        "0190f5c2-7a3b-7c1d-8e9f-0123456789ab"
+    );
+    // 解除済みの旧来の利用者には結び付けない。
+    assert_eq!(
+        dir.user_for_discord(&user("300")).await.as_str(),
+        "discord:300"
+    );
+    // 未登録の Discord ユーザーは Discord ID のまま。
+    assert_eq!(dir.user_for_discord(&user("999")).await.as_str(), "999");
+
+    let discord_of = |u: &str| UserId::new(u);
+    assert_eq!(
+        dir.discord_for_user(&discord_of("0190f5c2-7a3b-7c1d-8e9f-0123456789ab"))
+            .await
+            .map(|d| d.as_str().to_owned()),
+        Some("200".to_owned())
+    );
+    assert_eq!(dir.discord_for_user(&discord_of("300")).await, None);
+    assert_eq!(
+        dir.discord_for_user(&discord_of("0190f5c2-0000-7000-8000-000000000000"))
+            .await,
+        None
+    );
+    assert_eq!(
+        dir.discord_for_user(&discord_of("999"))
+            .await
+            .map(|d| d.as_str().to_owned()),
+        Some("999".to_owned())
+    );
+    let _ = std::fs::remove_file(&path);
 }

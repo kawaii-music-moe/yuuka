@@ -6,7 +6,8 @@
 
 use rusqlite::{params, OptionalExtension};
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{context_floor, map_sqlite, query_all, query_opt};
+use yuuka_discord::ReplyAncestor;
 use yuuka_web::Db;
 
 /// 直近コンテキストの既定件数（Node `CONTEXT_LIMIT = 15`）。
@@ -14,6 +15,12 @@ pub const CONTEXT_LIMIT: i64 = 15;
 
 /// 汎用モード・ギルドコンテキストの既定件数（Node `GUILD_CONTEXT_LIMIT = 30`）。
 pub const GUILD_CONTEXT_LIMIT: i64 = 30;
+
+/// 返信元チェーンの上限件数（Node `REPLY_CHAIN_MAX_DEPTH` の既定 10 より絞る）。
+pub const REPLY_CHAIN_MAX: usize = 8;
+
+/// 返信元チェーン 1 件の最大文字数（systemInstruction の肥大を防ぐ）。
+pub const REPLY_CHAIN_ITEM_CHARS: usize = 1200;
 
 /// 会話 1 発言（LLM へ渡す履歴要素・Node `ContextEntry`）。`role` は `"user"`/`"assistant"`。
 #[derive(Debug, Clone)]
@@ -67,7 +74,7 @@ pub async fn get_bot_usage_series(
                      ) \
                      SELECT days_list.day AS day, \
                        COALESCE(SUM(CASE WHEN ml.role = 'user' THEN 1 ELSE 0 END), 0) AS requests, \
-                       COALESCE(SUM(CASE WHEN ml.role = 'assistant' THEN 1 ELSE 0 END), 0) AS responses \
+                       COALESCE(SUM(CASE WHEN ml.role = 'assistant' AND ml.is_notification = 0 THEN 1 ELSE 0 END), 0) AS responses \
                      FROM days_list \
                      LEFT JOIN message_logs ml \
                        ON date(ml.created_at) = days_list.day AND ml.bot_id = ?2 \
@@ -99,29 +106,6 @@ pub async fn get_bot_usage_series(
             })
         })
         .await
-}
-
-/// 秘書コンテキストのリセット境界キー（Node `contextFloorKey`）。**Discord 専用**（後方互換のため
-/// 無変更で維持・`source` 導入前からの既存境界をそのまま引き継ぐ）。
-fn context_floor_key(user_id: &str, bot_id: &str) -> String {
-    format!("context_floor:{bot_id}:{user_id}")
-}
-
-/// owner DM（汎用モード）のリセット境界キー（Node `botDmContextFloorKey`）。秘書と floor を分けて
-/// 互いのリセットが干渉しないようにする（SQLite の行自体は `guild_id IS NULL` で秘書と共有）。
-fn bot_dm_context_floor_key(user_id: &str, bot_id: &str) -> String {
-    format!("context_floor:{bot_id}:dm:{user_id}")
-}
-
-/// PWA コンテキストのリセット境界キー（issue #33/#38: Discord とは別軸で管理する）。
-///
-/// Node の `source` 導入（8/14 merge bb97bae）は `contextKey`/`contextFloorKey` を
-/// `` `${botId}:${source}` `` で束ねたのに対し `clearContext` だけ据え置きのままで、書き込み/読み出しと
-/// リセットのキーが食い違って「リセットしても消えない」バグ（issue #38）を生んだ。Rust では
-/// **読み出し（[`recent_pwa_context`]）とリセット（[`clear_pwa_context`]）が必ずこの同じ関数を経由する**
-/// ようにして、同種のキー不一致を構造的に起こせなくする。
-fn pwa_context_floor_key(user_id: &str, bot_id: &str) -> String {
-    format!("context_floor:{bot_id}:pwa:{user_id}")
 }
 
 /// 送受信メッセージを `message_logs` へ記録する（Node `addMessageLog`・`guild_id = NULL` = 秘書/DM・
@@ -229,7 +213,7 @@ pub async fn recent_context(
         db,
         user_id,
         bot_id,
-        context_floor_key(user_id, bot_id),
+        context_floor::secretary_key(user_id, bot_id),
         "discord",
         limit,
     )
@@ -238,7 +222,7 @@ pub async fn recent_context(
 
 /// PWA コンテキスト（`guild_id IS NULL`・`source='pwa'`・PWA floor）を古い順に取得する（issue #33）。
 ///
-/// [`pwa_context_floor_key`] を [`clear_pwa_context`] と共有するため、書き込み/読み出しとリセットの
+/// [`context_floor::pwa_key`] を [`clear_pwa_context`] と共有するため、書き込み/読み出しとリセットの
 /// キーが食い違う心配がない（issue #38 の Node バグの再発防止）。
 ///
 /// # Errors
@@ -253,7 +237,7 @@ pub async fn recent_pwa_context(
         db,
         user_id,
         bot_id,
-        pwa_context_floor_key(user_id, bot_id),
+        context_floor::pwa_key(user_id, bot_id),
         "pwa",
         limit,
     )
@@ -276,7 +260,7 @@ pub async fn recent_bot_dm_context(
         db,
         user_id,
         bot_id,
-        bot_dm_context_floor_key(user_id, bot_id),
+        context_floor::bot_dm_key(user_id, bot_id),
         "discord",
         limit,
     )
@@ -297,39 +281,23 @@ async fn recent_context_with_floor(
     let (user_id, bot_id, source) = (user_id.to_owned(), bot_id.to_owned(), source.to_owned());
     db.read
         .read(move |conn| {
-            // floor（無ければ 0・非数値も 0）。
-            let floor: i64 = conn
-                .query_row(
-                    "SELECT value FROM system_settings WHERE key = ?1",
-                    params![floor_key],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?
-                .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(0);
-
-            let mut stmt = conn
-                .prepare(
-                    "SELECT role, content FROM ( \
+            let floor = context_floor::read(conn, &floor_key)?;
+            query_all(
+                conn,
+                "SELECT role, content FROM ( \
                        SELECT id, role, content FROM message_logs \
                        WHERE user_id = ?1 AND bot_id = ?2 AND id > ?3 AND guild_id IS NULL \
                          AND source = ?5 AND is_notice = 0 \
                        ORDER BY id DESC LIMIT ?4 \
                      ) ORDER BY id ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id, bot_id, floor, limit, source], |r| {
+                params![user_id, bot_id, floor, limit, source],
+                |r| {
                     Ok(ContextEntry {
                         role: r.get::<_, String>(0)?,
                         content: r.get::<_, String>(1)?,
                     })
-                })
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
-            Ok(rows)
+                },
+            )
         })
         .await
 }
@@ -348,6 +316,9 @@ pub struct PwaMessageRow {
     /// このアシスタント応答に付随するファイル添付（メタデータのみ・バイト列は
     /// [`get_pwa_attachment_for_user`] で個別に取得する）。
     pub attachments: Vec<PwaAttachmentRow>,
+    /// リマインド・予定などの「お知らせ」をチャットにも残した行（`is_notification=1`）。チャットの返信
+    /// ではないので、クライアントは応答待ちの完了とみなさない。
+    pub notification: bool,
 }
 
 /// [`PwaMessageRow::attachments`] の 1 件（バイト列は含まない・一覧表示用）。
@@ -370,21 +341,53 @@ pub async fn list_pwa_messages(
     bot_id: &str,
     limit: i64,
 ) -> Result<Vec<PwaMessageRow>, DbError> {
+    list_pwa_messages_filtered(db, user_id, bot_id, PwaMessageFilter::Latest, limit).await
+}
+
+/// [`list_pwa_messages_filtered`] の絞り込み。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PwaMessageFilter {
+    /// 直近から `limit` 件（絞り込みなし）。
+    Latest,
+    /// `created_at` が `[start, end)` の範囲（`'YYYY-MM-DD HH:MM:SS'` のローカル時刻・列と同じ暦）。
+    /// チャット画面は「今日の分」、過去の会話の閲覧は「指定した日の分」をこれで取る。
+    Between { start: String, end: String },
+    /// `id` がこれより大きいもの（応答待ちのポーリング用。0 時をまたいだ応答も拾う）。
+    After(i64),
+}
+
+/// PWA チャット履歴を、[`PwaMessageFilter`] で絞って古い順に返す（範囲内でも直近 `limit` 件まで）。
+///
+/// # Errors
+/// 読み取り失敗時 [`DbError`]。
+pub async fn list_pwa_messages_filtered(
+    db: &Db,
+    user_id: &str,
+    bot_id: &str,
+    filter: PwaMessageFilter,
+    limit: i64,
+) -> Result<Vec<PwaMessageRow>, DbError> {
     let (user_id, bot_id) = (user_id.to_owned(), bot_id.to_owned());
     let limit = limit.clamp(1, 200);
+    // 使わない条件は常に真になる値にする（列は 'YYYY-MM-DD HH:MM:SS' なので '' 以上・'~' 未満）。
+    let (start, end, after_id) = match filter {
+        PwaMessageFilter::Latest => (String::new(), "~".to_owned(), 0_i64),
+        PwaMessageFilter::Between { start, end } => (start, end, 0),
+        PwaMessageFilter::After(id) => (String::new(), "~".to_owned(), id),
+    };
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, role, content, created_at, rich_content FROM ( \
-                       SELECT id, role, content, created_at, rich_content FROM message_logs \
+            let mut rows = query_all(
+                conn,
+                "SELECT id, role, content, created_at, rich_content, is_notification FROM ( \
+                       SELECT id, role, content, created_at, rich_content, is_notification \
+                       FROM message_logs \
                        WHERE user_id = ?1 AND bot_id = ?2 AND source = 'pwa' \
+                         AND created_at >= ?4 AND created_at < ?5 AND id > ?6 \
                        ORDER BY id DESC LIMIT ?3 \
                      ) ORDER BY id ASC",
-                )
-                .map_err(map_sqlite)?;
-            let mut rows = stmt
-                .query_map(params![user_id, bot_id, limit], |r| {
+                params![user_id, bot_id, limit, start, end, after_id],
+                |r| {
                     Ok(PwaMessageRow {
                         id: r.get::<_, i64>(0)?,
                         role: r.get::<_, String>(1)?,
@@ -392,11 +395,10 @@ pub async fn list_pwa_messages(
                         created_at: r.get::<_, String>(3)?,
                         rich_content: r.get::<_, Option<String>>(4)?,
                         attachments: Vec::new(),
+                        notification: r.get::<_, i64>(5)? != 0,
                     })
-                })
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
+                },
+            )?;
 
             // 添付は行ごとの小さな別クエリで補完する（PWA 履歴は高々 200 件・N+1 でも実害の無い
             // 規模。read プールの同一コネクション内で完結させ、追加の往復コストを増やさない）。
@@ -406,10 +408,8 @@ pub async fn list_pwa_messages(
                      WHERE message_log_id = ?1 ORDER BY id ASC",
                 )
                 .map_err(map_sqlite)?;
+            // アシスタントの添付（グラフ等）とユーザーが送った添付（画像・音声等）の両方を返す。
             for row in &mut rows {
-                if row.role != "assistant" {
-                    continue;
-                }
                 row.attachments = att_stmt
                     .query_map(params![row.id], |r| {
                         Ok(PwaAttachmentRow {
@@ -423,6 +423,32 @@ pub async fn list_pwa_messages(
                     .map_err(map_sqlite)?;
             }
             Ok(rows)
+        })
+        .await
+}
+
+/// PWA チャットの発言がある日（`YYYY-MM-DD`・ローカル暦）を新しい順に返す（過去の会話の閲覧で日付を選ぶ用）。
+///
+/// # Errors
+/// 読み取り失敗時 [`DbError`]。
+pub async fn list_pwa_message_days(
+    db: &Db,
+    user_id: &str,
+    bot_id: &str,
+    limit: i64,
+) -> Result<Vec<String>, DbError> {
+    let (user_id, bot_id) = (user_id.to_owned(), bot_id.to_owned());
+    let limit = limit.clamp(1, 3660);
+    db.read
+        .read(move |conn| {
+            query_all(
+                conn,
+                "SELECT DISTINCT date(created_at) AS day FROM message_logs \
+                     WHERE user_id = ?1 AND bot_id = ?2 AND source = 'pwa' AND date(created_at) IS NOT NULL \
+                     ORDER BY day DESC LIMIT ?3",
+                params![user_id, bot_id, limit],
+                |r| r.get::<_, String>(0),
+            )
         })
         .await
 }
@@ -499,6 +525,36 @@ pub async fn add_pwa_notice(
         .await
 }
 
+/// 取り消した PWA ターンの後始末（利用者が間違えて送った発言を止めたとき）。1 トランザクションで、
+/// ユーザー発言 `user_message_id` を LLM コンテキストから外し（`is_notice=1`・履歴表示には残る）、
+/// `content` の通知行を書く（応答待ちのクライアントはこれを応答として受け取る）。
+///
+/// ユーザー発言の照合は本人・Bot・`source='pwa'`・`role='user'` に限る（他人の行は変えない）。
+/// 返り値は通知行の id。
+///
+/// # Errors
+/// 書き込み失敗時 [`DbError`]。
+pub async fn cancel_pwa_turn(
+    db: &Db,
+    user_id: &str,
+    bot_id: &str,
+    user_message_id: i64,
+    content: &str,
+) -> Result<i64, DbError> {
+    let (user_id, bot_id, content) = (user_id.to_owned(), bot_id.to_owned(), content.to_owned());
+    db.writer
+        .transaction(move |tx| {
+            tx.execute(
+                "UPDATE message_logs SET is_notice = 1 \
+                 WHERE id = ?1 AND user_id = ?2 AND bot_id = ?3 AND source = 'pwa' AND role = 'user'",
+                params![user_message_id, user_id, bot_id],
+            )
+            .map_err(map_sqlite)?;
+            insert_pwa_notice(tx, &user_id, &bot_id, &content)
+        })
+        .await
+}
+
 /// [`add_pwa_notice`] と [`fail_orphaned_pwa_turns`] が共有する通知行の INSERT（`is_notice=1` の
 /// アシスタント行・`source='pwa'`）。通知行の形を 1 か所に固定する。
 fn insert_pwa_notice(
@@ -547,7 +603,23 @@ pub async fn accept_pwa_user_message(
     bot_id: &str,
     content: &str,
 ) -> Result<AcceptedPwaMessage, DbError> {
+    accept_pwa_user_message_with_files(db, user_id, bot_id, content, &[]).await
+}
+
+/// [`accept_pwa_user_message`] の添付付き版。ユーザーが送った添付（画像・音声等）を発言の行と同じ
+/// トランザクションで `message_attachments` へ保存する（履歴表示・`GET /api/client/chat/attachments/:id`）。
+///
+/// # Errors
+/// 書き込み失敗時 [`DbError`]。
+pub async fn accept_pwa_user_message_with_files(
+    db: &Db,
+    user_id: &str,
+    bot_id: &str,
+    content: &str,
+    files: &[PwaAttachmentInput],
+) -> Result<AcceptedPwaMessage, DbError> {
     let (user_id, bot_id, content) = (user_id.to_owned(), bot_id.to_owned(), content.to_owned());
+    let files = files.to_vec();
     db.writer
         .transaction(move |tx| {
             let since_id = tx
@@ -565,8 +637,17 @@ pub async fn accept_pwa_user_message(
                 params![user_id, bot_id, content],
             )
             .map_err(map_sqlite)?;
+            let message_id = tx.last_insert_rowid();
+            for file in &files {
+                tx.execute(
+                    "INSERT INTO message_attachments (message_log_id, name, mime_type, bytes) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![message_id, file.name, file.mime_type, file.bytes],
+                )
+                .map_err(map_sqlite)?;
+            }
             Ok(AcceptedPwaMessage {
-                message_id: tx.last_insert_rowid(),
+                message_id,
                 since_id,
             })
         })
@@ -586,6 +667,8 @@ const ORPHAN_SWEEP_BATCH: i64 = 500;
 /// （[`add_pwa_notice`] と同じ `is_notice=1` のアシスタント行）を 1 件ずつ追加する。クライアントの
 /// ポーリングは `sinceId` より後のアシスタント行で終了するため、これで有限時間で終端し文言が表示される。
 /// 通知行は LLM コンテキストからは除外される（[`recent_pwa_context`] は `is_notice = 0` のみ）。
+/// チャットにも残したお知らせ（`is_notification=1`）は会話の最新行として数えない（応答待ちの途中に
+/// お知らせが届いても、取り残された会話として扱う）。
 ///
 /// **呼び出し条件**: プロセス起動直後、HTTP を受け付ける**前**に 1 度だけ呼ぶこと（新しいプロセスは
 /// in-flight ターンを 1 件も持たないので、該当会話は全て取り残しと断定できる）。稼働中に呼ぶと、
@@ -607,28 +690,20 @@ pub async fn fail_orphaned_pwa_turns(db: &Db, content: &str) -> Result<usize, Db
         let written = db
             .writer
             .transaction(move |tx| {
-                let orphans = {
-                    let mut stmt = tx
-                        .prepare(
-                            "SELECT t.user_id, t.bot_id \
-                             FROM ( \
-                               SELECT user_id, bot_id, MAX(id) AS last_id FROM message_logs \
-                               WHERE source = 'pwa' GROUP BY user_id, bot_id \
-                             ) t \
-                             JOIN message_logs m ON m.id = t.last_id \
-                             WHERE m.role = 'user' \
-                             LIMIT ?1",
-                        )
-                        .map_err(map_sqlite)?;
-                    let rows = stmt
-                        .query_map(params![ORPHAN_SWEEP_BATCH], |r| {
-                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                        })
-                        .map_err(map_sqlite)?
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(map_sqlite)?;
-                    rows
-                };
+                let orphans = query_all(
+                    tx,
+                    "SELECT t.user_id, t.bot_id \
+                         FROM ( \
+                           SELECT user_id, bot_id, MAX(id) AS last_id FROM message_logs \
+                           WHERE source = 'pwa' AND is_notification = 0 \
+                           GROUP BY user_id, bot_id \
+                         ) t \
+                         JOIN message_logs m ON m.id = t.last_id \
+                         WHERE m.role = 'user' \
+                         LIMIT ?1",
+                    params![ORPHAN_SWEEP_BATCH],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )?;
                 for (user_id, bot_id) in &orphans {
                     insert_pwa_notice(tx, user_id, bot_id, &content)?;
                 }
@@ -666,7 +741,8 @@ pub async fn get_pwa_attachment_for_user(
     let user_id = user_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT a.name, a.mime_type, a.bytes \
                  FROM message_attachments a \
                  JOIN message_logs m ON m.id = a.message_log_id \
@@ -680,8 +756,6 @@ pub async fn get_pwa_attachment_for_user(
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -725,7 +799,7 @@ pub async fn has_pwa_assistant_reply_after(
                 "SELECT EXISTS( \
                    SELECT 1 FROM message_logs \
                    WHERE user_id = ?1 AND bot_id = ?2 AND source = 'pwa' \
-                     AND role = 'assistant' AND id > ?3 \
+                     AND role = 'assistant' AND is_notification = 0 AND id > ?3 \
                  )",
                 params![user_id, bot_id, since_id],
                 |r| r.get::<_, bool>(0),
@@ -799,27 +873,22 @@ pub async fn recent_guild_context(
     let channel_id = channel_id.map(str::to_owned);
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT role, content FROM ( \
+            query_all(
+                conn,
+                "SELECT role, content FROM ( \
                        SELECT id, role, content FROM message_logs \
                        WHERE bot_id = ?1 AND guild_id = ?2 \
                          AND (?4 IS NULL OR channel_id = ?4) \
                        ORDER BY id DESC LIMIT ?3 \
                      ) ORDER BY id ASC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![bot_id, guild_id, limit, channel_id], |r| {
+                params![bot_id, guild_id, limit, channel_id],
+                |r| {
                     Ok(ContextEntry {
                         role: r.get::<_, String>(0)?,
                         content: r.get::<_, String>(1)?,
                     })
-                })
-                .map_err(map_sqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(map_sqlite)?;
-            Ok(rows)
+                },
+            )
         })
         .await
 }
@@ -830,65 +899,30 @@ pub async fn recent_guild_context(
 /// # Errors
 /// 書き込み失敗時 [`DbError`]。
 pub async fn clear_context(db: &Db, user_id: &str, bot_id: &str) -> Result<(), DbError> {
-    let floor_key = context_floor_key(user_id, bot_id);
+    let floor_key = context_floor::secretary_key(user_id, bot_id);
     let (user_id, bot_id) = (user_id.to_owned(), bot_id.to_owned());
     db.writer
-        .transaction(move |tx| {
-            let max_id: Option<i64> = tx
-                .query_row(
-                    "SELECT MAX(id) FROM message_logs WHERE user_id = ?1 AND bot_id = ?2",
-                    params![user_id, bot_id],
-                    |r| r.get::<_, Option<i64>>(0),
-                )
-                .map_err(map_sqlite)?;
-            if let Some(max_id) = max_id {
-                tx.execute(
-                    "INSERT INTO system_settings (key, value) VALUES (?1, ?2) \
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, \
-                     updated_at = datetime('now', 'localtime')",
-                    params![floor_key, max_id.to_string()],
-                )
-                .map_err(map_sqlite)?;
-            }
-            Ok(())
-        })
+        .transaction(move |tx| context_floor::advance(tx, &floor_key, &user_id, &bot_id, None))
         .await
 }
 
 /// PWA コンテキストをリセットする（issue #33/#38）。[`clear_context`] の PWA 版で、境界キーは
-/// 必ず [`pwa_context_floor_key`]（[`recent_pwa_context`] と共有）を使う。
+/// 必ず [`context_floor::pwa_key`]（[`recent_pwa_context`] と共有）を使う。
 ///
 /// Node の bug（issue #38）は、コンテキストを `source` 別キーへ分けた際に `clearContext` だけ
 /// 旧キーのまま据え置かれ、リセットが何も消さなくなった。Rust では読み出し・リセットが同じ
-/// `pwa_context_floor_key` 関数を経由するため、この種のキー不一致は構造的に起こらない。
+/// `context_floor::pwa_key` 関数を経由するため、この種のキー不一致は構造的に起こらない。
 ///
 /// # Errors
 /// 書き込み失敗時 [`DbError`]。
 pub async fn clear_pwa_context(db: &Db, user_id: &str, bot_id: &str) -> Result<(), DbError> {
-    let floor_key = pwa_context_floor_key(user_id, bot_id);
+    let floor_key = context_floor::pwa_key(user_id, bot_id);
     let (user_id, bot_id) = (user_id.to_owned(), bot_id.to_owned());
+    // PWA（`source='pwa'`）の最大 id のみを境界にする（Discord 側の id が pwa より新しくても
+    // 巻き込まない・[`recent_pwa_context`] が `source='pwa'` で絞るのと対称）。
     db.writer
         .transaction(move |tx| {
-            // PWA (`source='pwa'`) の最大 id のみを境界にする（Discord 側の id が pwa より新しくても
-            // 巻き込まない・[`recent_pwa_context`] が `source='pwa'` で絞るのと対称）。
-            let max_id: Option<i64> = tx
-                .query_row(
-                    "SELECT MAX(id) FROM message_logs \
-                     WHERE user_id = ?1 AND bot_id = ?2 AND source = 'pwa'",
-                    params![user_id, bot_id],
-                    |r| r.get::<_, Option<i64>>(0),
-                )
-                .map_err(map_sqlite)?;
-            if let Some(max_id) = max_id {
-                tx.execute(
-                    "INSERT INTO system_settings (key, value) VALUES (?1, ?2) \
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, \
-                     updated_at = datetime('now', 'localtime')",
-                    params![floor_key, max_id.to_string()],
-                )
-                .map_err(map_sqlite)?;
-            }
-            Ok(())
+            context_floor::advance(tx, &floor_key, &user_id, &bot_id, Some("pwa"))
         })
         .await
 }
@@ -911,48 +945,160 @@ pub async fn count_bot_daily_usage(
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT date(created_at) AS date, COUNT(*) AS count FROM message_logs \
+            query_all(
+                conn,
+                "SELECT date(created_at) AS date, COUNT(*) AS count FROM message_logs \
                      WHERE bot_id = ?1 AND role = 'user' AND created_at >= date('now', 'localtime', ?2) \
                      GROUP BY date(created_at) ORDER BY date DESC",
+                params![bot_id, modifier],
+                |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                },
+            )
+        })
+        .await
+}
+
+/// アシスタント応答を入力メッセージへ紐づけて保存し、挿入した行 ID を返す（`source='discord'`）。
+///
+/// `reply_to` は応答した入力の Discord メッセージ ID（返信元チェーンで応答から入力へ遡るため）。
+/// 戻り値は `log:<id>` 形式で後の返信先に使える（WS など Discord のメッセージ ID を持たない経路用）。
+/// 秘書・owner DM は `guild_id = None`、ギルドは `guild_id`/`channel_id` 付きで保存する。
+///
+/// # Errors
+/// 書き込み失敗時 [`DbError`]。
+pub async fn add_linked_assistant_reply(
+    db: &Db,
+    user_id: &str,
+    bot_id: &str,
+    content: &str,
+    reply_to: Option<&str>,
+    guild_id: Option<&str>,
+    channel_id: Option<&str>,
+) -> Result<i64, DbError> {
+    let (user_id, bot_id, content) = (user_id.to_owned(), bot_id.to_owned(), content.to_owned());
+    let (reply_to, guild_id, channel_id) = (
+        reply_to.map(str::to_owned),
+        guild_id.map(str::to_owned),
+        channel_id.map(str::to_owned),
+    );
+    db.writer
+        .transaction(move |tx| {
+            tx.execute(
+                "INSERT INTO message_logs \
+                   (user_id, bot_id, role, content, reply_to_msg_id, guild_id, channel_id, source) \
+                 VALUES (?1, ?2, 'assistant', ?3, ?4, ?5, ?6, 'discord')",
+                params![user_id, bot_id, content, reply_to, guild_id, channel_id],
+            )
+            .map_err(map_sqlite)?;
+            Ok(tx.last_insert_rowid())
+        })
+        .await
+}
+
+/// 返信元チェーンを会話ログから復元する（Node `resolveReplyChain`/`resolveGuildReplyChain`）。
+///
+/// `reply_to` から `reply_to_msg_id` を辿り、最大 [`REPLY_CHAIN_MAX`] 件を古い順で返す（直近履歴に
+/// 入らない古い発言も対象）。各段で同じ Bot・`source='discord'`・通知行以外・同じスコープに限る:
+/// 秘書/owner DM（`guild_id = None`）は同じ利用者の `guild_id IS NULL` 行でリセット境界（floor）より後、
+/// ギルドは同じギルド（`channel_id` があれば同じチャンネル）の行。`bot_dm` は owner DM の floor を使う。
+/// 見つからない ID・循環で打ち切る。`log:<id>` は会話ログの行 ID、それ以外は Discord のメッセージ ID
+/// として引く。各件は `[role] 本文` を [`REPLY_CHAIN_ITEM_CHARS`] 文字までに切り、行の Discord メッセージ ID
+/// （無ければ `log:<id>`）を付ける（Discord から取得したチェーンとの重複除去・並べ替え用）。
+///
+/// # Errors
+/// 読み取り失敗時 [`DbError`]。
+pub async fn reply_chain(
+    db: &Db,
+    user_id: &str,
+    bot_id: &str,
+    guild_id: Option<&str>,
+    channel_id: Option<&str>,
+    bot_dm: bool,
+    reply_to: Option<&str>,
+) -> Result<Vec<ReplyAncestor>, DbError> {
+    let Some(reply_to) = reply_to else {
+        return Ok(Vec::new());
+    };
+    let floor_key = if bot_dm {
+        context_floor::bot_dm_key(user_id, bot_id)
+    } else {
+        context_floor::secretary_key(user_id, bot_id)
+    };
+    let (user_id, bot_id) = (user_id.to_owned(), bot_id.to_owned());
+    let (guild_id, channel_id) = (guild_id.map(str::to_owned), channel_id.map(str::to_owned));
+    let mut next = Some(reply_to.to_owned());
+    db.read
+        .read(move |conn| {
+            // ギルドはリセット境界を持たない（[`recent_guild_context`] と同じ）。
+            let floor: i64 = if guild_id.is_some() {
+                0
+            } else {
+                context_floor::read(conn, &floor_key)?
+            };
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, discord_msg_id, role, content, reply_to_msg_id FROM message_logs \
+                     WHERE bot_id = ?1 AND source = 'discord' AND is_notice = 0 AND id > ?2 \
+                       AND ((?3 IS NULL AND guild_id IS NULL AND user_id = ?4) \
+                         OR (guild_id = ?3 AND (?5 IS NULL OR channel_id = ?5))) \
+                       AND (discord_msg_id = ?6 OR id = ?7) \
+                     ORDER BY id DESC LIMIT 1",
                 )
                 .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![bot_id, modifier], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-                })
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
+            let mut chain = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            while chain.len() < REPLY_CHAIN_MAX {
+                let Some(target) = next.take() else {
+                    break;
+                };
+                if !seen.insert(target.clone()) {
+                    break;
+                }
+                let row_id = target
+                    .strip_prefix("log:")
+                    .and_then(|s| s.parse::<i64>().ok());
+                let row = stmt
+                    .query_row(
+                        params![bot_id, floor, guild_id, user_id, channel_id, target, row_id],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, Option<String>>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                                r.get::<_, Option<String>>(4)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(map_sqlite)?;
+                let Some((id, discord_msg_id, role, content, parent)) = row else {
+                    break;
+                };
+                let content: String = content.chars().take(REPLY_CHAIN_ITEM_CHARS).collect();
+                chain.push(ReplyAncestor {
+                    message_id: discord_msg_id.unwrap_or_else(|| format!("log:{id}")),
+                    text: format!("[{role}] {content}"),
+                });
+                next = parent;
             }
-            Ok(out)
+            chain.reverse();
+            Ok(chain)
         })
         .await
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use super::get_bot_usage_series;
-    use yuuka_web::Db;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    fn seed_db() -> (Db, std::path::PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_msglog_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
+    fn seed_db() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         (db, path)
     }
 
@@ -1030,8 +1176,8 @@ mod tests {
     fn seed_user(path: &std::path::Path, user_id: &str) {
         let conn = rusqlite::Connection::open(path).expect("open");
         conn.execute(
-            "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt) \
-             VALUES (?1, ?1, 'x', 'x')",
+            "INSERT OR IGNORE INTO users (id, username, salt) \
+             VALUES (?1, ?1, 'x')",
             rusqlite::params![user_id],
         )
         .expect("seed user");
@@ -1148,6 +1294,67 @@ mod tests {
         assert_eq!(history.len(), 2, "discord のログは含まず pwa のみ");
         assert_eq!(history[0].content, "pwa-1", "古い順");
         assert_eq!(history[1].content, "pwa-2");
+    }
+
+    use super::{list_pwa_message_days, list_pwa_messages_filtered, PwaMessageFilter};
+
+    /// PWA の発言を `created_at` を指定して 1 行入れ、id を返す。
+    fn insert_pwa_at(path: &std::path::Path, content: &str, created_at: &str) -> i64 {
+        let conn = rusqlite::Connection::open(path).expect("open");
+        conn.execute(
+            "INSERT INTO message_logs (user_id, bot_id, role, content, source, created_at) \
+             VALUES ('u', 'b1', 'user', ?1, 'pwa', ?2)",
+            rusqlite::params![content, created_at],
+        )
+        .expect("insert pwa log");
+        conn.last_insert_rowid()
+    }
+
+    #[tokio::test]
+    async fn pwa_messages_can_be_filtered_by_day_and_after_id() {
+        let (db, path) = seed_db();
+        seed_user(&path, "u");
+        insert_pwa_at(&path, "前日の夜", "2026-12-01 23:59:59");
+        let first_today = insert_pwa_at(&path, "日付が変わった直後", "2026-12-02 00:00:00");
+        insert_pwa_at(&path, "その日の夜", "2026-12-02 23:00:00");
+        insert_pwa_at(&path, "翌日", "2026-12-03 08:00:00");
+
+        let day = list_pwa_messages_filtered(
+            &db,
+            "u",
+            "b1",
+            PwaMessageFilter::Between {
+                start: "2026-12-02 00:00:00".into(),
+                end: "2026-12-03 00:00:00".into(),
+            },
+            200,
+        )
+        .await
+        .unwrap();
+        let contents: Vec<_> = day.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(
+            contents,
+            ["日付が変わった直後", "その日の夜"],
+            "0 時ちょうどは当日・翌 0 時は含まない"
+        );
+
+        let after =
+            list_pwa_messages_filtered(&db, "u", "b1", PwaMessageFilter::After(first_today), 200)
+                .await
+                .unwrap();
+        let contents: Vec<_> = after.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(
+            contents,
+            ["その日の夜", "翌日"],
+            "日付をまたいでも id で拾う"
+        );
+
+        let days = list_pwa_message_days(&db, "u", "b1", 100).await.unwrap();
+        assert_eq!(
+            days,
+            ["2026-12-03", "2026-12-02", "2026-12-01"],
+            "新しい順・重複なし"
+        );
     }
 
     // ─── issue #41 PR #75 レビュー: リッチ返信永続化（P2）・非同期配信の補助クエリ（P1） ───
@@ -1377,6 +1584,48 @@ mod tests {
         assert!(second.message_id > second.since_id);
     }
 
+    /// チャットに残したお知らせ（`is_notification=1`）は応答として数えない: 応答待ちは終わらず、
+    /// 取り残しの掃除の対象にもなり、履歴ではお知らせの印が付く。
+    #[tokio::test]
+    async fn chat_notifications_do_not_count_as_replies() {
+        let (db, path) = seed_db();
+        let accepted = accept_pwa_user_message(&db, "u", "b1", "返事はまだ？")
+            .await
+            .unwrap();
+        rusqlite::Connection::open(&path)
+            .expect("open")
+            .execute(
+                "INSERT INTO message_logs \
+                   (user_id, bot_id, role, content, source, is_notice, is_notification) \
+                 VALUES ('u', 'b1', 'assistant', '会議の 10 分前です', 'pwa', 1, 1)",
+                [],
+            )
+            .expect("insert notification");
+
+        assert!(
+            !has_pwa_assistant_reply_after(&db, "u", "b1", accepted.since_id)
+                .await
+                .unwrap()
+        );
+        let history = list_pwa_messages(&db, "u", "b1", 50).await.unwrap();
+        assert_eq!(
+            history.iter().map(|m| m.notification).collect::<Vec<_>>(),
+            vec![false, true]
+        );
+
+        assert_eq!(fail_orphaned_pwa_turns(&db, SWEEP_NOTICE).await.unwrap(), 1);
+        assert!(
+            has_pwa_assistant_reply_after(&db, "u", "b1", accepted.since_id)
+                .await
+                .unwrap()
+        );
+        // お知らせも、取り残しの通知行も LLM コンテキストには入らない。
+        let ctx = recent_pwa_context(&db, "u", "b1", CONTEXT_LIMIT)
+            .await
+            .unwrap();
+        assert_eq!(ctx.len(), 1, "ctx={ctx:?}");
+    }
+
     #[tokio::test]
     async fn fail_orphaned_pwa_turns_writes_exactly_one_notice_per_orphaned_thread() {
         let (db, path) = seed_db();
@@ -1533,5 +1782,147 @@ mod tests {
             .unwrap();
         assert_eq!(notices, i64::try_from(total).unwrap());
         assert_eq!(fail_orphaned_pwa_turns(&db, SWEEP_NOTICE).await.unwrap(), 0);
+    }
+
+    // ─── R08: 返信元チェーン ───
+
+    use super::{
+        add_guild_message_log, add_linked_assistant_reply, reply_chain, REPLY_CHAIN_ITEM_CHARS,
+        REPLY_CHAIN_MAX,
+    };
+
+    fn texts(chain: &[yuuka_discord::ReplyAncestor]) -> Vec<&str> {
+        chain.iter().map(|e| e.text.as_str()).collect()
+    }
+
+    /// 応答から入力へ、入力から `log:<id>` の応答へと遡り、古い順で返す。別の利用者・循環は辿らない。
+    #[tokio::test]
+    async fn reply_chain_follows_linked_replies_oldest_first_within_the_user_scope() {
+        let (db, path) = seed_db();
+        seed_user(&path, "u");
+        seed_user(&path, "other");
+        add_message_log(&db, "u", "b1", "user", "質問1", Some("d1"), None)
+            .await
+            .unwrap();
+        let answer = add_linked_assistant_reply(&db, "u", "b1", "回答1", Some("d1"), None, None)
+            .await
+            .unwrap();
+        let log_ref = format!("log:{answer}");
+        add_message_log(&db, "u", "b1", "user", "質問2", Some("d2"), Some(&log_ref))
+            .await
+            .unwrap();
+        // 同じ Discord ID でも別の利用者の行は辿らない。
+        add_message_log(&db, "other", "b1", "user", "他人", Some("d9"), None)
+            .await
+            .unwrap();
+
+        let chain = reply_chain(&db, "u", "b1", None, None, false, Some("d2"))
+            .await
+            .unwrap();
+        assert_eq!(
+            texts(&chain),
+            ["[user] 質問1", "[assistant] 回答1", "[user] 質問2"]
+        );
+        let ids: Vec<&str> = chain.iter().map(|e| e.message_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["d1", log_ref.as_str(), "d2"],
+            "Discord の ID が無い行は log:<id>"
+        );
+        let none = reply_chain(&db, "u", "b1", None, None, false, Some("d9"))
+            .await
+            .unwrap();
+        assert!(none.is_empty(), "別の利用者の発言は返信元にしない");
+
+        // 循環は 1 周で打ち切る。
+        add_message_log(&db, "u", "b1", "user", "A", Some("c1"), Some("c2"))
+            .await
+            .unwrap();
+        add_message_log(&db, "u", "b1", "user", "B", Some("c2"), Some("c1"))
+            .await
+            .unwrap();
+        let cyclic = reply_chain(&db, "u", "b1", None, None, false, Some("c1"))
+            .await
+            .unwrap();
+        assert_eq!(texts(&cyclic), ["[user] B", "[user] A"]);
+
+        // リセット境界より前の発言は復元しない（直近コンテキストと同じ floor）。
+        clear_context(&db, "u", "b1").await.unwrap();
+        let after_reset = reply_chain(&db, "u", "b1", None, None, false, Some("d2"))
+            .await
+            .unwrap();
+        assert!(after_reset.is_empty());
+    }
+
+    /// ギルドは同じチャンネルの行だけを辿り、件数と 1 件の文字数に上限がある。
+    #[tokio::test]
+    async fn reply_chain_stays_in_the_guild_channel_and_is_bounded() {
+        let (db, path) = seed_db();
+        seed_user(&path, "u");
+        add_guild_message_log(
+            &db,
+            "b1",
+            "g1",
+            "u",
+            "user",
+            "別チャンネル",
+            Some("x1"),
+            None,
+            Some("c2"),
+        )
+        .await
+        .unwrap();
+        add_guild_message_log(
+            &db,
+            "b1",
+            "g1",
+            "u",
+            "user",
+            "同じチャンネル",
+            Some("x2"),
+            Some("x1"),
+            Some("c1"),
+        )
+        .await
+        .unwrap();
+        let chain = reply_chain(&db, "u", "b1", Some("g1"), Some("c1"), false, Some("x2"))
+            .await
+            .unwrap();
+        assert_eq!(texts(&chain), ["[user] 同じチャンネル"]);
+
+        let long = "あ".repeat(REPLY_CHAIN_ITEM_CHARS + 10);
+        let mut parent: Option<String> = None;
+        for i in 0..REPLY_CHAIN_MAX + 3 {
+            let id = format!("m{i}");
+            add_guild_message_log(
+                &db,
+                "b1",
+                "g1",
+                "u",
+                "user",
+                &long,
+                Some(&id),
+                parent.as_deref(),
+                Some("c1"),
+            )
+            .await
+            .unwrap();
+            parent = Some(id);
+        }
+        let chain = reply_chain(
+            &db,
+            "u",
+            "b1",
+            Some("g1"),
+            Some("c1"),
+            false,
+            parent.as_deref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(chain.len(), REPLY_CHAIN_MAX, "新しい側から上限件数まで");
+        assert!(chain
+            .iter()
+            .all(|t| t.text.chars().count() == "[user] ".chars().count() + REPLY_CHAIN_ITEM_CHARS));
     }
 }

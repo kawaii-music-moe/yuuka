@@ -5,9 +5,10 @@
 //! `has_secret` フラグのみを露出し、暗号文は決して JSON へ出さない（§3.13.4）。
 
 use base64::Engine as _;
-use rusqlite::{params, OptionalExtension, Row};
-use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use rusqlite::{params, Row};
+use yuuka_core::{DbError, LimitedItem};
+use yuuka_db::limits::ensure_can_add;
+use yuuka_db::{execute_changed, map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
 
 /// 暗号化済みシークレットの 3 列（hex）。
@@ -23,6 +24,9 @@ pub struct EncryptedSecret {
 pub struct WebhookEndpoint {
     pub id: i64,
     pub user_id: String,
+    /// 帰属 Bot（受信で作る通知・ToDo・リマインドの Bot）。V26 以前の行で持ち主に所有 Bot が無かった
+    /// 場合だけ `None`。
+    pub bot_id: Option<String>,
     pub name: String,
     pub token: String,
     pub secret_encrypted: Option<String>,
@@ -100,6 +104,7 @@ fn row_to_endpoint(row: &Row) -> rusqlite::Result<WebhookEndpoint> {
     Ok(WebhookEndpoint {
         id: row.get("id")?,
         user_id: row.get("user_id")?,
+        bot_id: row.get("bot_id")?,
         name: row.get("name")?,
         token: row.get("token")?,
         secret_encrypted: row.get("secret_encrypted")?,
@@ -116,19 +121,24 @@ fn row_to_endpoint(row: &Row) -> rusqlite::Result<WebhookEndpoint> {
     })
 }
 
-/// エンドポイントを作成し、作成後の行を返す（Node `createEndpoint`）。
+/// エンドポイントを作成し、作成後の行を返す（Node `createEndpoint`）。`bot_id` は作成時に選択中の
+/// Bot（ルートが `resolve_scope` で解決済み）で、受信で作る通知・ToDo・リマインドの帰属先になる。
 ///
 /// # Errors
-/// 書き込み・取得失敗時 [`DbError`]。
+/// 件数の上限なら [`DbError::LimitReached`]、書き込み・取得失敗時 [`DbError`]。
 pub async fn create_endpoint(
     db: &Db,
     user_id: &str,
+    bot_id: &str,
     input: EndpointCreate,
 ) -> Result<WebhookEndpoint, DbError> {
     let uid = user_id.to_owned();
+    let bid = bot_id.to_owned();
     let token = generate_token();
+    let limits = db.limits;
     db.writer
         .transaction(move |tx| {
+            ensure_can_add(tx, &limits, LimitedItem::Webhook, &uid)?;
             let (enc, iv, tag) = match input.secret {
                 Some(s) => (Some(s.encrypted), Some(s.iv), Some(s.tag)),
                 None => (None, None, None),
@@ -137,8 +147,8 @@ pub async fn create_endpoint(
                 "INSERT INTO webhook_endpoints \
                    (user_id, name, token, secret_encrypted, secret_iv, secret_tag, \
                     notify_target_type, notify_target_id, template, filter_keyword, \
-                    create_todo, create_reminder) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    create_todo, create_reminder, bot_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     uid,
                     input.name,
@@ -152,6 +162,7 @@ pub async fn create_endpoint(
                     input.filter_keyword,
                     i64::from(input.create_todo),
                     i64::from(input.create_reminder),
+                    bid,
                 ],
             )
             .map_err(map_sqlite)?;
@@ -178,13 +189,12 @@ pub async fn get_endpoint(
     let uid = user_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT * FROM webhook_endpoints WHERE user_id = ?1 AND id = ?2",
                 params![uid, id],
                 row_to_endpoint,
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -200,38 +210,38 @@ pub async fn get_endpoint_by_token(
     let token = token.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT * FROM webhook_endpoints WHERE token = ?1",
                 params![token],
                 row_to_endpoint,
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
 
-/// 本人のエンドポイント一覧（created_at DESC・Node `listEndpoints`）。
+/// 本人・選択中 Bot のエンドポイント一覧（created_at DESC・Node `listEndpoints`）。
+/// 帰属 Bot が無い行（V26 で寄せ先が無かった旧行）も、管理できるよう含める。
 ///
 /// # Errors
 /// 読み取り失敗時 [`DbError`]。
-pub async fn list_endpoints(db: &Db, user_id: &str) -> Result<Vec<WebhookEndpoint>, DbError> {
+pub async fn list_endpoints(
+    db: &Db,
+    user_id: &str,
+    bot_id: &str,
+) -> Result<Vec<WebhookEndpoint>, DbError> {
     let uid = user_id.to_owned();
+    let bid = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT * FROM webhook_endpoints WHERE user_id = ?1 ORDER BY created_at DESC",
-                )
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![uid], row_to_endpoint)
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
+            query_all(
+                conn,
+                "SELECT * FROM webhook_endpoints \
+                     WHERE user_id = ?1 AND (bot_id = ?2 OR bot_id IS NULL) \
+                     ORDER BY created_at DESC",
+                params![uid, bid],
+                row_to_endpoint,
+            )
         })
         .await
 }
@@ -282,31 +292,29 @@ pub async fn update_endpoint(
     let uid = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE webhook_endpoints SET \
+            execute_changed(
+                tx,
+                "UPDATE webhook_endpoints SET \
                        name = ?1, secret_encrypted = ?2, secret_iv = ?3, secret_tag = ?4, \
                        notify_target_type = ?5, notify_target_id = ?6, template = ?7, \
                        filter_keyword = ?8, create_todo = ?9, create_reminder = ?10, enabled = ?11 \
                      WHERE user_id = ?12 AND id = ?13",
-                    params![
-                        name,
-                        enc,
-                        iv,
-                        tag,
-                        notify_type,
-                        notify_id,
-                        template,
-                        filter,
-                        i64::from(create_todo),
-                        i64::from(create_reminder),
-                        i64::from(enabled),
-                        uid,
-                        id,
-                    ],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![
+                    name,
+                    enc,
+                    iv,
+                    tag,
+                    notify_type,
+                    notify_id,
+                    template,
+                    filter,
+                    i64::from(create_todo),
+                    i64::from(create_reminder),
+                    i64::from(enabled),
+                    uid,
+                    id,
+                ],
+            )
         })
         .await
 }
@@ -319,13 +327,11 @@ pub async fn delete_endpoint(db: &Db, user_id: &str, id: i64) -> Result<bool, Db
     let uid = user_id.to_owned();
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "DELETE FROM webhook_endpoints WHERE user_id = ?1 AND id = ?2",
-                    params![uid, id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+            execute_changed(
+                tx,
+                "DELETE FROM webhook_endpoints WHERE user_id = ?1 AND id = ?2",
+                params![uid, id],
+            )
         })
         .await
 }
@@ -365,59 +371,82 @@ pub async fn add_delivery(
         .await
 }
 
+/// 受信から 1 時間後の単発リマインドを作る（Node `addReminder(..., source: "webhook")`）。作成した id を返す。
+///
+/// `ReminderRepo::add` は Web UI 由来として `source='manual'` 固定のため、受信元を残せるよう
+/// ここで直接挿入する（`source='webhook'`・`source_id`=エンドポイント id）。発火時刻は DB の
+/// ローカル時刻形式（`'YYYY-MM-DD HH:MM:SS'`）で、cron の字句比較と揃う。
+///
+/// # Errors
+/// 書き込み失敗時 [`DbError`]。
+pub async fn add_webhook_reminder(
+    db: &Db,
+    endpoint: &WebhookEndpoint,
+    bot_id: &str,
+    message: &str,
+) -> Result<i64, DbError> {
+    let uid = endpoint.user_id.clone();
+    let bid = bot_id.to_owned();
+    let message = message.to_owned();
+    let target_type = if endpoint.notify_target_type == "channel" {
+        "channel"
+    } else {
+        "dm"
+    };
+    let target_id = endpoint.notify_target_id.clone();
+    let source_id = endpoint.id.to_string();
+    db.writer
+        .transaction(move |tx| {
+            tx.execute(
+                "INSERT INTO reminders \
+                   (user_id, bot_id, message, trigger_at, target_type, target_id, status, \
+                    source, source_id, created_at) \
+                 VALUES (?1, ?2, ?3, datetime('now', 'localtime', '+1 hour'), ?4, ?5, 'pending', \
+                         'webhook', ?6, datetime('now', 'localtime'))",
+                params![uid, bid, message, target_type, target_id, source_id],
+            )
+            .map_err(map_sqlite)?;
+            Ok(tx.last_insert_rowid())
+        })
+        .await
+}
+
 /// 受信履歴（id DESC・`endpoint_id` 絞り込み可・Node `listDeliveries`）。
+/// 選択中 Bot のエンドポイント（帰属 Bot が無い旧行を含む）の分だけ返す。
 ///
 /// # Errors
 /// 読み取り失敗時 [`DbError`]。
 pub async fn list_deliveries(
     db: &Db,
     user_id: &str,
+    bot_id: &str,
     endpoint_id: Option<i64>,
     limit: i64,
 ) -> Result<Vec<WebhookDelivery>, DbError> {
     let uid = user_id.to_owned();
+    let bid = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut out = Vec::new();
-            let map = |row: &Row| {
-                Ok(WebhookDelivery {
-                    id: row.get("id")?,
-                    endpoint_id: row.get("endpoint_id")?,
-                    user_id: row.get("user_id")?,
-                    payload: row.get("payload")?,
-                    status: row.get("status")?,
-                    detail: row.get("detail")?,
-                    created_at: row.get("created_at")?,
-                })
-            };
-            if let Some(eid) = endpoint_id {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT * FROM webhook_deliveries WHERE user_id = ?1 AND endpoint_id = ?2 \
-                         ORDER BY id DESC LIMIT ?3",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, eid, limit], map)
-                    .map_err(map_sqlite)?;
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-            } else {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT * FROM webhook_deliveries WHERE user_id = ?1 \
-                         ORDER BY id DESC LIMIT ?2",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![uid, limit], map)
-                    .map_err(map_sqlite)?;
-                for row in rows {
-                    out.push(row.map_err(map_sqlite)?);
-                }
-            }
-            Ok(out)
+            query_all(
+                conn,
+                "SELECT * FROM webhook_deliveries \
+                     WHERE user_id = ?1 AND (?3 IS NULL OR endpoint_id = ?3) \
+                       AND endpoint_id IN (SELECT id FROM webhook_endpoints \
+                                            WHERE user_id = ?1 AND (bot_id = ?2 OR bot_id IS NULL)) \
+                     ORDER BY id DESC LIMIT ?4",
+                params![uid, bid, endpoint_id, limit],
+                |row: &Row| {
+                    Ok(WebhookDelivery {
+                        id: row.get("id")?,
+                        endpoint_id: row.get("endpoint_id")?,
+                        user_id: row.get("user_id")?,
+                        payload: row.get("payload")?,
+                        status: row.get("status")?,
+                        detail: row.get("detail")?,
+                        created_at: row.get("created_at")?,
+                    })
+                },
+            )
         })
         .await
 }

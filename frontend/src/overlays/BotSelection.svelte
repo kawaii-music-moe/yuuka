@@ -4,47 +4,34 @@
 // 旧 index.html #bot-selection-overlay + app.js の fetchBotList / renderBotList /
 // selectBot / createBotForm / btn-open-* 配線を移植。
 //
-// - 一覧取得は botApi.list()（scope:'user'）。統計カードは connected/running で集計。
-// - Bot 選択は activeBot ストア（selectBot）へ委譲 → /bot/config へ遷移。
-// - 作成は共通 Modal。プリセット表示名は botApi.presets() で上書き。
-// - Discord 同期 / プロフィール編集 / 削除（デフォルト Bot 以外）。
-// - 統合管理 / アカウント管理 / 管理者設定（admin のみ）への遷移は HomeSidebar（共通）。
+// - 一覧取得は botApi.list()（scope:'user'）。Bot は 1 行ずつのリストで並べる。
+// - Bot 選択は activeBot ストア（selectBot）へ委譲 → /bot/dashboard へ遷移。
+// - 作成は共通 Modal。種類はパーソナル秘書のみ（汎用モードは新しく選べない）。
+// - 起動・停止（オーナー本人の Bot のみ。旧 統合管理 › Bot ヘルスから移した）/ Discord 同期 /
+//   プロフィール編集 / 削除（デフォルト Bot 以外）。
+// - あなたの設定 / 連携サービス / 管理者設定（admin のみ）への遷移は HomeSidebar（共通）。
 // ─────────────────────────────────────────────────────────────────────────
 import { onMount } from "svelte";
-import { ApiError } from "$lib/api/client";
 import { botApi } from "$lib/api/services";
-import type { BotView, PresetOption } from "$lib/api/types";
+import type { BotView } from "$lib/api/types";
+import { canControlRuntime, controlRuntime } from "$lib/botRuntime";
 import { confirmDialog, Icon, Modal } from "$lib/components/ui";
 import { navigateTo } from "$lib/router";
 import { selectBot } from "$lib/stores/activeBot";
 import { currentUser } from "$lib/stores/session";
-import { pushToast } from "$lib/stores/toast";
+import { toastError } from "$lib/stores/toast";
 import HomeSidebar from "./HomeSidebar.svelte";
 
 let bots = $state<BotView[]>([]);
-let presets = $state<PresetOption[]>([]);
 let loading = $state(false);
 
 // 作成モーダル
 let createOpen = $state(false);
 let newBotName = $state("");
-let newBotPreset = $state("secretary");
 
-// プロフィール編集モーダル
-let editOpen = $state(false);
-let editBotId = $state("");
-let editBotName = $state("");
-let editBotAvatar = $state("");
-
-function reportError(e: unknown): void {
-	pushToast(
-		e instanceof ApiError ? e.message : "エラーが発生しました",
-		"error",
-	);
-}
-
+// 一覧（/api/bots）はシステムデフォルト Bot を含まない（案内役で個人データを持たないため・issue #140）。
 function isDefaultBot(id: string): boolean {
-	return id.startsWith("bot_default_") || id === "system_default";
+	return id.startsWith("bot_default_");
 }
 
 async function loadBots(): Promise<void> {
@@ -53,40 +40,16 @@ async function loadBots(): Promise<void> {
 		const res = await botApi.list();
 		bots = res.bots ?? [];
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 		bots = [];
 	} finally {
 		loading = false;
 	}
 }
 
-async function loadPresets(): Promise<void> {
-	try {
-		const res = await botApi.presets();
-		presets = res.presets ?? [];
-	} catch {
-		/* 表示名は既定値で続行 */
-	}
-}
-
 onMount(() => {
 	void loadBots();
-	void loadPresets();
 });
-
-// ── 統計（旧 renderBotList の home-stats） ──
-const total = $derived(bots.length);
-const online = $derived(bots.filter((b) => b.connected).length);
-const connecting = $derived(
-	bots.filter((b) => b.running && !b.connected).length,
-);
-const stopped = $derived(bots.filter((b) => !b.running).length);
-
-// ── プリセット表示名（作成 select 用ラベル。旧 refreshPresetOptions） ──
-function presetLabel(preset: string, fallback: string): string {
-	const p = presets.find((x) => x.preset === preset);
-	return p?.display_name ?? fallback;
-}
 
 // ── Bot カードの表示メタ（旧 renderBotList のステータス計算） ──
 function statusOf(bot: BotView): { dot: string; label: string } {
@@ -101,7 +64,7 @@ function statusOf(bot: BotView): { dot: string; label: string } {
 }
 
 function displayName(bot: BotView): string {
-	return bot.discord_username || bot.name;
+	return bot.name;
 }
 
 // ── Bot 選択（旧 selectBot） ──
@@ -116,36 +79,23 @@ function choose(bot: BotView): void {
 	navigateTo("/bot/dashboard");
 }
 
+// ── 起動・停止（旧 統合管理 › Bot ヘルス） ──
+async function toggleRuntime(bot: BotView): Promise<void> {
+	try {
+		const wait = await controlRuntime(bot.running ? "stop" : "start", bot.id);
+		setTimeout(() => void loadBots(), wait);
+	} catch (e) {
+		toastError(e);
+	}
+}
+
 // ── Discord 同期（旧 syncBtn） ──
 async function syncDiscord(bot: BotView): Promise<void> {
 	try {
 		await botApi.syncDiscord(bot.id);
 		await loadBots();
 	} catch (e) {
-		reportError(e);
-	}
-}
-
-// ── プロフィール編集モーダル ──
-function openEdit(bot: BotView): void {
-	editBotId = bot.id;
-	editBotName = displayName(bot);
-	editBotAvatar = bot.discord_avatar_url || "";
-	editOpen = true;
-}
-
-async function saveEdit(e: SubmitEvent): Promise<void> {
-	e.preventDefault();
-	try {
-		await botApi.updateProfile({
-			botId: editBotId,
-			name: editBotName.trim(),
-			avatarUrl: editBotAvatar.trim() || null,
-		});
-		editOpen = false;
-		await loadBots();
-	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
@@ -161,31 +111,27 @@ async function removeBot(bot: BotView): Promise<void> {
 		await botApi.remove(bot.id);
 		await loadBots();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
 // ── 作成（旧 createBotForm submit） ──
 function openCreate(): void {
 	newBotName = "";
-	newBotPreset = "secretary";
 	createOpen = true;
 }
 
 async function submitCreate(e: SubmitEvent): Promise<void> {
 	e.preventDefault();
 	try {
-		const res = await botApi.create({
+		await botApi.create({
 			name: newBotName.trim(),
-			preset: newBotPreset,
+			preset: "secretary",
 		});
 		createOpen = false;
-		if (newBotPreset === "mcp_assistant" && res.message) {
-			pushToast(res.message, "info", 8000);
-		}
 		await loadBots();
 	} catch (e) {
-		reportError(e);
+		toastError(e);
 	}
 }
 
@@ -212,35 +158,12 @@ let sidebarOpen = $state(false);
 
 		<div class="home-dashboard">
 
-		<!-- グリーティング + サマリー -->
+		<!-- グリーティング -->
 		<div class="home-hero">
 			<div class="home-greeting">
 				<h1 class="home-greeting-title">
 					おかえりなさい、{$currentUser?.username ?? "—"}
 				</h1>
-				<p class="home-greeting-sub">AIアシスタントの管理ポータルへようこそ</p>
-			</div>
-			<div class="home-stats">
-				<div class="home-stat-card">
-					<div class="home-stat-label">TOTAL BOTS</div>
-					<div class="home-stat-value">{total}</div>
-					<div class="home-stat-sub">登録済みアシスタント</div>
-				</div>
-				<div class="home-stat-card stat-online">
-					<div class="home-stat-label">ONLINE</div>
-					<div class="home-stat-value">{online}</div>
-					<div class="home-stat-sub">Discord接続中</div>
-				</div>
-				<div class="home-stat-card" class:stat-warning={connecting > 0}>
-					<div class="home-stat-label">CONNECTING</div>
-					<div class="home-stat-value">{connecting}</div>
-					<div class="home-stat-sub">接続処理中</div>
-				</div>
-				<div class="home-stat-card">
-					<div class="home-stat-label">STOPPED</div>
-					<div class="home-stat-value">{stopped}</div>
-					<div class="home-stat-sub">停止中</div>
-				</div>
 			</div>
 		</div>
 
@@ -249,14 +172,14 @@ let sidebarOpen = $state(false);
 			<div class="home-section-header">
 				<div class="home-section-label">
 					<span class="material-symbols-outlined home-section-icon">robot_2</span>
-					<h2 class="home-section-title">アシスタント Bot</h2>
+					<h2 class="home-section-title">あなたのBot</h2>
 				</div>
 				<button type="button" class="btn btn-primary btn-sm" onclick={openCreate}>
 					<Icon name="add" class="icon-button-left" />新規作成
 				</button>
 			</div>
 
-			<div class="bot-cards-grid">
+			<div class="bot-list">
 				{#each bots as bot (bot.id)}
 					{@const st = statusOf(bot)}
 					<div
@@ -293,6 +216,20 @@ let sidebarOpen = $state(false);
 								<span class="bot-run-dot {st.dot}"></span>{st.label}
 							</div>
 							<div class="bot-item-actions">
+								{#if canControlRuntime(bot, $currentUser?.discordId)}
+									<button
+										type="button"
+										class="btn-sync-discord"
+										title={bot.running ? "Botを停止" : "Botを起動"}
+										aria-label={bot.running ? "Botを停止" : "Botを起動"}
+										onclick={(e) => {
+											e.stopPropagation();
+											void toggleRuntime(bot);
+										}}
+									>
+										<Icon name={bot.running ? "stop_circle" : "play_circle"} size={15} />
+									</button>
+								{/if}
 								<button
 									type="button"
 									class="btn-sync-discord"
@@ -305,17 +242,6 @@ let sidebarOpen = $state(false);
 									<Icon name="sync" size={15} />
 								</button>
 								{#if !isDefaultBot(bot.id)}
-									<button
-										type="button"
-										class="btn-sync-discord"
-										title="名前・アイコンを編集"
-										onclick={(e) => {
-											e.stopPropagation();
-											openEdit(bot);
-										}}
-									>
-										<Icon name="edit" size={15} />
-									</button>
 									<button
 										type="button"
 										class="btn-delete-bot-inline"
@@ -331,6 +257,8 @@ let sidebarOpen = $state(false);
 							</div>
 						</div>
 					</div>
+				{:else}
+					<p class="bot-list-empty">{loading ? "読み込み中…" : "Bot はまだありません。"}</p>
 				{/each}
 			</div>
 		</div>
@@ -372,37 +300,6 @@ let sidebarOpen = $state(false);
 			/>
 			<span class="field-sub">※AIのキャラクター設定は作成後に「ペルソナ」タブで管理できます。</span>
 		</div>
-		<div class="form-group">
-			<label for="new-bot-preset">Botの種類（プリセット）</label>
-			<select id="new-bot-preset" bind:value={newBotPreset}>
-				<option value="secretary">{presetLabel("secretary", "パーソナル秘書")}</option>
-				<option value="mcp_assistant">{presetLabel("mcp_assistant", "汎用モード")}</option>
-			</select>
-			<span class="field-sub"
-				>※パーソナル秘書: 現行のフル機能（個人向け）。汎用モード: MCP接続・ペルソナ・メモリのみのサーバー常駐Bot（Bot専用のGemini
-				APIキーが必要）。</span
-			>
-		</div>
 		<button type="submit" class="btn btn-primary btn-block">作成する</button>
-	</form>
-</Modal>
-
-<!-- Bot プロフィール編集モーダル -->
-<Modal bind:open={editOpen} title="Botプロフィールの編集">
-	<form onsubmit={saveEdit}>
-		<div class="form-group">
-			<label for="edit-bot-profile-name">表示名 *</label>
-			<input type="text" id="edit-bot-profile-name" required bind:value={editBotName} />
-		</div>
-		<div class="form-group">
-			<label for="edit-bot-profile-avatar">アバターURL</label>
-			<input
-				type="text"
-				id="edit-bot-profile-avatar"
-				placeholder="https://..."
-				bind:value={editBotAvatar}
-			/>
-		</div>
-		<button type="submit" class="btn btn-primary btn-block">保存する</button>
 	</form>
 </Modal>

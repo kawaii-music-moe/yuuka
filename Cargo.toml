@@ -9,6 +9,7 @@
 resolver = "2"
 members = [
     "crates/yuuka-core",
+    "crates/yuuka-outbound",
     "crates/yuuka-crypto",
     "crates/yuuka-db",
     "crates/yuuka-types",
@@ -26,6 +27,7 @@ members = [
     "crates/yuuka-client-api",
     "crates/yuuka-timeline",
     "crates/yuuka-reminder",
+    "crates/yuuka-device",
     "crates/yuuka-personal",
     "crates/yuuka-credential",
     "crates/yuuka-playbook",
@@ -34,6 +36,7 @@ members = [
     "crates/yuuka-settings",
     "crates/yuuka-google",
     "crates/yuuka-integrated",
+    "crates/yuuka-mail",
     "crates/yuuka-mcp",
     "crates/yuuka-botassistant",
     "crates/yuuka-briefing",
@@ -43,6 +46,7 @@ members = [
     "crates/yuuka-browser",
     "crates/yuuka-chart",
     "crates/yuuka-synapse",
+    "crates/yuuka-test-support",
     "xtask",
 ]
 exclude = [
@@ -51,6 +55,7 @@ exclude = [
 ]
 
 [workspace.package]
+version = "3.0.0"            # リリースの版（scripts/release.mjs set で全体をまとめて変える）
 edition = "2021"            # オープン決定事項#4（2021 か 2024 か）: 既定 2021 を採用
 rust-version = "1.96"
 license = "MIT"            # プロジェクト方針（package.json）に一致。全メンバーが継承。
@@ -88,33 +93,36 @@ panic_in_result_fn = "deny"
 # ── 共有依存（バージョンは 2026-07-01 実測。docs/rust-rewrite/00-decisions.md に整合） ──
 [workspace.dependencies]
 # foundation で実際に使う依存のみ features 展開。feature crate は Phase 0 では yuuka-core のみに依存する。
-tokio                    = { version = "1.52", features = ["full"] }
+tokio                    = { version = "1.54", features = ["full"] }                # 1.54: RUSTSEC-2026-0386（AsyncFd I/O safety）対応版
 thiserror                = "2.0.18"
 axum                     = { version = "0.8.9", features = ["ws", "macros"] }
 tower                    = "0.5"
 tower-http               = { version = "0.6", features = ["fs", "compression-br", "compression-gzip", "set-header"] }  # 0.7 は axum 0.8.9 未対応の恐れ→0.6 固定
 hyper                    = "1"
-rusqlite                 = { version = "0.32", features = ["bundled"] }
-deadpool-sqlite          = "0.13"
-refinery                 = { version = "0.9", features = ["rusqlite"] }
+rusqlite                 = { version = "0.41", features = ["bundled"] }
+refinery                 = { version = "0.10", features = ["rusqlite"] }
 backon                   = "1.6"                                                # backoff は RUSTSEC-2025-0012 で禁止
 tokio-graceful-shutdown  = "0.19"
 recloser                 = "1.4"
-twilight-gateway         = "0.17"
+# 圧縮は zstd ではなく zlib。既定の zstd は zstd-safe 7.x 固定で RUSTSEC-2026-0398/0403 を解消できないため
+twilight-gateway         = { version = "0.17", default-features = false, features = ["rustls-platform-verifier", "twilight-http", "zlib"] }
 twilight-http            = "0.17"
 twilight-model           = "0.17"
 twilight-cache-inmemory  = "0.17"
 twilight-util            = "0.17"
-reqwest                  = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2", "charset"] }  # 0.13 は存在しない（最新 0.12.x）。native-tls を避け rustls 固定
+reqwest                  = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2", "charset"] }  # native-tls を避け rustls 固定。yuuka-mcp だけは rmcp の都合で 0.13 を直接使う
 eventsource-stream       = "0.2"
 serde                    = { version = "1", features = ["derive"] }
 serde_json               = "1"
 secrecy                  = "0.10"
 ts-rs                    = "12"                                                 # オープン決定#1: utoipa 5.5 + openapi-typescript 代替
-rmcp                     = { version = "2.0", features = ["client"] }
+rmcp                     = { version = "3.9", features = ["client"] }          # 3.7 未満は OAuth の SSRF 勧告（RUSTSEC-2026-0457 ほか）の対象
 extism                   = "1.30"
 redis                    = { version = "0.27", features = ["tokio-comp", "connection-manager"] }  # or fred（tokio-comp + 自動再接続）
 sha2                     = "0.10"                                               # セッション/デスクトップトークンの sha256hex
+hmac                     = "0.12"                                               # Webhook 受信の HMAC-SHA256 署名検証（Node webhookSignature.ts パリティ・既存の推移依存と同版）
+jsonwebtoken             = { version = "9.3", default-features = false }        # OIDC の ID トークン・logout_token の検証（JWKS・ES256/RS256）。暗号は ring（rustls と同じ）に任せる
+ring                     = "0.17"                                               # テストで OIDC プロバイダーの署名鍵を作る（rustls の推移依存と同版）
 base64                   = "0.22"                                               # Discord 添付 → Gemini inlineData 用 base64
 # ── 保存時暗号化（yuuka-crypto・Node src/utils/crypto.ts パリティ・P1-5） ──
 aes-gcm                  = "0.10"                                               # AES-256-GCM（Node createCipheriv aes-256-gcm 相当・12B IV / 16B tag）
@@ -122,18 +130,19 @@ scrypt                   = "0.11"                                               
 argon2                   = "0.5"                                                # ユーザー鍵導出（Node @node-rs/argon2 hashRawSync・Argon2id m=19456/t=2/p=1）
 hex                      = "0.4"                                                # 暗号文/IV/authTag の hex 表現（Node の hex 文字列と相互運用）
 getrandom                = "0.2"                                                # IV（12B CSPRNG）生成
-bcrypt                   = "0.16"                                               # パスワードハッシュ（Node bcryptjs v3・$2b$ cost 12 と相互運用・P1-1）
 regex                    = "1"                                                  # Discord 非対応 Markdown 変換（toDiscordMarkdown 移植）
 async-trait              = "0.1"
 tracing                  = "0.1"
 tracing-subscriber       = { version = "0.3", features = ["env-filter", "fmt"] }
-serde_yaml               = "0.9"
-chrono                   = { version = "0.4", default-features = false, features = ["clock", "std"] }  # cron スケジューラのローカル壁時計（node-cron はローカル時刻）。SQLite datetime とは別用途
-croner                   = "2"                                                  # 5-field cron 式の次回発火計算（node-cron / cron-parser パリティ）
-zip                      = { version = "8", default-features = false, features = ["deflate-flate2"] }  # バックアップ ZIP（Node archiver 相当）。deflate のみ（bzip2/zstd/lzma/aes 非有効＝MIT/Apache/Zlib のみに限定）
+granit-parser            = { version = "2", default-features = false, features = ["std", "error_messages"] }  # config.yaml の構文解析（safe Rust・forbid(unsafe_code)。値の解釈は yuuka-core config/yaml.rs で serde_yaml 0.9 互換に実装）
+ryu                      = "1"                                                  # config.yaml の浮動小数を旧 serde_yaml と同一表記で文字列化
+jiff                     = "1"                                                  # chrono（非メンテ RUSTSEC-2026-0543）の代替。cron スケジューラのローカル壁時計（node-cron はローカル時刻）
+croner                   = { version = "5", default-features = false, features = ["std", "jiff"] }  # 5-field cron 式の次回発火計算（node-cron / cron-parser パリティ）
+zip                      = { version = "9", default-features = false, features = ["deflate-flate2"] }  # バックアップ ZIP（Node archiver 相当）。deflate のみ（bzip2/zstd/lzma/aes 非有効＝MIT/Apache/Zlib のみに限定）
 tempfile                 = "3"                                                  # バックアップの一時 SQLite/ZIP（scratch ディレクトリ相当）
 
 # yuuka クレート間の内部依存（パス依存）
+yuuka-outbound = { path = "crates/yuuka-outbound" }
 yuuka-core   = { path = "crates/yuuka-core" }
 yuuka-crypto = { path = "crates/yuuka-crypto" }
 yuuka-db    = { path = "crates/yuuka-db" }
@@ -150,6 +159,7 @@ yuuka-schedule   = { path = "crates/yuuka-schedule" }
 yuuka-client-api = { path = "crates/yuuka-client-api" }
 yuuka-timeline   = { path = "crates/yuuka-timeline" }
 yuuka-reminder   = { path = "crates/yuuka-reminder" }
+yuuka-device     = { path = "crates/yuuka-device" }
 yuuka-personal   = { path = "crates/yuuka-personal" }
 yuuka-credential = { path = "crates/yuuka-credential" }
 yuuka-playbook   = { path = "crates/yuuka-playbook" }
@@ -158,6 +168,7 @@ yuuka-admin      = { path = "crates/yuuka-admin" }
 yuuka-settings   = { path = "crates/yuuka-settings" }
 yuuka-google     = { path = "crates/yuuka-google" }
 yuuka-integrated = { path = "crates/yuuka-integrated" }
+yuuka-mail       = { path = "crates/yuuka-mail" }
 yuuka-mcp        = { path = "crates/yuuka-mcp" }
 yuuka-botassistant = { path = "crates/yuuka-botassistant" }
 yuuka-briefing   = { path = "crates/yuuka-briefing" }
@@ -168,3 +179,4 @@ yuuka-browser    = { path = "crates/yuuka-browser" }
 yuuka-chart      = { path = "crates/yuuka-chart" }
 yuuka-services   = { path = "crates/yuuka-services" }
 yuuka-synapse    = { path = "crates/yuuka-synapse" }
+yuuka-test-support = { path = "crates/yuuka-test-support" }  # テスト専用（dev-dependencies のみ）

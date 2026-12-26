@@ -11,10 +11,10 @@ use std::future::Future;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Local;
+use jiff::ZonedDateTime;
 
 use crate::context::ServiceContext;
-use crate::cron_util;
+use yuuka_core::cron_util;
 
 /// cron スケジュール。cron 整列（分境界で発火）と固定間隔（metrics の setInterval）を区別する。
 #[derive(Debug, Clone)]
@@ -25,8 +25,8 @@ pub enum Schedule {
     Hourly,
     /// 毎日 `hour:minute`（ローカル）。
     DailyAt { hour: u32, minute: u32 },
-    /// 任意の 5-field cron 式（ユーザー由来ではなくサービス定義の固定式）。
-    Cron(&'static str),
+    /// 任意の 5-field cron 式（ユーザー由来ではなくサービス定義の式、または起動時に検証済みの設定値）。
+    Cron(String),
     /// 固定間隔（秒）。cron 非整列（現行 metrics の `setInterval`）。
     FixedSecs(u64),
 }
@@ -38,7 +38,7 @@ impl Schedule {
             Schedule::EveryMinute => Some("* * * * *".to_owned()),
             Schedule::Hourly => Some("0 * * * *".to_owned()),
             Schedule::DailyAt { hour, minute } => Some(format!("{minute} {hour} * * *")),
-            Schedule::Cron(expr) => Some((*expr).to_owned()),
+            Schedule::Cron(expr) => Some(expr.clone()),
             Schedule::FixedSecs(_) => None,
         }
     }
@@ -47,14 +47,16 @@ impl Schedule {
     ///
     /// cron 整列は次回ローカル発火時刻まで、`FixedSecs` は固定間隔。式が壊れている等で解けない
     /// 場合は 60 秒後に再評価する（サービス定義の式は健全な前提だが安全側で沈黙しない）。
-    fn delay_from(&self, now: chrono::DateTime<Local>) -> Duration {
+    fn delay_from(&self, now: &ZonedDateTime) -> Duration {
         match self {
             Schedule::FixedSecs(secs) => Duration::from_secs(*secs),
             _ => match self
                 .cron_expr()
                 .and_then(|e| cron_util::next_after(&e, now))
             {
-                Some(next) => (next - now).to_std().unwrap_or(Duration::from_secs(1)),
+                Some(next) => {
+                    Duration::try_from(next.duration_since(now)).unwrap_or(Duration::from_secs(1))
+                }
                 None => Duration::from_secs(60),
             },
         }
@@ -98,7 +100,7 @@ where
 
     let schedule = svc.schedule();
     loop {
-        let delay = schedule.delay_from(Local::now());
+        let delay = schedule.delay_from(&ZonedDateTime::now());
         tokio::select! {
             () = &mut cancel => break,
             () = tokio::time::sleep(delay) => svc.tick(ctx).await,
@@ -112,24 +114,24 @@ mod tests {
 
     #[test]
     fn daily_delay_is_within_a_day() {
-        let now = Local::now();
-        let d = Schedule::DailyAt { hour: 8, minute: 0 }.delay_from(now);
+        let now = ZonedDateTime::now();
+        let d = Schedule::DailyAt { hour: 8, minute: 0 }.delay_from(&now);
         assert!(d <= Duration::from_secs(24 * 60 * 60 + 1));
     }
 
     #[test]
     fn fixed_secs_delay_is_exact() {
-        let now = Local::now();
+        let now = ZonedDateTime::now();
         assert_eq!(
-            Schedule::FixedSecs(300).delay_from(now),
+            Schedule::FixedSecs(300).delay_from(&now),
             Duration::from_secs(300)
         );
     }
 
     #[test]
     fn every_minute_delay_is_under_a_minute() {
-        let now = Local::now();
-        assert!(Schedule::EveryMinute.delay_from(now) <= Duration::from_secs(60));
+        let now = ZonedDateTime::now();
+        assert!(Schedule::EveryMinute.delay_from(&now) <= Duration::from_secs(60));
     }
 
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -166,7 +168,7 @@ mod tests {
             ticks: ticks.clone(),
             on_start: true,
         };
-        let ctx = ctx_null(crate::test_support::seeded_db("CREATE TABLE t(x)").0);
+        let ctx = ctx_null(crate::test_support::seeded_db(&[]).0);
         // 即座に ready な cancel。on-start tick 後、次の sleep へ入る前に cancel で抜ける。
         run_cron(&svc, &ctx, std::future::ready(())).await;
         assert_eq!(ticks.load(Ordering::SeqCst), 1);
@@ -179,7 +181,7 @@ mod tests {
             ticks: ticks.clone(),
             on_start: false,
         };
-        let ctx = ctx_null(crate::test_support::seeded_db("CREATE TABLE t(x)").0);
+        let ctx = ctx_null(crate::test_support::seeded_db(&[]).0);
         run_cron(&svc, &ctx, std::future::ready(())).await;
         assert_eq!(ticks.load(Ordering::SeqCst), 0);
     }

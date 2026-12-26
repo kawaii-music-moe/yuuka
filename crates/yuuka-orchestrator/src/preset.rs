@@ -1,14 +1,14 @@
 //! Bot プリセット/ケーパビリティ解決サービス（Node `services/botCapabilities.ts`）。
 //!
 //! Bot 単位の capabilities（JSON 配列）とプリセット（内部 ID 固定・表示名は管理ページから変更可）を扱う。
-//! capabilities のパース（不正値→秘書相当フォールバック）は [`crate::bot_repo::parse_capabilities`] に既存の
+//! capabilities のパース（不正値→秘書相当フォールバック）は [`CapabilitySet::parse`] に既存の
 //! ため本モジュールはプリセット定義・逆引き・適用・表示名（`system_settings` 上書き）を担う。
 //! Node のインメモリキャッシュは持たない（capabilities は都度 `bots` 行から解決するため不要）。
 
 use rusqlite::params;
 use yuuka_core::{CapabilitySet, DbError};
-use yuuka_db::map_sqlite;
-use yuuka_web::Db;
+use yuuka_db::execute_changed;
+use yuuka_web::{read_system_setting, write_system_setting, Db};
 
 /// プリセットの内部 ID（Node `BotPresetId`・固定・表示名のみ変更可）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,14 +88,12 @@ pub async fn apply_bot_preset(db: &Db, bot_id: &str, preset: BotPresetId) -> Res
     let (bot_id, json) = (bot_id.to_owned(), preset.capabilities_json());
     db.writer
         .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE bots SET capabilities = ?1, updated_at = datetime('now','localtime') \
+            execute_changed(
+                tx,
+                "UPDATE bots SET capabilities = ?1, updated_at = datetime('now','localtime') \
                      WHERE id = ?2",
-                    params![json, bot_id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
+                params![json, bot_id],
+            )
         })
         .await
 }
@@ -106,7 +104,7 @@ pub async fn apply_bot_preset(db: &Db, bot_id: &str, preset: BotPresetId) -> Res
 /// 読み取り失敗時 [`DbError`]。
 pub async fn preset_display_name(db: &Db, preset: BotPresetId) -> Result<String, DbError> {
     let key = display_name_key(preset);
-    Ok(get_system_setting(db, &key)
+    Ok(read_system_setting(db, &key)
         .await?
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| preset.default_display_name().to_owned()))
@@ -127,7 +125,7 @@ pub async fn set_preset_display_name(
     } else {
         trimmed.chars().take(50).collect::<String>()
     };
-    set_system_setting(db, &display_name_key(preset), &value).await
+    write_system_setting(db, &display_name_key(preset), &value).await
 }
 
 /// UI 用プリセット 1 件（Node `listPresets` の要素）。
@@ -158,74 +156,21 @@ fn display_name_key(preset: BotPresetId) -> String {
     format!("preset_display_name:{}", preset.as_str())
 }
 
-/// `system_settings` の 1 値を読む（未登録は `None`・Node `getSystemSetting`）。
-pub(crate) async fn get_system_setting(db: &Db, key: &str) -> Result<Option<String>, DbError> {
-    let key = key.to_owned();
-    db.read
-        .read(move |conn| {
-            conn.query_row(
-                "SELECT value FROM system_settings WHERE key = ?1",
-                params![key],
-                |r| r.get::<_, String>(0),
-            )
-            .map(Some)
-            .or_else(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                other => Err(map_sqlite(other)),
-            })
-        })
-        .await
-}
-
-/// `system_settings` を upsert する（Node `setSystemSetting`＝`INSERT OR REPLACE`）。
-pub(crate) async fn set_system_setting(db: &Db, key: &str, value: &str) -> Result<(), DbError> {
-    let (key, value) = (key.to_owned(), value.to_owned());
-    db.writer
-        .transaction(move |tx| {
-            tx.execute(
-                "INSERT OR REPLACE INTO system_settings (key, value, updated_at) \
-                 VALUES (?1, ?2, datetime('now','localtime'))",
-                params![key, value],
-            )
-            .map_err(map_sqlite)?;
-            Ok(())
-        })
-        .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use yuuka_core::CapabilitySet;
+    use yuuka_test_support::TestDb;
 
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_preset_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("create empty");
-            drop(conn);
-        }
-        let db = Db::open(&path).expect("open");
-        {
-            let conn = rusqlite::Connection::open(&path).expect("seed conn");
-            conn.execute(
-                "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt) \
-                 VALUES ('owner', 'owner', 'x', 'x')",
-                [],
-            )
-            .expect("seed user");
-            conn.execute(
-                "INSERT INTO bots (id, user_id, name) VALUES ('b1', 'owner', 'TestBot')",
-                [],
-            )
-            .expect("seed bot");
-        }
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&["owner"]);
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO bots (id, user_id, name) VALUES ('b1', 'owner', 'TestBot')",
+            [],
+        )
+        .expect("seed bot");
         db
     }
 

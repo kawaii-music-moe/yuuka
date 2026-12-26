@@ -4,7 +4,6 @@
 //! で同一年の重複通知を防止する。送信失敗はマークせず翌日 tick で再試行する。
 
 use async_trait::async_trait;
-use chrono::{Datelike, Duration, Local};
 use yuuka_core::{BotId, UserId};
 use yuuka_personal::repo::ContactRepo;
 
@@ -38,11 +37,11 @@ impl CronService for BirthdayReminderService {
 }
 
 async fn run(ctx: &ServiceContext) -> Result<(), yuuka_core::DbError> {
-    let now = Local::now();
-    let tomorrow = now + Duration::days(1);
-    let month_day = tomorrow.format("%m-%d").to_string();
-    let current_year = i64::from(now.year());
-    let tomorrow_year = tomorrow.year();
+    let today = jiff::ZonedDateTime::now().date();
+    let tomorrow = today.tomorrow().unwrap_or(today);
+    let month_day = tomorrow.strftime("%m-%d").to_string();
+    let current_year = i64::from(today.year());
+    let tomorrow_year = i32::from(tomorrow.year());
 
     let repo = ContactRepo::new(&ctx.db);
     let contacts = repo
@@ -108,14 +107,6 @@ mod tests {
     use std::sync::Arc;
     use yuuka_db::map_sqlite;
 
-    const CONTACTS_DDL: &str = "CREATE TABLE contacts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL DEFAULT 'system_default', name TEXT NOT NULL, birthday TEXT,
-        relationship TEXT, notes TEXT, tags TEXT NOT NULL DEFAULT '[]',
-        birthday_reminded_year INTEGER,
-        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-    );";
-
     #[test]
     fn age_note_only_with_full_year() {
         assert_eq!(age_note(Some("1990-07-10"), 2026), "（36歳になります）");
@@ -126,7 +117,7 @@ mod tests {
 
     #[tokio::test]
     async fn tomorrow_birthday_notifies_and_marks() {
-        let (db, _dir) = seeded_db(CONTACTS_DDL);
+        let (db, _dir) = seeded_db(&["u"]);
         // 「明日」の MM-DD を SQL 側で計算して birthday に埋める（実行日非依存）。
         db.writer
             .execute(|conn| {
@@ -168,13 +159,13 @@ mod tests {
 
     #[tokio::test]
     async fn already_reminded_this_year_is_skipped() {
-        let (db, _dir) = seeded_db(CONTACTS_DDL);
-        let this_year = Local::now().year();
+        let (db, _dir) = seeded_db(&["u"]);
+        let this_year = jiff::ZonedDateTime::now().year();
         db.writer
             .execute(move |conn| {
                 conn.execute(
-                    "INSERT INTO contacts (user_id, name, birthday, birthday_reminded_year) \
-                     VALUES ('u','再送なし', \
+                    "INSERT INTO contacts (user_id, bot_id, name, birthday, birthday_reminded_year) \
+                     VALUES ('u','test-bot','再送なし', \
                        '1990-' || strftime('%m-%d','now','localtime','+1 day'), ?1)",
                     rusqlite::params![this_year],
                 )

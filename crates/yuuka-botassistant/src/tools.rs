@@ -12,6 +12,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use yuuka_core::tool::{FunctionDeclaration, ToolExposure};
+use yuuka_core::tool_args::{exec_err, fail_payload as fail};
 use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::Db;
 
@@ -295,7 +296,7 @@ impl Tool for AddBotMemberTool {
             .await
             .map_err(exec_err)?;
         let message = if added {
-            format!("<@{target}> を利用メンバーに追加しました。メンションで利用できるようになったことを伝えてください。")
+            format!("<@{target}> を利用メンバーに追加しました。Bot にメンションすれば利用できるようになったことを伝えてください（返答中のメンションでは本人に通知は届きません）。")
         } else {
             "メンバーの追加に失敗しました。".to_owned()
         };
@@ -432,14 +433,6 @@ pub fn tools(db: Db) -> Result<Vec<Arc<dyn Tool>>, ToolError> {
     ])
 }
 
-fn fail(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-fn exec_err(e: yuuka_core::DbError) -> ToolError {
-    ToolError::Execution(e.to_string())
-}
-
 /// 上限超過メッセージ（Node `validateLength`）。
 fn over_limit(label: &str, length: usize) -> String {
     format!(
@@ -465,52 +458,19 @@ fn thousands(n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use rusqlite::Connection;
+    use yuuka_test_support::{find_tool as find, TestDb};
+
     use yuuka_core::tool::TurnMode;
     use yuuka_core::{BotId, CapabilitySet, GuildId, UserId};
 
     use super::*;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    // bot_context_notes / bot_guild_notes を FK 無しで先に作る（V17 の bots FK を避ける）。
-    const NOTES_DDL: &str = "CREATE TABLE bot_context_notes (\
-        bot_id TEXT NOT NULL, user_id TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', \
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), PRIMARY KEY (bot_id, user_id));\
-        CREATE TABLE bot_guild_notes (\
-        bot_id TEXT NOT NULL, guild_id TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', \
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), PRIMARY KEY (bot_id, guild_id));";
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_botassist_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(NOTES_DDL).unwrap();
-        }
-        let db = Db::open(&path).unwrap();
-        // bot_members は bots への FK を張る。所有者ユーザーと system_default bot を seed する
-        // （bot_owner('system_default') = 'owner' になり、メンバー FK も満たされる）。
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute(
-                "INSERT OR IGNORE INTO users (discord_id, username, password_hash, salt) \
-                 VALUES ('owner', 'owner', 'x', 'x')",
-                [],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT OR IGNORE INTO bots (id, user_id, name) VALUES ('system_default', 'owner', 'sd')",
-                [],
-            )
-            .unwrap();
-        }
+    fn seed_db() -> TestDb {
+        // bot_owner('system_default') = 'owner' になる。
+        let db = TestDb::migrated();
+        db.seed_users(&["owner", "u1", "u2"]);
+        db.exec("INSERT INTO bots (id, user_id, name) VALUES ('system_default', 'owner', 'sd')");
         db
     }
 
@@ -522,16 +482,10 @@ mod tests {
         c
     }
 
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
-    }
-
     #[test]
     fn exposure_is_guild_assistant_memory_only() {
-        let tools = tools(seed_db()).unwrap();
+        let db = seed_db();
+        let tools = tools(db.db()).unwrap();
         assert_eq!(tools.len(), 9);
         let get_my = find(&tools, "getMyNote");
         let get_guild = find(&tools, "getGuildNote");
@@ -560,7 +514,7 @@ mod tests {
     #[tokio::test]
     async fn my_note_get_set_append() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let get = find(&tools, "getMyNote");
         let set = find(&tools, "setMyNote");
         let append = find(&tools, "appendMyNote");
@@ -592,7 +546,7 @@ mod tests {
     #[tokio::test]
     async fn guild_note_requires_guild_and_is_shared() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let set = find(&tools, "setGuildNote");
         let get = find(&tools, "getGuildNote");
 
@@ -620,7 +574,7 @@ mod tests {
     #[tokio::test]
     async fn member_management_add_list_remove() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addBotMember");
         let list = find(&tools, "listBotMembers");
         let remove = find(&tools, "removeBotMember");
@@ -680,7 +634,8 @@ mod tests {
 
     #[test]
     fn member_tools_are_core_guild_only() {
-        let tools = tools(seed_db()).unwrap();
+        let db = seed_db();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addBotMember");
         // core（能力不問）だが guild スコープ必須・秘書経路では非露出。
         let mut sec = ToolContext::new(BotId::system_default(), UserId::new("u1"));

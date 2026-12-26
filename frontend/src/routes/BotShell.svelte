@@ -17,16 +17,16 @@
 // ─────────────────────────────────────────────────────────────────────────
 import type { Component } from "svelte";
 import { derived } from "svelte/store";
-import { authApi } from "$lib/api/services";
-import { botPreset, SETTINGS_CHILD_TABS } from "$lib/botTabs";
+import { botPreset, hubItemOf, SETTINGS_CHILD_TABS } from "$lib/botTabs";
 import { Icon } from "$lib/components/ui";
-import { type BotTab, DEFAULT_BOT_TAB, navigateTo, page } from "$lib/router";
-import { activeBot, selectBot } from "$lib/stores/activeBot";
-import { currentUser } from "$lib/stores/session";
-import { theme, toggleTheme } from "$lib/stores/theme";
+import { type BotTab, DEFAULT_BOT_TAB, navigateTo } from "$lib/router";
+import { activeBot } from "$lib/stores/activeBot";
+import { disabledTabs, refreshDisabledTabs } from "$lib/stores/disabledTabs";
+import { headerExtra } from "$lib/stores/headerExtra";
 import { pushToast } from "$lib/stores/toast";
+import SidebarUserPanel from "../overlays/SidebarUserPanel.svelte";
 
-// §P1b ルート遅延ロード: 16タブの静的 import を loader マップに変換する。
+// §P1b ルート遅延ロード: 各タブの静的 import を loader マップに変換する。
 // Vite は各 import() を個別チャンク（BotDashboard-*.js 等）に分割するため、
 // 初期 entry（index-*.js）からタブ実体が外れ初期JSが軽くなる。
 // 各タブは props 形状が異なり得るため Component<Record<string, never>> で受ける。
@@ -35,20 +35,19 @@ type Loader = () => Promise<{ default: Component<Record<string, never>> }>;
 // §8 タブ → loader 完全網羅マップ（統合契約: キー集合は不変に保つ）。
 const TAB_LOADERS: Record<BotTab, Loader> = {
 	dashboard: () => import("./BotDashboard.svelte"),
-	tasks: () => import("./BotTasks.svelte"),
-	timeline: () => import("./BotTimeline.svelte"),
-	schedules: () => import("./BotSchedules.svelte"),
-	expenses: () => import("./BotExpenses.svelte"),
 	reminders: () => import("./BotReminders.svelte"),
 	personal: () => import("./BotPersonal.svelte"),
+	profile: () => import("./BotProfile.svelte"),
 	personas: () => import("./BotPersonas.svelte"),
-	delivery: () => import("./BotDelivery.svelte"),
-	webhooks: () => import("./BotWebhooks.svelte"),
-	mcp: () => import("./BotMcp.svelte"),
+	voice: () => import("./BotVoice.svelte"),
+	features: () => import("./BotFeatures.svelte"),
+	llm: () => import("./BotLlm.svelte"),
+	access: () => import("./BotAccess.svelte"),
 	playbooks: () => import("./BotPlaybooks.svelte"),
+	delivery: () => import("./BotDelivery.svelte"),
+	mail: () => import("./BotMail.svelte"),
+	webhooks: () => import("./BotWebhooks.svelte"),
 	discord: () => import("./BotDiscord.svelte"),
-	config: () => import("./BotConfig.svelte"),
-	devices: () => import("./BotDevices.svelte"),
 	settings: () => import("./BotSettingsHub.svelte"),
 };
 
@@ -56,55 +55,35 @@ const TAB_LOADERS: Record<BotTab, Loader> = {
 let { tab = DEFAULT_BOT_TAB }: { tab?: BotTab } = $props();
 
 // §8 プリセット別タブフィルタ（旧 app.js:157-170）。
-// 2階層化: 設定系（personas/delivery/webhooks/mcp/playbooks/discord/config/
-// devices）はサイドバーから外し /bot/settings ハブへ集約（BotSettingsHub）。
-const SECRETARY_ONLY_TABS: BotTab[] = [
-	"tasks",
-	"timeline",
-	"schedules",
-	"expenses",
-	"reminders",
-	"personal",
-];
+// 2階層化: 設定系（$lib/botTabs の SETTINGS_CHILD_TABS）はサイドバーから外し
+// /bot/settings ハブへ集約（BotSettingsHub）。
+const SECRETARY_ONLY_TABS: BotTab[] = ["reminders", "personal"];
 
 // サイドバー項目（日常機能のみ + 設定ハブ）。
 // 設定ハブ配下のタブ集合は $lib/botTabs の SETTINGS_CHILD_TABS（単一情報源）。
 const ALL_MENU: { tab: BotTab; label: string; icon: string }[] = [
 	{ tab: "dashboard", label: "一般情報", icon: "info" },
-	{ tab: "tasks", label: "タスク管理", icon: "checklist" },
-	{ tab: "schedules", label: "予定スケジュール", icon: "calendar_today" },
 	{ tab: "reminders", label: "リマインダー", icon: "alarm" },
-	{ tab: "timeline", label: "タイムライン", icon: "timeline" },
-	{ tab: "expenses", label: "経費・収支管理", icon: "payments" },
 	{ tab: "personal", label: "メモ・連絡先", icon: "contacts" },
 	{ tab: "settings", label: "Bot設定", icon: "settings" },
 ];
 
 // §8 ヘッダタイトルマップ（旧 app.js:338-354 switchTab）。
-const TAB_TITLES: Record<BotTab, string> = {
+// 設定ハブ配下のタブはハブの行ラベル（$lib/botTabs）をそのまま見出しにする。
+const TAB_TITLES: Partial<Record<BotTab, string>> = {
 	dashboard: "ダッシュボード",
-	tasks: "タスク管理",
-	timeline: "デイリータイムライン",
-	schedules: "予定スケジュール",
-	expenses: "家計管理",
 	reminders: "リマインダー",
 	personal: "メモ・連絡先",
-	personas: "ペルソナ管理",
-	delivery: "配信設定",
-	webhooks: "Webhook 連携",
-	mcp: "MCPサーバー管理",
-	playbooks: "Playbook 設定",
-	discord: "Discord 連携設定",
-	config: "システム設定情報",
-	devices: "接続端末",
 	settings: "Bot設定",
 };
 
 // プリセット別に絞り込んだメニュー配列（derived(activeBot)）。
 // 設定系タブの表示条件は BotSettingsHub が $lib/botTabs の同じ規約で絞り込む。
-const menuItems = derived(activeBot, ($bot) => {
+// 「有効な機能」で無効にした機能（$lib/stores/disabledTabs）も出さない。
+const menuItems = derived([activeBot, disabledTabs], ([$bot, $disabled]) => {
 	const isAssistant = botPreset($bot) === "mcp_assistant";
 	return ALL_MENU.filter((m) => {
+		if ($disabled.has(m.tab)) return false;
 		if (SECRETARY_ONLY_TABS.includes(m.tab)) return !isAssistant;
 		return true;
 	});
@@ -123,18 +102,6 @@ function backToBots(): void {
 	navigateTo("/");
 }
 
-// ログアウト（旧 btnLogout: /api/logout → Bot 選択解除 → /login）。
-async function logout(): Promise<void> {
-	try {
-		await authApi.logout();
-	} catch {
-		/* ログアウトはローカル状態の破棄を優先。通信失敗でも続行 */
-	}
-	selectBot(null);
-	currentUser.set(null);
-	navigateTo("/login");
-}
-
 // 現タブに対応するチャンクの Promise（未知タブは config フォールバック）。
 // tab をキーに $derived で一度だけ Promise を生成することで、tab 変更時のみ
 // import() が再評価される。同一タブ内の他の再レンダリングでは同じ Promise 参照の
@@ -145,46 +112,22 @@ const modulePromise = $derived(
 // 設定ハブ配下ページか（パンくず表記とサイドバー「Bot設定」アクティブ判定に使用）。
 // パンくず時の「Bot設定 ›」プレフィックスはテンプレート側でリンク付き分割描画する。
 const inSettingsChild = $derived(SETTINGS_CHILD_TABS.includes(tab));
-const title = $derived(TAB_TITLES[tab] ?? "ダッシュボード");
-const CONFIG_SECTION_TITLES: Record<string, string> = {
-	"bot-profile": "Bot登録名・属性",
-	"bot-name": "Bot登録名・属性",
-	"discord-token": "Discord 独自Bot",
-	"bot-invite": "招待リンク・プロフィール",
-	"bot-attributes": "Bot登録名・属性",
-	modules: "有効な機能",
-	"assistant-mode": "汎用モード設定",
-	"assistant-settings": "アシスタント設定",
-	sharing: "Bot共有管理",
-	backup: "Google Drive バックアップ",
-	credentials: "AI認証情報",
-};
-const configSectionTitle = $derived(
-	tab === "config"
-		? CONFIG_SECTION_TITLES[$page.searchParams.get("section") ?? ""]
-		: undefined,
-);
+const hubItem = $derived(hubItemOf(tab));
+const title = $derived(TAB_TITLES[tab] ?? hubItem?.label ?? "ダッシュボード");
 
 // Bot ブランディング（旧 updateSidebarBotBranding）。
-const botName = $derived($activeBot?.name ?? "システムデフォルト");
-const botId = $derived($activeBot?.id ?? "system_default");
+// Bot 未選択時は App が Bot 一覧へ戻すので、ここは描画中の一瞬だけの既定値。
+const botName = $derived($activeBot?.name ?? "");
+const botId = $derived($activeBot?.id ?? "");
+
+// Bot を切り替えたら、無効な機能（サイドバーと設定ハブで隠すタブ）を取り直す。
+$effect(() => {
+	void refreshDisabledTabs(botId);
+});
 const botIdLabel = $derived(botId.startsWith("bot_") ? botId.slice(4) : botId);
 const botAvatar = $derived($activeBot?.avatar ?? "");
 const DEFAULT_AVATAR =
 	"https://assets-global.website-files.com/6257adef93867e50d84d30e2/636e0a6a49cf127bf92de1e2_icon_clyde_blurple_RGB.png";
-
-// ヘッダのユーザー表示（旧 current-user-display: "username (discordId)"）。
-const userDisplay = $derived(
-	$currentUser
-		? `${$currentUser.username} (${$currentUser.discordId})`
-		: "ロード中...",
-);
-
-// テーマトグルのアイコン/ツールチップ（旧 applyThemeIcon）。
-const themeIcon = $derived($theme === "dark" ? "light_mode" : "dark_mode");
-const themeTitle = $derived(
-	$theme === "dark" ? "ライトテーマに切り替え" : "ダークテーマに切り替え",
-);
 </script>
 
 <svelte:window
@@ -233,33 +176,7 @@ const themeTitle = $derived(
 			{/each}
 		</nav>
 
-		<!-- サイドバー最下部ユーザーパネル（テーマ切替/ログアウト集約。ヘッダーから移設） -->
-		<div class="sidebar-user-panel">
-			<div class="sidebar-user-info" title={userDisplay}>
-				<Icon name="person" class="icon-small" />
-				<span class="sidebar-user-name">{userDisplay}</span>
-			</div>
-			<div class="sidebar-user-actions">
-				<button
-					type="button"
-					class="btn-icon"
-					title={themeTitle}
-					aria-label={themeTitle}
-					onclick={toggleTheme}
-				>
-					<Icon name={themeIcon} />
-				</button>
-				<button
-					type="button"
-					class="btn-icon"
-					title="ログアウト"
-					aria-label="ログアウト"
-					onclick={logout}
-				>
-					<Icon name="logout" />
-				</button>
-			</div>
-		</div>
+		<SidebarUserPanel />
 	</aside>
 
 	<!-- ドロワー背面オーバーレイ（スマホのみ。タップで閉じる） -->
@@ -273,7 +190,7 @@ const themeTitle = $derived(
 	{/if}
 
 	<main class="main-content">
-		<header class="top-header">
+		<header class="top-header" class:has-extra={!!$headerExtra}>
 			<button
 				type="button"
 				class="menu-toggle"
@@ -292,23 +209,16 @@ const themeTitle = $derived(
 							onclick={() => go("settings")}>Bot設定</button
 						>
 						<span class="breadcrumb-sep">›</span>
-						{#if configSectionTitle}
-							<button
-								type="button"
-								class="breadcrumb-link"
-								title="システム設定情報に戻る"
-								onclick={() => go("config")}>{title}</button
-							>
-							<span class="breadcrumb-sep">›</span>
-							<span aria-current="page">{configSectionTitle}</span>
-						{:else}
-							{title}
-						{/if}
+						<span aria-current="page">{title}</span>
 					{:else}
 						{title}
 					{/if}
 				</h2>
 			</div>
+			<!-- ページ内タブ等。タイトル行の下に全幅で置き、スマホでも左端（☰ の下）から並べる -->
+			{#if $headerExtra}
+				<div class="header-extra">{@render $headerExtra()}</div>
+			{/if}
 		</header>
 
 		<div class="content-view-container">
@@ -386,5 +296,23 @@ const themeTitle = $derived(
 	.breadcrumb-sep {
 		color: var(--text-secondary);
 		margin: 0 2px;
+	}
+	.header-extra {
+		flex-basis: 100%;
+		min-width: 0;
+	}
+	/* 差し込んだタブの選択下線をヘッダーの罫線に揃える */
+	.top-header.has-extra {
+		padding-bottom: 0;
+		align-items: center;
+		flex-wrap: wrap;
+		row-gap: 4px;
+	}
+	/* ☰ はタブ行ではなくタイトル行の中央に揃える（h2 と同じ行高） */
+	.top-header.has-extra .menu-toggle {
+		height: 2.2rem;
+	}
+	.top-header.has-extra .header-title h2 {
+		line-height: 2.2rem;
 	}
 </style>

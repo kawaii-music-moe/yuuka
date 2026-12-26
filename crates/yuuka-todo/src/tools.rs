@@ -9,20 +9,25 @@
 //! snake_case**（`due_date`・Node の Gemini 宣言と一致）。ツール名は Node の system prompt が
 //! 参照する **bare 名**（`addTodo` 等・namespace 無し）を使う（MCP/WASM のみ namespace 接頭辞）。
 //!
-//! 移植済み: addTodo / listTodos / completeTodo / deleteTodo（コア 4 経路）。
-//! 未移植（後続・repo 拡張要）: addSubtask / updateTodo / タグ系 / 優先度整理 / ルーチン停止 等
-//! 11 ツール、および自動タグ付与（scheduleAutoTagging＝バックグラウンドサービス）。
+//! ToDo・サブタスク・タグ・進捗・優先度・ルーチンの15ツール。
+//! 自動タグはDBトリガーで予約し、supervisorのバックグラウンドサービスが生成する。
+//!
+//! 登録・更新・進捗・完了・削除は管理画面・PWA と共通の [`TodoService`] を通す（D02 #126）。
+//! タグ編集・優先度の整理・ルーチン停止はツールにしか入口が無いため repo を直接使う。
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use yuuka_core::cron_util;
 use yuuka_core::tool::FunctionDeclaration;
-use yuuka_core::{DbError, Tool, ToolContext, ToolError, ToolName, ToolOutcome, UserScope};
+use yuuka_core::tool_args::{arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of};
+use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
 use yuuka_web::Db;
 
 use crate::dto::{normalize_priority, NewTodo, PriorityUpdate, Todo, TodoUpdate};
 use crate::repo::{effective_progress, TodoRepo};
+use crate::service::{ProgressUpdate, TodoService};
 
 /// このドメインが公開する Native ツール一式を作る。
 ///
@@ -140,45 +145,6 @@ const TASK_USAGE_GUIDE_MD: &str = "## タスク管理の使い方\n\
 
 // ─── 共通ヘルパ ───────────────────────────────────────────────────────────────
 
-/// `{success:true, message, ...extra}`（Node `ok(msg, extra)`）。
-fn ok_payload(message: impl Into<String>, extra: Value) -> Value {
-    let mut obj = serde_json::Map::new();
-    obj.insert("success".to_owned(), Value::Bool(true));
-    obj.insert("message".to_owned(), Value::String(message.into()));
-    if let Value::Object(map) = extra {
-        for (k, v) in map {
-            obj.insert(k, v);
-        }
-    }
-    Value::Object(obj)
-}
-
-/// `{success:false, message}`（Node `fail(msg)`）。実行エラーではなく「妥当だが失敗」な結果。
-fn fail_payload(message: impl Into<String>) -> ToolOutcome {
-    ToolOutcome::from_payload(json!({ "success": false, "message": message.into() }))
-}
-
-/// ctx からデータ分離スコープを組む。
-fn scope_of(ctx: &ToolContext) -> UserScope {
-    UserScope::new(ctx.user_id.clone(), ctx.bot_id.clone())
-}
-
-/// `asOptionalString`（trim 後空なら None）。
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// `asTodoId`（数値、または数値文字列を i64 へ）。
-fn arg_i64(args: &Value, key: &str) -> Option<i64> {
-    let v = args.get(key)?;
-    v.as_i64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
-}
-
 /// 文字列引数を trim して取り出す（**空文字も `Some("")` で返す**・Node `typeof x === "string" ? x.trim() : undefined`）。
 ///
 /// `arg_str` と違い空文字を除去しない。`updateTodo` の due_date/start_date は空文字＝クリア指示として
@@ -195,17 +161,6 @@ fn due_label(due_date: Option<&str>) -> String {
         Some(d) => format!(" (期限: {d})"),
         None => String::new(),
     }
-}
-
-/// 最小 cron 妥当性（5 フィールド・空でない）。厳密な範囲検証は後続（Node `isValidCron` の簡約）。
-fn is_valid_cron_basic(rule: &str) -> bool {
-    let fields: Vec<&str> = rule.split_whitespace().collect();
-    fields.len() == 5 && fields.iter().all(|f| !f.is_empty())
-}
-
-/// DbError をツール実行エラーへ（握り潰さず Gemini へ `{success:false}` として返る・§8.4）。
-fn exec_err(e: DbError) -> ToolError {
-    ToolError::Execution(e.to_string())
 }
 
 fn priority_label(priority: Option<&str>) -> &'static str {
@@ -259,8 +214,10 @@ impl Tool for AddTodoTool {
 
         let repeat_rule = arg_str(&args, "repeat_rule");
         let due_date = arg_str(&args, "due_date");
+        // サービスも同じ parser で検証するが、エージェントが書式を直せるよう先に案内文で返す。
+        // 初回期日の必須はツールだけの指示（管理画面は期日なしのルーチンも登録できる）。
         if let Some(rule) = &repeat_rule {
-            if !is_valid_cron_basic(rule) {
+            if !cron_util::is_valid(rule) {
                 return Ok(fail_payload(
                     "repeat_rule は cron式（分 時 日 月 曜日。例 '0 9 * * 1'=毎週月曜）で指定してください。",
                 ));
@@ -294,12 +251,12 @@ impl Tool for AddTodoTool {
             list: None,
         };
 
-        let todo = TodoRepo::new(&self.db)
+        let todo = TodoService::new(&self.db)
             .add(&scope_of(ctx), new)
             .await
             .map_err(exec_err)?;
 
-        // NOTE: 自動タグ付与（scheduleAutoTagging）はバックグラウンドサービス。後続で services 側へ。
+        // 自動タグは INSERT トリガーで予約済み（応答は生成を待たない）。
         let message = format!(
             "ToDo「{}」を追加しました (ID: #{}、優先度: {})。タグはバックグラウンドで自動付与されます。",
             todo.title,
@@ -407,7 +364,7 @@ impl Tool for CompleteTodoTool {
         let Some(id) = arg_i64(&args, "todo_id") else {
             return Ok(fail_payload("todo_id を指定してください。"));
         };
-        match TodoRepo::new(&self.db)
+        match TodoService::new(&self.db)
             .complete(&scope_of(ctx), id)
             .await
             .map_err(exec_err)?
@@ -448,7 +405,7 @@ impl Tool for DeleteTodoTool {
         let Some(id) = arg_i64(&args, "todo_id") else {
             return Ok(fail_payload("todo_id を指定してください。"));
         };
-        let deleted = TodoRepo::new(&self.db)
+        let deleted = TodoService::new(&self.db)
             .delete(&scope_of(ctx), id)
             .await
             .map_err(exec_err)?;
@@ -527,7 +484,10 @@ impl Tool for AddSubtaskTool {
             repeat_count: None,
             list: None,
         };
-        let subtask = repo.add(&scope, new).await.map_err(exec_err)?;
+        let subtask = TodoService::new(&self.db)
+            .add(&scope, new)
+            .await
+            .map_err(exec_err)?;
 
         // 親（付け替えの可能性を考慮し subtask.parent_id 基準）の兄弟サブタスク完了数を返す。
         let effective_parent = subtask.parent_id.unwrap_or(parent.id);
@@ -630,7 +590,7 @@ impl Tool for UpdateTodoTool {
             priority,
             status,
         };
-        match TodoRepo::new(&self.db)
+        match TodoService::new(&self.db)
             .update(&scope_of(ctx), todo_id, update)
             .await
             .map_err(exec_err)?
@@ -686,32 +646,24 @@ impl Tool for UpdateTaskProgressTool {
                 "todo_id と progress（0〜100の数値）を指定してください。",
             ));
         };
-        let scope = scope_of(ctx);
-        let repo = TodoRepo::new(&self.db);
-        let Some(todo) = repo.get(&scope, todo_id).await.map_err(exec_err)? else {
-            return Ok(fail_payload(format!(
-                "タスク #{todo_id} が見つかりません。"
-            )));
-        };
-        // サブタスクを持つ親は進捗が自動算出のため弾く（Node パリティ）。
-        let subtasks = repo
-            .list_subtasks_tree(&scope, todo_id)
-            .await
-            .map_err(exec_err)?;
-        if !subtasks.is_empty() {
-            let done = subtasks.iter().filter(|s| s.status == "done").count();
-            return Ok(fail_payload(format!(
-                "タスク#{}「{}」はサブタスクを {} 件持つため、進捗は『完了サブタスク数/全体』(現在 {}/{}) で自動算出されます。該当サブタスクを完了/進捗更新してください。",
-                todo_id, todo.title, subtasks.len(), done, subtasks.len(),
-            )));
-        }
         let note = arg_str(&args, "note");
-        match repo
-            .update_progress(&scope, todo_id, progress, note.clone())
+        match TodoService::new(&self.db)
+            .update_progress(&scope_of(ctx), todo_id, progress, note.clone())
             .await
             .map_err(exec_err)?
         {
-            Some(updated) => {
+            ProgressUpdate::NotFound => Ok(fail_payload(format!(
+                "タスク #{todo_id} が見つかりません。"
+            ))),
+            // サブタスクを持つ親は進捗が自動算出のため弾く（Node パリティ）。
+            ProgressUpdate::HasSubtasks { task, subtasks } => {
+                let done = subtasks.iter().filter(|s| s.status == "done").count();
+                Ok(fail_payload(format!(
+                    "タスク#{}「{}」はサブタスクを {} 件持つため、進捗は『完了サブタスク数/全体』(現在 {}/{}) で自動算出されます。該当サブタスクを完了/進捗更新してください。",
+                    todo_id, task.title, subtasks.len(), done, subtasks.len(),
+                )))
+            }
+            ProgressUpdate::Updated(updated) => {
                 let done_suffix = if updated.status == "done" {
                     "（完了にしました✅）"
                 } else {
@@ -727,9 +679,6 @@ impl Tool for UpdateTaskProgressTool {
                     json!({ "todo": updated }),
                 )))
             }
-            None => Ok(fail_payload(format!(
-                "タスク #{todo_id} の進捗更新に失敗しました。"
-            ))),
         }
     }
 }
@@ -1015,33 +964,13 @@ impl Tool for EditTodoTagsTool {
         }
         let scope = scope_of(ctx);
         let repo = TodoRepo::new(&self.db);
-        let Some(todo) = repo.get(&scope, todo_id).await.map_err(exec_err)? else {
+        if repo.get(&scope, todo_id).await.map_err(exec_err)?.is_none() {
             return Ok(fail_payload(format!(
                 "タスク #{todo_id} が見つかりません。"
             )));
-        };
-        let current = todo.tags;
-        let next: Vec<String> = match mode.as_str() {
-            "set" => input_tags,
-            "add" => {
-                // 既存 + 入力を再正規化（重複除去・最大 8）。
-                let merged: Vec<Value> = current
-                    .iter()
-                    .chain(input_tags.iter())
-                    .map(|t| Value::String(t.clone()))
-                    .collect();
-                normalize_tags(&Value::Array(merged))
-            }
-            _ => {
-                let remove: std::collections::HashSet<&String> = input_tags.iter().collect();
-                current
-                    .into_iter()
-                    .filter(|t| !remove.contains(t))
-                    .collect()
-            }
-        };
+        }
         match repo
-            .update_tags(&scope, todo_id, next)
+            .edit_tags(&scope, todo_id, &mode, input_tags)
             .await
             .map_err(exec_err)?
         {
@@ -1184,7 +1113,7 @@ impl Tool for OrganizeTaskPrioritiesTool {
         }
 
         // now: Node `new Date().toISOString()`（UTC・ミリ秒・`Z`）。
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = yuuka_core::time::now_iso_millis();
         let entries: Vec<Value> = todos.iter().map(to_todo_entry).collect();
         let msg = format!(
             "未完了ToDo {}件を取得しました。期限の近さ・タイトルや説明から読み取れる重要度・タグを考慮して各ToDoの優先度（high/medium/low）を分析し、提案として理由付きでユーザーに提示してください。\
@@ -1284,65 +1213,27 @@ impl Tool for ApplyTaskPrioritiesTool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use rusqlite::Connection;
+    use yuuka_test_support::{find_tool as find, TestDb};
+
     use yuuka_core::{BotId, UserId};
 
     use super::*;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    const TODOS_DDL: &str = "CREATE TABLE todos (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL DEFAULT 'system_default',
-        title TEXT NOT NULL, description TEXT, due_date TEXT, start_date TEXT,
-        priority TEXT, tags TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'open',
-        progress INTEGER NOT NULL DEFAULT 0, parent_id INTEGER, linked_payment_id INTEGER,
-        due_reminded INTEGER NOT NULL DEFAULT 0, repeat_rule TEXT, repeat_until TEXT,
-        repeat_count INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);";
-
-    // task_progress_logs を FK 無しで先に作る（V17 の users/todos FK を避ける・lib.rs テストと同方針）。
-    const PROGRESS_LOGS_DDL: &str = "CREATE TABLE task_progress_logs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL DEFAULT 'system_default',
-        todo_id INTEGER NOT NULL,
-        progress INTEGER NOT NULL,
-        note TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );";
-
-    fn seed_db() -> Db {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_todo_tools_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(TODOS_DDL).unwrap();
-            conn.execute_batch(PROGRESS_LOGS_DDL).unwrap();
-        }
-        Db::open(&path).unwrap()
+    fn seed_db() -> TestDb {
+        let db = TestDb::migrated();
+        db.seed_users(&["userA", "userB"]);
+        db
     }
 
     fn ctx() -> ToolContext {
         ToolContext::new(BotId::system_default(), UserId::new("userA"))
     }
 
-    fn find<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
-        tools
-            .iter()
-            .find(|t| t.declaration().name.as_str() == name)
-            .unwrap()
-    }
-
     #[tokio::test]
     async fn add_list_complete_delete_roundtrip() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
 
         // 宣言名は bare（Node system prompt と一致）。
         let names: Vec<String> = tools
@@ -1390,7 +1281,7 @@ mod tests {
     #[tokio::test]
     async fn add_validates_title_and_routine() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTodo");
 
         // title 欠落 → fail。
@@ -1400,6 +1291,16 @@ mod tests {
         // repeat_rule だけで due_date 無し → fail。
         let out = add
             .call(&ctx(), json!({"title": "x", "repeat_rule": "0 9 * * 1"}))
+            .await
+            .unwrap();
+        assert_eq!(out.payload["success"], false);
+
+        // 5 フィールドでも実行時 parser が解釈できない repeat_rule → fail。
+        let out = add
+            .call(
+                &ctx(),
+                json!({"title": "x", "repeat_rule": "0 9 * * 8", "due_date": "2026-07-13"}),
+            )
             .await
             .unwrap();
         assert_eq!(out.payload["success"], false);
@@ -1419,7 +1320,7 @@ mod tests {
     #[tokio::test]
     async fn scope_isolation_across_users() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTodo");
         let list = find(&tools, "listTodos");
 
@@ -1436,7 +1337,7 @@ mod tests {
     #[tokio::test]
     async fn subtask_update_progress_and_detail_flow() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTodo");
         let add_sub = find(&tools, "addSubtask");
         let update = find(&tools, "updateTodo");
@@ -1522,12 +1423,12 @@ mod tests {
     async fn tag_tools_and_usage_guide() {
         let db = seed_db();
         let seed = db.clone();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let list_tags = find(&tools, "listTodoTags");
         let by_tag = find(&tools, "listTasksByTag");
         let guide = find(&tools, "getTaskUsageGuide");
 
-        // タグ付き ToDo を repo 直挿し（addTodo ツールは tags=[]・自動タグは deferred のため）。
+        // タグ付き ToDo を repo 直挿し（このテストではバックグラウンド worker は起動しない）。
         let scope = scope_of(&ctx());
         let repo = TodoRepo::new(&seed);
         for (title, tags) in [
@@ -1579,7 +1480,7 @@ mod tests {
     #[tokio::test]
     async fn edit_tags_and_stop_routine() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTodo");
         let edit_tags = find(&tools, "editTodoTags");
         let stop_routine = find(&tools, "stopTodoRoutine");
@@ -1668,7 +1569,7 @@ mod tests {
     #[tokio::test]
     async fn organize_then_apply_priorities_flow() {
         let db = seed_db();
-        let tools = tools(db).unwrap();
+        let tools = tools(db.db()).unwrap();
         let add = find(&tools, "addTodo");
         let complete = find(&tools, "completeTodo");
         let organize = find(&tools, "organizeTaskPriorities");

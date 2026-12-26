@@ -24,7 +24,10 @@ use crate::ports::BotStatus;
 pub fn build_presence(status: BotStatus) -> Result<UpdatePresence, DiscordError> {
     // state = Custom アクティビティに表示されるテキスト（None は「表示なし」＝idle クリア相当）。
     let (state, discord_status) = match status {
-        BotStatus::Thinking => (Some("考え中..."), Status::DoNotDisturb),
+        // ツール実行中は考え中と同じ見え方（Discord の StatusSink はそもそも送らない）。
+        BotStatus::Thinking | BotStatus::CallingTool(_) => {
+            (Some("考え中..."), Status::DoNotDisturb)
+        }
         BotStatus::Writing => (Some("書き込み中..."), Status::Online),
         BotStatus::Idle => (None, Status::Online),
     };

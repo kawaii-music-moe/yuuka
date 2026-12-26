@@ -1,35 +1,13 @@
 //! settings データアクセス（Node `userRepo` の設定系セッターのパリティ）。
 //!
-//! ユーザー本人の行のみを更新する（`WHERE discord_id = ?`）。bcrypt ハッシュ化は yuuka-auth の
-//! [`hash_password`](yuuka_auth::users::hash_password)（cost 12）を再利用し、パスワード変更でも
-//! `salt` 列は**絶対に変更しない**（ユーザー鍵導出＝保存済み資格情報の復号に使うため）。
+//! ユーザー本人の行のみを更新する（`WHERE id = ?`）。`salt` 列は**絶対に変更しない**（ユーザー鍵導出＝保存済み資格情報の復号に使うため）。
 
 use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter, ErrorCode, OptionalExtension};
+use rusqlite::{params, params_from_iter, ErrorCode};
+pub use yuuka_auth::users::{bot_ids_owned_by, delete_user, is_admin};
 use yuuka_core::DbError;
-use yuuka_db::map_sqlite;
+use yuuka_db::{map_sqlite, query_all, query_opt};
 use yuuka_web::Db;
-
-/// ユーザーが Admin ロールか（Node `isAdmin`）。行が無ければ `false`。
-///
-/// # Errors
-/// 読み取り失敗時 [`DbError`]。
-pub async fn is_admin(db: &Db, discord_id: &str) -> Result<bool, DbError> {
-    let id = discord_id.to_owned();
-    db.read
-        .read(move |conn| {
-            let role: Option<String> = conn
-                .query_row(
-                    "SELECT role FROM users WHERE discord_id = ?1",
-                    params![id],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
-            Ok(role.as_deref() == Some("admin"))
-        })
-        .await
-}
 
 /// Bot の Discord トークン設定状態（オーナー識別 + suspend + トークン 3 列）。
 #[derive(Debug, Clone)]
@@ -66,7 +44,8 @@ pub async fn get_bot_discord(db: &Db, bot_id: &str) -> Result<Option<BotDiscordR
     let bot_id = bot_id.to_owned();
     db.read
         .read(move |conn| {
-            conn.query_row(
+            query_opt(
+                conn,
                 "SELECT user_id, suspended, discord_token_encrypted, discord_token_iv, discord_token_tag \
                  FROM bots WHERE id = ?1",
                 params![bot_id],
@@ -80,8 +59,6 @@ pub async fn get_bot_discord(db: &Db, bot_id: &str) -> Result<Option<BotDiscordR
                     })
                 },
             )
-            .optional()
-            .map_err(map_sqlite)
         })
         .await
 }
@@ -176,27 +153,22 @@ pub async fn status_snapshot(
 
             // 優先度別の未完了 ToDo（high→[2] / medium→[1] / それ以外→[0]）。
             let mut priorities = [0i64; 3];
-            {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT priority, COUNT(*) FROM todos \
+            let rows: Vec<(Option<String>, i64)> = query_all(
+                conn,
+                "SELECT priority, COUNT(*) FROM todos \
                          WHERE user_id = ?1 AND bot_id = ?2 AND status = 'open' AND parent_id IS NULL \
                          GROUP BY priority",
-                    )
-                    .map_err(map_sqlite)?;
-                let rows = stmt
-                    .query_map(params![user_id, bot_id], |r| {
+                params![user_id, bot_id],
+                |r| {
                         Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))
-                    })
-                    .map_err(map_sqlite)?;
-                for row in rows {
-                    let (pri, cnt) = row.map_err(map_sqlite)?;
+                    },
+            )?;
+            for (pri, cnt) in rows {
                     match pri.as_deref() {
                         Some("high") => priorities[2] += cnt,
                         Some("medium") => priorities[1] += cnt,
                         _ => priorities[0] += cnt,
                     }
-                }
             }
 
             // スケジュール: 今日〜+4 日のイベント数（UTC 日付）。
@@ -244,14 +216,14 @@ pub async fn status_snapshot(
                 String,
                 Option<String>,
             );
-            let urow: Option<UserRow> = conn
-                .query_row(
-                    "SELECT username, gemini_model, gemini_api_key_encrypted, backup_enabled, \
+            let urow: Option<UserRow> = query_opt(
+                conn,
+                "SELECT username, gemini_model, gemini_api_key_encrypted, backup_enabled, \
                      backup_folder_id, backup_interval_hours, backup_generations, backup_last_run_at, \
                      rich_reply_enabled, remind_default_minutes, notify_target_type, notify_target_id \
-                     FROM users WHERE discord_id = ?1",
-                    params![user_id],
-                    |r| {
+                     FROM users WHERE id = ?1",
+                params![user_id],
+                |r| {
                         Ok((
                             r.get::<_, Option<String>>(0)?,
                             r.get::<_, Option<String>>(1)?,
@@ -267,19 +239,15 @@ pub async fn status_snapshot(
                             r.get::<_, Option<String>>(11)?,
                         ))
                     },
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            )?;
 
             // 適用中ペルソナは owner-canonical（共有 bot はオーナーの行）＝runtime・persona ドメインと一致。
-            let active_persona_id: Option<i64> = conn
-                .query_row(
-                    "SELECT persona_id FROM bot_active_personas WHERE user_id = ?1 AND bot_id = ?2",
-                    params![persona_owner_id, bot_id],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(map_sqlite)?;
+            let active_persona_id: Option<i64> = query_opt(
+                conn,
+                "SELECT persona_id FROM bot_active_personas WHERE user_id = ?1 AND bot_id = ?2",
+                params![persona_owner_id, bot_id],
+                |r| r.get::<_, i64>(0),
+            )?;
 
             let (
                 username,
@@ -331,12 +299,83 @@ pub(crate) struct UserSettingsPatch {
     pub rich_reply: Option<bool>,
     /// リマインド既定（分・0 下限は呼び出し側で処理済み）。
     pub remind_minutes: Option<i64>,
-    /// 通知先種別（`"dm"`/`"channel"`・呼び出し側で正規化済み）。
+    /// 通知先種別（`"dm"`/`"channel"`/`"web"`・呼び出し側で正規化済み）。
     pub notify_type: Option<&'static str>,
     /// 通知先 ID（`Some(None)` は明示 NULL・`Some(Some(v))` は値・`None` は列を触らない）。
     pub notify_id: Option<Option<String>>,
     /// タイムゾーン（非空文字列のみ・呼び出し側で処理済み）。
     pub timezone: Option<String>,
+}
+
+/// ユーザー単位の通知・バックアップ設定（`GET /api/settings/user`・`GET /api/settings/backup`）。
+///
+/// `/api/status` は Bot スコープ（botId 必須）のため、Bot を選ばずに開く「あなたの設定」は
+/// こちらで現在値を読む。users 行が無いときは列の既定値を返す。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserPreferences {
+    pub rich_reply_enabled: bool,
+    pub remind_default_minutes: i64,
+    pub notify_target_type: String,
+    pub notify_target_id: Option<String>,
+    pub timezone: String,
+    pub backup_enabled: bool,
+    pub backup_folder_id: Option<String>,
+    pub backup_interval_hours: i64,
+    pub backup_generations: i64,
+    pub backup_last_run_at: Option<String>,
+}
+
+impl Default for UserPreferences {
+    /// users テーブルの列既定値と同じ。
+    fn default() -> Self {
+        Self {
+            rich_reply_enabled: true,
+            remind_default_minutes: 10,
+            notify_target_type: "dm".to_owned(),
+            notify_target_id: None,
+            timezone: "Asia/Tokyo".to_owned(),
+            backup_enabled: false,
+            backup_folder_id: None,
+            backup_interval_hours: 24,
+            backup_generations: 7,
+            backup_last_run_at: None,
+        }
+    }
+}
+
+/// ユーザー本人の通知・バックアップ設定を読む。行が無ければ既定値。
+///
+/// # Errors
+/// 読み取り失敗時 [`DbError`]。
+pub async fn user_preferences(db: &Db, discord_id: &str) -> Result<UserPreferences, DbError> {
+    let discord_id = discord_id.to_owned();
+    db.read
+        .read(move |conn| {
+            let row = query_opt(
+                conn,
+                "SELECT rich_reply_enabled, remind_default_minutes, notify_target_type, \
+                     notify_target_id, timezone, backup_enabled, backup_folder_id, \
+                     backup_interval_hours, backup_generations, backup_last_run_at \
+                     FROM users WHERE id = ?1",
+                params![discord_id],
+                |r| {
+                    Ok(UserPreferences {
+                        rich_reply_enabled: r.get::<_, i64>(0)? != 0,
+                        remind_default_minutes: r.get(1)?,
+                        notify_target_type: r.get(2)?,
+                        notify_target_id: r.get(3)?,
+                        timezone: r.get(4)?,
+                        backup_enabled: r.get::<_, i64>(5)? != 0,
+                        backup_folder_id: r.get(6)?,
+                        backup_interval_hours: r.get(7)?,
+                        backup_generations: r.get(8)?,
+                        backup_last_run_at: r.get(9)?,
+                    })
+                },
+            )?;
+            Ok(row.unwrap_or_default())
+        })
+        .await
 }
 
 /// ユーザー名を更新する（Node `updateUsername`）。変更行があれば `true`。
@@ -353,7 +392,7 @@ pub async fn update_username(db: &Db, discord_id: &str, username: &str) -> Resul
         .transaction(move |tx| {
             match tx.execute(
                 "UPDATE users SET username = ?1, updated_at = datetime('now', 'localtime') \
-                 WHERE discord_id = ?2",
+                 WHERE id = ?2",
                 params![username, discord_id],
             ) {
                 Ok(n) => Ok(n > 0),
@@ -364,33 +403,6 @@ pub async fn update_username(db: &Db, discord_id: &str, username: &str) -> Resul
                 }
                 Err(e) => Err(map_sqlite(e)),
             }
-        })
-        .await
-}
-
-/// パスワードを bcrypt で再ハッシュして更新する（Node `updatePassword`）。**`salt` は変更しない**。
-/// 全セッション/デスクトップトークンの失効は呼び出し側で行う。
-///
-/// # Errors
-/// bcrypt 失敗・書き込み失敗時 [`DbError`]。
-pub async fn update_password(
-    db: &Db,
-    discord_id: &str,
-    new_password: &str,
-) -> Result<bool, DbError> {
-    // async な bcrypt はクロージャ外で先に済ませる（yuuka-auth の cost 12 実装を再利用）。
-    let hash = yuuka_auth::users::hash_password(new_password.to_owned()).await?;
-    let discord_id = discord_id.to_owned();
-    db.writer
-        .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "UPDATE users SET password_hash = ?1, updated_at = datetime('now', 'localtime') \
-                     WHERE discord_id = ?2",
-                    params![hash, discord_id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
         })
         .await
 }
@@ -410,48 +422,6 @@ pub async fn count_admins(db: &Db) -> Result<i64, DbError> {
         .await
 }
 
-/// ユーザーを削除する（Node `deleteUser`・関連データは FK ON DELETE CASCADE）。削除できれば `true`。
-///
-/// # Errors
-/// 書き込み失敗時 [`DbError`]。
-pub async fn delete_user(db: &Db, discord_id: &str) -> Result<bool, DbError> {
-    let discord_id = discord_id.to_owned();
-    db.writer
-        .transaction(move |tx| {
-            let n = tx
-                .execute(
-                    "DELETE FROM users WHERE discord_id = ?1",
-                    params![discord_id],
-                )
-                .map_err(map_sqlite)?;
-            Ok(n > 0)
-        })
-        .await
-}
-
-/// `system_default` を除く、指定オーナーの Bot ID 一覧（アカウント削除時の Bot 停止ループ用）。
-///
-/// # Errors
-/// 読み取り失敗時 [`DbError`]。
-pub async fn bot_ids_owned_by(db: &Db, user_id: &str) -> Result<Vec<String>, DbError> {
-    let user_id = user_id.to_owned();
-    db.read
-        .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT id FROM bots WHERE user_id = ?1 AND id != 'system_default'")
-                .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map(params![user_id], |row| row.get::<_, String>(0))
-                .map_err(map_sqlite)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(map_sqlite)?);
-            }
-            Ok(out)
-        })
-        .await
-}
-
 /// 現在の Gemini キー 3 列（暗号文/iv/tag）を返す（keep-current 分岐用・行が無ければ `None`）。
 ///
 /// # Errors
@@ -464,19 +434,13 @@ pub async fn get_gemini_enc(
     let id = discord_id.to_owned();
     db.read
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT gemini_api_key_encrypted, gemini_api_key_iv, gemini_api_key_tag \
-                     FROM users WHERE discord_id = ?1",
-                )
-                .map_err(map_sqlite)?;
-            let mut rows = stmt
-                .query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .map_err(map_sqlite)?;
-            match rows.next() {
-                Some(row) => Ok(Some(row.map_err(map_sqlite)?)),
-                None => Ok(None),
-            }
+            query_opt(
+                conn,
+                "SELECT gemini_api_key_encrypted, gemini_api_key_iv, gemini_api_key_tag \
+                     FROM users WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
         })
         .await
 }
@@ -500,7 +464,7 @@ pub async fn set_gemini(
             tx.execute(
                 "UPDATE users SET gemini_api_key_encrypted = ?1, gemini_api_key_iv = ?2, \
                  gemini_api_key_tag = ?3, gemini_model = ?4, updated_at = datetime('now', 'localtime') \
-                 WHERE discord_id = ?5",
+                 WHERE id = ?5",
                 params![encrypted, iv, tag, model, discord_id],
             )
             .map_err(map_sqlite)?;
@@ -545,7 +509,7 @@ pub async fn update_user_settings(
         return Ok(());
     }
     let sql = format!(
-        "UPDATE users SET {}, updated_at = datetime('now', 'localtime') WHERE discord_id = ?",
+        "UPDATE users SET {}, updated_at = datetime('now', 'localtime') WHERE id = ?",
         sets.join(", ")
     );
     vals.push(Value::Text(discord_id.to_owned()));
@@ -590,7 +554,7 @@ pub async fn update_backup(
         vals.push(Value::Text(f));
     }
     let sql = format!(
-        "UPDATE users SET {}, updated_at = datetime('now', 'localtime') WHERE discord_id = ?",
+        "UPDATE users SET {}, updated_at = datetime('now', 'localtime') WHERE id = ?",
         sets.join(", ")
     );
     vals.push(Value::Text(discord_id.to_owned()));
@@ -606,24 +570,16 @@ pub async fn update_backup(
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use yuuka_test_support::TestDb;
 
     use rusqlite::Connection;
 
     use super::*;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    fn fresh_db() -> (Db, PathBuf) {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "yuuka_settings_test_{}_{seq}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        // Rust は不在 DB を作らない（P0-4）。raw 接続で空ファイルを作ってから migrate する。
-        drop(Connection::open(&path).expect("create db file"));
-        let db = Db::open(&path).expect("open db");
+    fn fresh_db() -> (TestDb, std::path::PathBuf) {
+        let db = TestDb::migrated();
+        let path = db.path().to_path_buf();
         (db, path)
     }
 
@@ -634,22 +590,22 @@ mod tests {
     fn seed_user(path: &PathBuf, discord_id: &str, role: &str) {
         raw(path)
             .execute(
-                "INSERT INTO users (discord_id, username, password_hash, salt, role) \
-                 VALUES (?1, ?1, 'orig-hash', 'deadbeef', ?2)",
+                "INSERT INTO users (id, username, salt, role) \
+                 VALUES (?1, ?1, 'deadbeef', ?2)",
                 params![discord_id, role],
             )
             .expect("seed user");
     }
 
     fn col(path: &PathBuf, id: &str, column: &str) -> Option<String> {
-        let sql = format!("SELECT {column} FROM users WHERE discord_id = ?1");
+        let sql = format!("SELECT {column} FROM users WHERE id = ?1");
         raw(path)
             .query_row(&sql, params![id], |r| r.get::<_, Option<String>>(0))
             .expect("read col")
     }
 
     fn col_i(path: &PathBuf, id: &str, column: &str) -> Option<i64> {
-        let sql = format!("SELECT {column} FROM users WHERE discord_id = ?1");
+        let sql = format!("SELECT {column} FROM users WHERE id = ?1");
         raw(path)
             .query_row(&sql, params![id], |r| r.get::<_, Option<i64>>(0))
             .expect("read col_i")
@@ -666,20 +622,6 @@ mod tests {
         assert!(!update_username(&db, "alice", "bob").await.unwrap());
         // 不在ユーザーは false。
         assert!(!update_username(&db, "ghost", "x").await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn password_rehash_keeps_salt() {
-        let (db, path) = fresh_db();
-        seed_user(&path, "alice", "user");
-        let salt_before = col(&path, "alice", "salt");
-        assert!(update_password(&db, "alice", "NewPassw0rd!").await.unwrap());
-        let hash_after = col(&path, "alice", "password_hash").unwrap();
-        // bcrypt ハッシュに置き換わる（$2b$ 始まり・元の 'orig-hash' でない）。
-        assert!(hash_after.starts_with("$2b$"), "bcrypt でリハッシュ");
-        assert_ne!(hash_after, "orig-hash");
-        // salt は絶対に変更しない（資格情報復号のため）。
-        assert_eq!(col(&path, "alice", "salt"), salt_before);
     }
 
     #[tokio::test]
@@ -835,6 +777,46 @@ mod tests {
         update_user_settings(&db, "u", UserSettingsPatch::default())
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn user_preferences_reads_saved_values_and_defaults() {
+        let (db, path) = fresh_db();
+        // 行が無いユーザーは列の既定値。
+        assert_eq!(
+            user_preferences(&db, "ghost").await.unwrap(),
+            UserPreferences::default()
+        );
+
+        seed_user(&path, "u", "user");
+        update_user_settings(
+            &db,
+            "u",
+            UserSettingsPatch {
+                rich_reply: Some(false),
+                remind_minutes: Some(5),
+                notify_type: Some("channel"),
+                notify_id: Some(Some("123".to_owned())),
+                timezone: Some("UTC".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+        update_backup(&db, "u", true, 48.0, 3.0, Some("FOLDER_1".to_owned()))
+            .await
+            .unwrap();
+
+        let prefs = user_preferences(&db, "u").await.unwrap();
+        assert!(!prefs.rich_reply_enabled);
+        assert_eq!(prefs.remind_default_minutes, 5);
+        assert_eq!(prefs.notify_target_type, "channel");
+        assert_eq!(prefs.notify_target_id.as_deref(), Some("123"));
+        assert_eq!(prefs.timezone, "UTC");
+        assert!(prefs.backup_enabled);
+        assert_eq!(prefs.backup_folder_id.as_deref(), Some("FOLDER_1"));
+        assert_eq!(prefs.backup_interval_hours, 48);
+        assert_eq!(prefs.backup_generations, 3);
+        assert_eq!(prefs.backup_last_run_at, None);
     }
 
     #[tokio::test]

@@ -19,6 +19,10 @@ export const botApi = {
 	/** GET /api/bots — 所有＋共有 Bot 一覧 */
 	list: () => api.get<BotListResponse>("/api/bots", USER),
 
+	/** GET /api/bots?botId= — 一覧と同じ形で、指定した Bot だけ（見えない Bot なら空） */
+	find: (botId: string) =>
+		api.get<BotListResponse>("/api/bots", { ...USER, query: { botId } }),
+
 	/** POST /api/bots — Bot 作成 */
 	create: (body: {
 		name: string;
@@ -35,9 +39,13 @@ export const botApi = {
 	syncDiscord: (botId: string) =>
 		api.post<BotResponse>("/api/bots/sync-discord", { botId }, USER),
 
-	/** POST /api/bots/profile — トークン/APIキー等プロフィール更新 */
+	/** POST /api/bots/profile — 登録名保存・Discordアカウント名との同期切り替え */
 	updateProfile: (body: Record<string, unknown>) =>
-		api.post<BotResponse>("/api/bots/profile", body, USER),
+		api.post<ApiResponse & { name: string; name_linked_to_discord: boolean }>(
+			"/api/bots/profile",
+			body,
+			USER,
+		),
 
 	/** GET /api/bots/presets — プリセット一覧 */
 	presets: () => api.get<PresetsResponse>("/api/bots/presets", USER),
@@ -57,26 +65,24 @@ export const botApi = {
 			query: { botId },
 		}),
 	/** POST /api/bots/shares/invite */
-	inviteShare: (body: { botId: string; granteeUsername: string }) =>
+	inviteShare: (body: { botId: string; targetUserId: string }) =>
 		api.post<ApiResponse>("/api/bots/shares/invite", body, USER),
 	/** POST /api/bots/shares/revoke */
-	revokeShare: (body: { botId: string; granteeId: string }) =>
+	revokeShare: (body: { botId: string; targetUserId: string }) =>
 		api.post<ApiResponse>("/api/bots/shares/revoke", body, USER),
 
 	// ── メンバーリクエスト（memberRequestRoutes: /api/bots/member-requests 配下） ──
-	/** POST /api/bots/member-requests — 参加リクエスト送信 */
-	requestMembership: (body: { botId: string; message?: string }) =>
-		api.post<ApiResponse>("/api/bots/member-requests", body, USER),
-	/** GET /api/bots/member-requests/mine — 自分の申請一覧 */
-	myMemberRequests: () =>
-		api.get<ApiResponse>("/api/bots/member-requests/mine", USER),
 	/** GET /api/bots/member-requests?botId= — 受信した申請一覧（オーナー向け） */
-	memberRequests: (botId: string) =>
+	memberRequests: (botId: string, status = "pending") =>
 		api.get<ApiResponse>("/api/bots/member-requests", {
 			...USER,
-			query: { botId },
+			query: { botId, status },
 		}),
 	/** POST /api/bots/member-requests/:id/decide */
-	decideMemberRequest: (id: number, body: { approve: boolean }) =>
-		api.post<ApiResponse>(`/api/bots/member-requests/${id}/decide`, body, USER),
+	decideMemberRequest: (id: number, decision: "approved" | "rejected") =>
+		api.post<ApiResponse>(
+			`/api/bots/member-requests/${id}/decide`,
+			{ decision },
+			USER,
+		),
 };

@@ -7,41 +7,79 @@
 //! **ランタイム検証は実機（chrome 稼働環境）で必要**＝本 sandbox に chrome が無いため CDP 経路は
 //! コンパイル検証 + 純ロジックの単体テストのみ（Discord live と同じ扱い）。
 //!
-//! 差分（Node と意図的に異なる点）:
-//! - idle auto-close は「次の対話操作時に他ユーザーの idle セッションも掃除」する opportunistic 方式
-//!   （Node は per-session タイマ）。完全無活動時のみ掃除が遅れるが、暴走 chrome の蓄積は防ぐ。
+//! しばらく操作の無いブラウザは、supervisor の定期処理が [`BrowserManager::close_idle`] で閉じる。
 
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures::StreamExt;
 use serde_json::{json, Value};
-use std::sync::Arc;
 
 use crate::chromium::find_chrome;
 use crate::markdown::clean_markdown;
+use crate::sessions::{SessionMap, Shared, UserSession};
+use crate::site_fill::{
+    fill_js, origin_of, parse_fill_result, site_mismatch, url_matches_site, FillError, FillField,
+    SiteCredentialFiller,
+};
 
 const VIEWPORT_W: u32 = 1280;
 const VIEWPORT_H: u32 = 800;
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+/// これだけ操作が無いブラウザは閉じる。
 const AUTO_CLOSE: Duration = Duration::from_secs(5 * 60);
 const MARKDOWN_LIMIT: usize = 30_000;
+/// 利用者ごとのプロファイル（Cookie・ログイン状態など）の置き場所。
+const PROFILE_ROOT: &str = "data/browser_profiles";
+/// 閉じるよう頼んでから、chromium が自分で終わるのを待つ時間。過ぎたら強制的に終わらせる。
+const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// ユーザー 1 人ぶんの対話セッション（chromium プロセス + ページ）。
 struct Session {
     browser: Browser,
     page: Page,
     last_interaction: Instant,
+    /// 同時起動数の枠（セッションを閉じて落とすと空く）。
+    _slot: crate::limit::Slot,
+}
+
+impl Session {
+    /// chromium のプロセスが終わっているか。
+    fn exited(&mut self) -> bool {
+        matches!(self.browser.try_wait(), Ok(Some(_)))
+    }
+}
+
+#[async_trait]
+impl UserSession for Session {
+    fn last_used(&self) -> Instant {
+        self.last_interaction
+    }
+
+    /// プロセスが消えるまで待つ。残っているうちに開き直すと、同じプロファイルを使えず起動に失敗する。
+    async fn end(&mut self) {
+        if self.exited() {
+            return;
+        }
+        let browser = &mut self.browser;
+        let closed = tokio::time::timeout(EXIT_TIMEOUT, async {
+            let _ = browser.close().await;
+            browser.wait().await
+        })
+        .await;
+        if !matches!(closed, Ok(Ok(_))) {
+            let _ = self.browser.kill().await;
+        }
+    }
 }
 
 /// 対話ブラウザの per-user セッション管理（プロセス内共有 `Arc<BrowserManager>`）。
 #[derive(Default)]
 pub struct BrowserManager {
-    sessions: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Session>>>>,
+    sessions: SessionMap<Session>,
 }
 
 impl BrowserManager {
@@ -50,55 +88,36 @@ impl BrowserManager {
         Self::default()
     }
 
-    /// std Mutex を poison 耐性で取る（.await を跨がない・短時間のみ保持）。
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<tokio::sync::Mutex<Session>>>> {
-        self.sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// 既存セッション（生存確認済み）を返すか、新規起動する。idle セッションは掃除する。
-    async fn get_or_launch(&self, user: &str) -> Result<Arc<tokio::sync::Mutex<Session>>, String> {
-        self.sweep_idle().await;
-
-        // 既存を取り出す（Arc を clone してロックは即解放）。
-        let existing = self.map().get(user).map(Arc::clone);
-        if let Some(arc) = existing {
+    /// 既存セッション（生存確認済み）を返すか、新規起動する。
+    async fn get_or_launch(&self, user: &str) -> Result<Shared<Session>, String> {
+        // 閉じた分の枠が空いてから起動するため、`arc` はこの中で落とす。
+        if let Some(arc) = self.sessions.get(user) {
             // 生存確認（Node のダミー evaluate）。死んでいれば閉じて作り直す。
             let alive = {
                 let mut sess = arc.lock().await;
                 sess.last_interaction = Instant::now();
-                sess.page.evaluate("1").await.is_ok()
+                !sess.exited() && sess.page.evaluate("1").await.is_ok()
             };
             if alive {
                 return Ok(arc);
             }
-            self.close(user).await.ok();
+            self.sessions.end(user, &arc).await;
         }
 
         let session = launch_session(user).await?;
-        let arc = Arc::new(tokio::sync::Mutex::new(session));
-        self.map().insert(user.to_owned(), Arc::clone(&arc));
-        Ok(arc)
+        Ok(self.sessions.insert(user, session))
     }
 
-    /// idle（AUTO_CLOSE 超過）のセッションを閉じる（対話操作時に呼ぶ opportunistic 掃除）。
-    async fn sweep_idle(&self) {
-        let now = Instant::now();
-        let mut stale = Vec::new();
-        {
-            let map = self.map();
-            for (user, arc) in map.iter() {
-                if let Ok(sess) = arc.try_lock() {
-                    if now.duration_since(sess.last_interaction) >= AUTO_CLOSE {
-                        stale.push(user.clone());
-                    }
-                }
-            }
+    /// 利用者のブラウザが開いていれば閉じる。
+    async fn end_session(&self, user: &str) {
+        if let Some(arc) = self.sessions.get(user) {
+            self.sessions.end(user, &arc).await;
         }
-        for user in stale {
-            self.close(&user).await.ok();
-        }
+    }
+
+    /// しばらく操作の無いブラウザを閉じ、閉じた数を返す。操作中のものは閉じない。
+    pub async fn close_idle(&self) -> usize {
+        self.sessions.end_idle(AUTO_CLOSE).await
     }
 
     /// browserInteractiveOpen（Node）。SSRF は tool 側で検証済み前提でここは遷移のみ。
@@ -120,12 +139,22 @@ impl BrowserManager {
 
     /// browserInteractiveClose（Node）。
     pub(crate) async fn close(&self, user: &str) -> Result<Value, String> {
-        let arc = self.map().remove(user);
-        if let Some(arc) = arc {
-            let mut sess = arc.lock().await;
-            let _ = sess.browser.close().await;
-        }
+        self.end_session(user).await;
         Ok(json!({ "success": true, "message": "ブラウザセッションを正常に終了しました。" }))
+    }
+
+    /// 利用者のプロファイル（Cookie・ログイン状態など）を消す（アカウント削除用）。
+    ///
+    /// 開いているブラウザは先に終了させる（動いたまま消すと、終了時に書き戻される）。
+    ///
+    /// # Errors
+    /// 利用者 ID がフォルダー名として使えない場合と、ファイルを消せなかった場合に理由を返す。
+    pub async fn delete_profile(&self, user: &str) -> Result<(), String> {
+        let dir = profile_dir(Path::new(PROFILE_ROOT), user)?;
+        self.end_session(user).await;
+        tokio::task::spawn_blocking(move || remove_dir(&dir))
+            .await
+            .map_err(|e| e.to_string())?
     }
 
     /// browserInteractiveWait（Node）。
@@ -136,24 +165,22 @@ impl BrowserManager {
         timeout_ms: u64,
     ) -> Result<Value, String> {
         let arc = self.get_or_launch(user).await?;
-        let sess = arc.lock().await;
-        match selector {
+        let mut sess = arc.lock().await;
+        let message = match selector {
             Some(sel) => {
                 let actual = resolve_selector(sel);
-                wait_for_selector(&sess.page, &actual, timeout_ms).await?;
-                Ok(json!({
-                    "success": true,
-                    "message": format!("要素 \"{actual}\" が出現するまで待機しました。"),
-                }))
+                wait_for_selector(&sess.page, &actual, timeout_ms)
+                    .await
+                    .map(|()| format!("要素 \"{actual}\" が出現するまで待機しました。"))
             }
             None => {
                 tokio::time::sleep(Duration::from_millis(timeout_ms)).await;
-                Ok(json!({
-                    "success": true,
-                    "message": format!("{timeout_ms}ms 待機しました。"),
-                }))
+                Ok(format!("{timeout_ms}ms 待機しました。"))
             }
-        }
+        };
+        // 待つ長さに上限は無い。長く待った直後に、使っていないものとして閉じられないようにする。
+        sess.last_interaction = Instant::now();
+        message.map(|message| json!({ "success": true, "message": message }))
     }
 
     /// browserInteractiveClick（Node）。数値ID/`:contains()`/CSS + text フォールバック。
@@ -296,20 +323,81 @@ impl BrowserManager {
     }
 }
 
+#[async_trait]
+impl SiteCredentialFiller for BrowserManager {
+    /// 現在ページの URL が `registered_url` と同じサイトのときだけ、各欄へ入力する
+    /// （`browserFillCredential` 用・#205）。
+    ///
+    /// セッションロックで止められるのは他のツール呼び出しだけで、ページ自身の JS 遷移・
+    /// meta refresh・フォーカス移動は止められない。そのため Rust 側の照合に加え、入力の直前に
+    /// ページ内で `location.origin` を確かめ、同じ JS 実行の中で代入する（[`fill_js`]）。
+    async fn fill_fields_for_site(
+        &self,
+        user: &str,
+        registered_url: &str,
+        fields: &[FillField<'_>],
+    ) -> Result<(), FillError> {
+        let arc = self.get_or_launch(user).await.map_err(FillError::Launch)?;
+        let sess = arc.lock().await;
+        let current = sess.page.url().await.ok().flatten().unwrap_or_default();
+        if !url_matches_site(registered_url, &current) {
+            return Err(site_mismatch(registered_url, &current));
+        }
+        let Some(origin) = origin_of(&current) else {
+            return Err(site_mismatch(registered_url, &current));
+        };
+        let selectors: Vec<String> = fields
+            .iter()
+            .map(|f| resolve_selector(f.selector))
+            .collect();
+        // 要素の出現を待つ（見つからなくても続け、判定は fill_js に任せる）。
+        for sel in &selectors {
+            let _ = wait_for_selector(&sess.page, sel, 5000).await;
+        }
+        let result = sess
+            .page
+            .evaluate(fill_js(&origin, fields, &selectors))
+            .await
+            .map_err(|_| FillError::Script)?
+            .into_value::<String>()
+            .map_err(|_| FillError::Script)?;
+        parse_fill_result(&result)
+    }
+}
+
+/// 利用者のプロファイルの場所。`root` の直下に収まらない ID（空・`..`・区切り文字入り）は断る。
+fn profile_dir(root: &Path, user: &str) -> Result<PathBuf, String> {
+    let mut parts = Path::new(user).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(name)), None) if name == user => Ok(root.join(name)),
+        _ => Err("利用者 ID をブラウザのデータの保存先に使えません。".to_owned()),
+    }
+}
+
+/// フォルダーを中身ごと消す。もともと無ければ何もしない。
+fn remove_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
 /// 新規 chromium を起動してページを整える（viewport/UA/Accept-Language）。
 async fn launch_session(user: &str) -> Result<Session, String> {
     let chrome = find_chrome()?;
-    let profile = std::path::Path::new("data")
-        .join("browser_profiles")
-        .join(user);
-    let config = BrowserConfig::builder()
+    let slot = crate::limit::acquire().await?;
+    let profile = profile_dir(Path::new(PROFILE_ROOT), user)?;
+    let proxy_args = crate::proxy::chromium_proxy_args()?;
+    let mut builder = BrowserConfig::builder()
         .chrome_executable(chrome)
-        .arg("--no-sandbox")
-        .arg("--disable-setuid-sandbox")
         .arg("--disable-dev-shm-usage")
+        .args(proxy_args)
         .arg(format!("--window-size={VIEWPORT_W},{VIEWPORT_H}"))
-        .user_data_dir(profile)
-        .build()?;
+        .user_data_dir(profile);
+    if crate::proxy::no_sandbox_required() {
+        builder = builder.no_sandbox();
+    }
+    let config = builder.build()?;
 
     let (browser, mut handler) = Browser::launch(config)
         .await
@@ -327,6 +415,7 @@ async fn launch_session(user: &str) -> Result<Session, String> {
         browser,
         page,
         last_interaction: Instant::now(),
+        _slot: slot,
     })
 }
 
@@ -493,6 +582,31 @@ const EXTRACT_INTERACTIVE_JS: &str = "(() => { \
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_dir_stays_directly_under_the_root() {
+        let root = Path::new("root");
+        for ok in ["123456789", "u_0f3a", "a.b"] {
+            assert_eq!(profile_dir(root, ok), Ok(root.join(ok)));
+        }
+        for ng in ["", ".", "..", "../x", "a/b", "/etc", "a/", "./a"] {
+            assert!(profile_dir(root, ng).is_err(), "{ng:?}");
+        }
+    }
+
+    #[test]
+    fn remove_dir_deletes_only_that_user_and_ignores_missing() {
+        let root = tempfile::tempdir().unwrap();
+        for user in ["gone", "kept"] {
+            std::fs::create_dir_all(root.path().join(user).join("Default")).unwrap();
+            std::fs::write(root.path().join(user).join("Default/Cookies"), "x").unwrap();
+        }
+        let gone = profile_dir(root.path(), "gone").unwrap();
+        assert_eq!(remove_dir(&gone), Ok(()));
+        assert!(!gone.exists());
+        assert!(root.path().join("kept/Default/Cookies").exists());
+        assert_eq!(remove_dir(&gone), Ok(()), "無くても失敗にしない");
+    }
 
     #[test]
     fn resolve_selector_maps_ids() {

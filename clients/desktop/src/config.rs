@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 /// ビルド時に焼き込まれる公開 API ベース URL。
 ///
-/// 本番: `YUUKA_API_BASE=https://yuuka.kawaii-music.moe cargo build --release`
+/// 本番: 自分の Yuuka の公開 URL を渡して焼き込む
+/// （例 `YUUKA_API_BASE=https://yuuka.example.com cargo build --release`）。
 /// 開発（未設定時）: ローカル backend（コンテナ PORT 7854）。
 pub const API_BASE: &str = match option_env!("YUUKA_API_BASE") {
     Some(v) => v,
@@ -209,8 +210,7 @@ impl Settings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let text = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         std::fs::write(&path, text)
     }
 }
@@ -275,8 +275,10 @@ mod tests {
 
     #[test]
     fn resolve_bot_id_priority() {
-        let mut settings = Settings::default();
-        settings.last_bot_id = Some("saved".into());
+        let settings = Settings {
+            last_bot_id: Some("saved".into()),
+            ..Settings::default()
+        };
 
         // 1. --bot が最優先
         let args = CliArgs {

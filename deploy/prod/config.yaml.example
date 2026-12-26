@@ -1,33 +1,78 @@
 # ==============================================================================
-# Yuuka 本番(prod) インスタンス設定 — Docker 運用版（テンプレート）
-#   cp config.yaml.example config.yaml して編集する。config.yaml は .gitignore 済。
-#   暗号化シークレットはここに書かず deploy/prod/secret.key（環境変数注入）に置く。
+# Yuuka 本番(prod) の設定（テンプレート）
+#   cp deploy/prod/config.yaml.example deploy/prod/config.yaml して編集する（git 管理外）。
+#   yuuka.service の作業ディレクトリ（チェックアウト）直下の config.yaml を、このファイルへの
+#   シンボリックリンクにする: ln -s deploy/prod/config.yaml config.yaml
+#   暗号化シークレットはここに書かず deploy/prod/secret.key に置く（run-yuuka.sh が環境変数にする）。
+#   キーの一覧と既定値は .env.example を参照。
 # ==============================================================================
 
-# DB（コンテナ内パス。/app/data はホストの実 data/ を bind マウント）
+# DB（作業ディレクトリからの相対パス。無いと起動しない。新規なら初回だけ YUUKA_INIT_DB=1）
 DB_PATH: "./data/yuuka.db"
 
-# Redis はインスタンス専用コンテナ（compose の service 名 "redis"）へ接続
-REDIS_URL: "redis://redis:6379"
+# Redis（yuuka-redis.service。dev とは DB 番号を分ける）
+REDIS_URL: "redis://127.0.0.1:6379"
 
-REMINDER_CRON: "* * * * *"
+# 待ち受け。外部公開はトンネル / リバースプロキシからこのポートへ向ける。
+HOST: "127.0.0.1"
+PORT: 3402
 
-# 管理画面（コンテナ内待受。ホスト公開ポートは instance.env の HOST_PORT）
-PORT: 7854
-HOST: "0.0.0.0"
-
-# ユーザー登録用の招待コード（環境に合わせて変更）
-INVITE_CODES:
-  - "change-me-invite-1"
-  - "change-me-invite-2"
-
-# Google OAuth2 システム共通設定（取得した値を設定。Secret は機密）
-GOOGLE_CLIENT_ID: "your-google-oauth-client-id.apps.googleusercontent.com"
-GOOGLE_CLIENT_SECRET: "your-google-oauth-client-secret"
-
-# 外部公開ベースURL（Cloudflare Tunnel 等で公開する本番ドメイン）
+# 外部公開 URL（OAuth の戻り先・Cookie・CSRF 判定に使う）
 BASE_URL: "https://yuuka.example.com"
+# 同じホストのトンネル / プロキシから来る要求の X-Forwarded-For を信頼する
+TRUSTED_PROXIES: "127.0.0.1"
+
+# 運用チューニング（未設定なら既定値。不正値は起動時に警告して既定値を使う。詳細は example.yaml）
+REMINDER_CRON: "* * * * *"
+# SYNAPSE_RECALL_K: 5
+# SYNAPSE_RECENCY_WEIGHT: 0.15
+# SYNAPSE_RECENCY_HALFLIFE_HOURS: 18
+# DESKTOP_TOKEN_TTL_DAYS: 90
+# DESKTOP_DEVICE_CODE_TTL_SEC: 600
+
+# ログインは OIDC プロバイダーに委ねる（OIDC_ISSUER は必須。既定値は無い）。
+# シークレットは sk-account の `oidc new-secret` で作り、sk-account の oidc-clients.toml に登録する（機密）
+OIDC_ISSUER: ""  # 例: "https://auth.example.com"
+# sk-account では OIDC_SCOPE も要る（deploy/README.md）
+# OIDC_SCOPE: "openid profile discord"
+# OIDC_LABEL: "Example Account"
+# サーバーからプロバイダーへ問い合わせる内部 URL。プロバイダーを同じホストで動かすときだけ書く。
+# OIDC_INTERNAL_URL: "http://127.0.0.1:3100"
+OIDC_CLIENT_ID: "yuuka"
+OIDC_CLIENT_SECRET: ""
+
+# 最初の管理者（どれか 1 つは必須）。既定は招待制で、ここで指定した人だけが招待なしで登録できる。
+# 初回ログインの前に書く。後から書いても、登録済みの利用者は管理者にならない。
+# ADMIN_EMAILS: "you@example.com"        # プロバイダーで確認済みのメールアドレス
+# ADMIN_OIDC_SUBJECTS: ""                # ID トークンの sub
+# ADMIN_DISCORD_IDS: "123456789012345678"
+# REGISTRATION_MODE: "invite"            # invite / open / closed
+
+# Google OAuth2 システム共通設定（カレンダー・Drive 連携。空欄なら無効。Secret は機密）
+GOOGLE_CLIENT_ID: ""
+GOOGLE_CLIENT_SECRET: ""
 
 PRIVACY_POLICY_URL: "/privacy"
 TERMS_URL: "/terms"
+# 組み込みの規約とポリシーに表示する運営者名と連絡先（空欄なら「未設定」と表示）
+OPERATOR_NAME: ""
+OPERATOR_CONTACT: ""
 GOOGLE_SITE_VERIFICATION: ""
+# サーバーでの音声生成（GPU の無い端末向け・deploy/systemd/yuuka-tts.service.example）。未設定なら標準の読み上げになる。
+# TTS_SERVER_URL: "http://127.0.0.1:3410"
+# 音声生成サーバーへの要求の署名の秘密鍵（clients/pwa/server/tts/keygen.ts で作る）。別のマシンに置くときは必須。
+# TTS_SIGNING_KEY: ""
+
+# ==============================================================================
+# Android アプリへの通知 (FCM / Google Play 開発者サービス)
+# ==============================================================================
+# 通知・チャットの返信・位置情報やアラームのコマンドを Android アプリへ届けるときに、FCM で端末を起こします
+# （アプリは常駐接続しません）。4 つと鍵ファイルがそろったときだけ有効で、そろっていなければ Android アプリ（APK）
+# 自体を作りません（本番デプロイ・pnpm build:android とも。FCM が無いと使えないため）。
+# Firebase コンソールでプロジェクトを作り、パッケージ名 moe.kawaiimusic.agentdesk の Android アプリを登録して、
+# google-services.json の値と、サービスアカウント鍵（プロジェクトの設定 → サービス アカウント → 新しい秘密鍵）
+# を置きます。手順は docs/guide/android_fcm.md。
+# FCM_SERVICE_ACCOUNT_FILE: "./data/fcm-service-account.json"
+# FCM_ANDROID_APP_ID: "1:123456789012:android:0123456789abcdef"   # mobilesdk_app_id
+# FCM_API_KEY: "AIza..."                                          # api_key.current_key
+# FCM_SENDER_ID: "123456789012"                                   # project_number

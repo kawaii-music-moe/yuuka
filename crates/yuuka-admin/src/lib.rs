@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post};
 use axum::{Extension, Router};
 use yuuka_auth::SessionStore;
 use yuuka_crypto::SystemCrypto;
@@ -25,7 +25,7 @@ mod dto;
 mod repo;
 mod routes;
 
-pub use dto::{AdminBotView, AdminStats, AdminUserView, AuditLogView, InviteCodeView};
+pub use dto::{AdminBotView, AdminStats, AdminUserView, AuditLogView};
 
 /// 稼働中 Discord クライアントへの runtime 効果ポート（Node `customClients`/`restartDefaultBot`/
 /// `stopCustomBot` 相当）。gateway 未配線時は [`NullBotRuntime`] へ縮退する。
@@ -54,6 +54,27 @@ impl BotRuntime for NullBotRuntime {
     async fn start_custom(&self, _bot_id: &str) {}
 }
 
+/// 利用者のブラウザのデータ（Cookie・ログイン状態など）を消すポート。アカウントの削除で使う
+/// （管理者による削除と本人の退会の両方。実体は supervisor がブラウザ管理へつなぐ）。
+#[async_trait]
+pub trait BrowserProfiles: Send + Sync {
+    /// `user_id` のデータを消す。無ければ何もしない。
+    ///
+    /// # Errors
+    /// 消せなかったとき、ログに残す理由。
+    async fn delete(&self, user_id: &str) -> Result<(), String>;
+}
+
+/// ブラウザを使わない構成・テスト用（何もしない）。
+pub struct NullBrowserProfiles;
+
+#[async_trait]
+impl BrowserProfiles for NullBrowserProfiles {
+    async fn delete(&self, _user_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 /// 管理ルートが使う実行時依存（`Extension` で各ハンドラへ注入）。
 pub struct AdminRuntime {
     /// セッション一括失効に使う共有ストア（ロール変更・削除の即時反映）。
@@ -62,6 +83,8 @@ pub struct AdminRuntime {
     crypto: Option<Arc<SystemCrypto>>,
     /// 稼働中 Bot への runtime 効果（既定は [`NullBotRuntime`]）。
     bots: Arc<dyn BotRuntime>,
+    /// 利用者の削除で一緒に消すブラウザのデータ。
+    browser_profiles: Arc<dyn BrowserProfiles>,
     /// `system_settings` 未設定時の privacy/terms URL 既定（config 由来・Node `config.privacyPolicyUrl`）。
     privacy_policy_url: String,
     terms_url: String,
@@ -74,6 +97,7 @@ impl AdminRuntime {
         sessions: SessionStore,
         crypto: Option<Arc<SystemCrypto>>,
         bots: Arc<dyn BotRuntime>,
+        browser_profiles: Arc<dyn BrowserProfiles>,
         privacy_policy_url: String,
         terms_url: String,
     ) -> Self {
@@ -81,6 +105,7 @@ impl AdminRuntime {
             sessions,
             crypto,
             bots,
+            browser_profiles,
             privacy_policy_url,
             terms_url,
         }
@@ -106,17 +131,5 @@ pub fn routes(runtime: Arc<AdminRuntime>) -> Router<AppState> {
         .route("/api/admin/bots", get(routes::bots))
         .route("/api/admin/bots/suspend", post(routes::bots_suspend))
         .route("/api/admin/bots/unsuspend", post(routes::bots_unsuspend))
-        .route(
-            "/api/admin/invite-codes",
-            get(routes::invite_codes_list).post(routes::invite_codes_create),
-        )
-        .route(
-            "/api/admin/invite-codes/{code}/revoke",
-            post(routes::invite_codes_revoke),
-        )
-        .route(
-            "/api/admin/invite-codes/{code}",
-            delete(routes::invite_codes_delete),
-        )
         .layer(Extension(runtime))
 }

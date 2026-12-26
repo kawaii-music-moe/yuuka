@@ -6,7 +6,8 @@ import type {
 	AdminAuditLogsResponse,
 	AdminBotAttributeSettingsResponse,
 	AdminBotsResponse,
-	AdminInviteCodesResponse,
+	AdminInviteCreateResponse,
+	AdminInvitesResponse,
 	AdminStatsResponse,
 	AdminSystemSettingsResponse,
 	AdminUsersResponse,
@@ -41,6 +42,15 @@ export const adminApi = {
 	deleteUser: (targetUserId: string) =>
 		api.post<ApiResponse>("/api/admin/users/delete", { targetUserId }, USER),
 
+	/** GET /api/admin/invites — 招待コードの一覧 */
+	invites: () => api.get<AdminInvitesResponse>("/api/admin/invites", USER),
+	/** POST /api/admin/invites — 招待コードの発行（expiresInDays は 1〜365） */
+	createInvite: (body: { note?: string; expiresInDays?: number }) =>
+		api.post<AdminInviteCreateResponse>("/api/admin/invites", body, USER),
+	/** POST /api/admin/invites/delete — 招待コードの削除 */
+	deleteInvite: (code: string) =>
+		api.post<ApiResponse>("/api/admin/invites/delete", { code }, USER),
+
 	/** GET /api/admin/audit-logs（action フィルタ・ページング対応） */
 	auditLogs: (query?: { limit?: number; offset?: number; action?: string }) =>
 		api.get<AdminAuditLogsResponse>("/api/admin/audit-logs", {
@@ -61,27 +71,6 @@ export const adminApi = {
 	/** POST /api/admin/bots/unsuspend */
 	unsuspendBot: (botId: string) =>
 		api.post<ApiResponse>("/api/admin/bots/unsuspend", { botId }, USER),
-
-	// ── 招待コード ──
-	/** GET /api/admin/invite-codes */
-	inviteCodes: () =>
-		api.get<AdminInviteCodesResponse>("/api/admin/invite-codes", USER),
-	/** POST /api/admin/invite-codes — 発行（ハンドラは ctx.body.code を読む） */
-	createInviteCode: (code: string) =>
-		api.post<ApiResponse>("/api/admin/invite-codes", { code }, USER),
-	/** POST /api/admin/invite-codes/:code/revoke */
-	revokeInviteCode: (code: string) =>
-		api.post<ApiResponse>(
-			`/api/admin/invite-codes/${encodeURIComponent(code)}/revoke`,
-			{},
-			USER,
-		),
-	/** DELETE /api/admin/invite-codes/:code */
-	deleteInviteCode: (code: string) =>
-		api.del<ApiResponse>(
-			`/api/admin/invite-codes/${encodeURIComponent(code)}`,
-			USER,
-		),
 
 	// ── Bot 属性のグローバル既定（botAttributeRoutes: admin） ──
 	/** GET /api/admin/bot-attribute-settings */

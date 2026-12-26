@@ -1,7 +1,7 @@
 //! 代表 wire DTO（§10.2・§12.2 の凍結契約3）。
 //!
 //! **機密フェイルクローズは構造で保証**する: `*_encrypted` / `*_iv` / `*_tag` /
-//! `password_hash` / `salt` 等の機密列を DTO の**フィールドに存在させない**。
+//! `salt` 等の機密列を DTO の**フィールドに存在させない**。
 //! → ts-rs 生成 TS にも現れず、成功レスポンス経由の漏洩が型的に不可能になる（R-13）。
 //!
 //! Phase 0 では代表 DTO のみ凍結し、生成器（xtask gen-types）と単一真実源の仕組みを確立する。
@@ -21,6 +21,18 @@ pub enum Role {
     Admin,
 }
 
+impl Role {
+    /// `users.role`（`'user'`/`'admin'`）を [`Role`] へ（大小無視・未知は `User`・Node の `|| "user"` 相当）。
+    #[must_use]
+    pub fn from_db(raw: &str) -> Self {
+        if raw.eq_ignore_ascii_case("admin") {
+            Self::Admin
+        } else {
+            Self::User
+        }
+    }
+}
+
 /// セッションユーザー（`GET /api/me` の `user`）。既存フロントは camelCase。
 ///
 /// 機密（トークン・鍵）は含めない。表示に必要な最小フィールドのみ。
@@ -30,7 +42,10 @@ pub enum Role {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "generated/")]
 pub struct SessionUser {
-    pub discord_id: String,
+    // 利用者 ID（`users.id`・不透明な文字列）。送受信の名前は、配布済みのデスクトップクライアントと
+    // Redis に残るセッション値に合わせて `discordId` のまま据え置く（docs/design/optional_discord.md §4.3）。
+    #[serde(rename = "discordId")]
+    pub user_id: String,
     pub username: String,
     pub role: Role,
 }
