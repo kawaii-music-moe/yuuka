@@ -41,8 +41,10 @@ function onPointerMove(event: PointerEvent) {
 	const now = { x: event.clientX, y: event.clientY };
 	if (!swiping.value) {
 		const intent = swipeIntent(start, now);
-		if (intent === "ignore") start = undefined;
-		if (intent !== "swipe") return;
+		if (intent !== "swipe") {
+			if (intent === "ignore") start = undefined;
+			return;
+		}
 		swiping.value = true;
 		// 指が発言の外へ出ても続ける。
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
