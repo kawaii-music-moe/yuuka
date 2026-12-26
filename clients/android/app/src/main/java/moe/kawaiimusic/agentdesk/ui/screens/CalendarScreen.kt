@@ -36,6 +36,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.CalendarEvent
 import moe.kawaiimusic.agentdesk.ui.components.PageState
@@ -48,6 +52,7 @@ import moe.kawaiimusic.agentdesk.util.shiftAnchor
 import moe.kawaiimusic.agentdesk.util.startOfMonth
 import moe.kawaiimusic.agentdesk.util.visibleDays
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 /** 月・週の格子を出す画面幅（PWA の 640px）。狭い画面は日ごとの一覧（アジェンダ）にする。 */
 private val WIDE_LAYOUT = 640.dp
@@ -56,7 +61,8 @@ private val WIDE_LAYOUT = 640.dp
 fun CalendarScreen(gateway: AgentGateway) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("calendar", Context.MODE_PRIVATE) }
-    val today = remember { LocalDate.now() }
+    val now = rememberCurrentMinute()
+    val today = now.toLocalDate()
     var viewKey by rememberSaveable { mutableStateOf(CalendarView.fromKey(prefs.getString("view", null)).key) }
     val view = CalendarView.fromKey(viewKey)
     // 表示の基準日。月表示はこの日を含む月、週表示はこの日を含む週（日曜始まり）、日表示はこの日。
@@ -121,9 +127,9 @@ fun CalendarScreen(gateway: AgentGateway) {
                     view == CalendarView.Month && wide ->
                         MonthGrid(anchor, events, today, onAdd = { openAdd(it.toString()) }, onSelectDay = ::showDay)
                     view == CalendarView.Day || wide ->
-                        TimeGrid(days, events, today, showHeader = view == CalendarView.Week, onAdd = { openAdd(it) }, onSelectDay = ::showDay)
+                        TimeGrid(days, events, now, showHeader = view == CalendarView.Week, onAdd = { openAdd(it) }, onSelectDay = ::showDay)
                     else -> {
-                        val agenda = remember(view, anchor, events) { agendaDays(view, anchor, events) }
+                        val agenda = remember(view, anchor, events, today) { agendaDays(view, anchor, events, today) }
                         Agenda(agenda, today, onAdd = { openAdd(it.toString()) }, onSelectDay = ::showDay)
                     }
                 }
@@ -142,6 +148,22 @@ fun CalendarScreen(gateway: AgentGateway) {
             },
         )
     }
+}
+
+/** 現在の日時。画面を表示している間は毎分更新し、アプリに戻ったときもすぐ合わせる。 */
+@Composable
+private fun rememberCurrentMinute(): LocalDateTime {
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = LocalDateTime.now()
+                delay(60_000 - System.currentTimeMillis() % 60_000)
+            }
+        }
+    }
+    return now
 }
 
 /** 表示切り替えのドロップダウン（日・週・月）。 */

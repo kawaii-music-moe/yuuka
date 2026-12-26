@@ -64,8 +64,16 @@ class CalendarModelTest {
 
         assertEquals(
             listOf(day to listOf("ends-at-midnight", "overnight"), next to listOf("overnight", "morning")),
-            agendaDays(CalendarView.Month, day, events, tokyo).map { it.day to it.events.map { e -> e.id } },
+            agendaDays(CalendarView.Month, day, events, day, tokyo).map { it.day to it.events.map { e -> e.id } },
         )
+    }
+
+    @Test
+    fun monthAgendaAlwaysShowsToday() {
+        val today = LocalDate.of(2026, 10, 20)
+        assertEquals(listOf(AgendaDay(today, emptyList())), agendaDays(CalendarView.Month, LocalDate.of(2026, 10, 6), emptyList(), today, tokyo))
+        // 別の月を見ているときは出さない。
+        assertEquals(emptyList<AgendaDay>(), agendaDays(CalendarView.Month, LocalDate.of(2026, 11, 1), emptyList(), today, tokyo))
     }
 
     @Test
