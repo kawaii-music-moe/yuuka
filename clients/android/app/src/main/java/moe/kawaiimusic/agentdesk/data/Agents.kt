@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import moe.kawaiimusic.agentdesk.util.ignoringFailure
 
@@ -49,9 +52,15 @@ class AgentStore(context: Context) {
     /** 選択中のエージェント（一覧を取る前・未選択は null）。 */
     val selected: Agent? get() = agents.firstOrNull { it.id == selectedId }
 
+    private val _current = MutableStateFlow<Agent?>(null)
+
+    /** [selected] の変化。画面の外（時計への知らせ）から見る。 */
+    val current: StateFlow<Agent?> = _current.asStateFlow()
+
     fun select(id: String) {
         selectedId = id
         prefs.edit().apply { if (id.isEmpty()) remove(KEY_ID) else putString(KEY_ID, id) }.apply()
+        _current.value = selected
     }
 
     /** [clear] した回数。 */
@@ -66,6 +75,7 @@ class AgentStore(context: Context) {
         if (cleared != before) return
         agents = list
         if (list.none { it.id == selectedId }) select(list.firstOrNull()?.id.orEmpty())
+        _current.value = selected
     }
 
     /** 一覧と選択を消す（ログアウト）。 */

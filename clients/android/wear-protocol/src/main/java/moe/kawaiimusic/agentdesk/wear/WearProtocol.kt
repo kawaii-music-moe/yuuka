@@ -25,7 +25,7 @@ object WearPaths {
     /** 時計 → スマホ: ログイン状態と選択中のエージェントを尋ねる（本文なし）。 */
     const val STATUS_REQUEST = "/yuuka/status/request"
 
-    /** スマホ → 時計: [PhoneStatus]。 */
+    /** スマホ → 時計: [PhoneStatus]。問い合わせへの返事と、選択中のエージェントが変わったとき。 */
     const val STATUS = "/yuuka/status"
 
     /** スマホ → 時計: アラームが鳴り始めた（[WatchAlarm]）。 */

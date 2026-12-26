@@ -17,6 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.Chip
 import androidx.wear.compose.material.ChipColors
@@ -39,14 +42,22 @@ internal fun HomeScreen(onOpen: (ChatMode) -> Unit) {
     val phone by WatchBus.phone.collectAsState()
     var check by remember { mutableStateOf(PhoneCheck.Asking) }
     var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(attempt) {
-        check = PhoneCheck.Asking
-        if (PhoneLink.send(context, WearPaths.STATUS_REQUEST)) {
-            delay(PHONE_REPLY_WAIT_MS)
-            check = PhoneCheck.TimedOut
-        } else {
-            check = PhoneCheck.Unreachable
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // 画面に戻るたびに問い合わせる（離れている間に、スマホからの知らせを受け損ねていることがあるため）。
+    LaunchedEffect(attempt, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            check = PhoneCheck.Asking
+            if (PhoneLink.send(context, WearPaths.STATUS_REQUEST)) {
+                delay(PHONE_REPLY_WAIT_MS)
+                check = PhoneCheck.TimedOut
+            } else {
+                check = PhoneCheck.Unreachable
+            }
         }
+    }
+    // スマホから知らせが届いたら、「見つかりません」の表示をやめる。
+    LaunchedEffect(phone) {
+        if (phone != null && check == PhoneCheck.Unreachable) check = PhoneCheck.Asking
     }
     val summary = phoneSummary(phone, check)
     ListScreen(rememberScalingLazyListState()) {
