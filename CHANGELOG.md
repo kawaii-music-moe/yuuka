@@ -8,7 +8,7 @@
 
 ## 未リリース
 
-## β3.0.0（2026-12-25）
+## β3.0.0（2026-12-26）
 
 ### 更新時の注意
 
@@ -52,7 +52,7 @@
 - 音声生成サーバー: `TTS_SERVER_URL`・`TTS_SIGNING_KEY`
 - MCP Apps: `MCP_SANDBOX_ORIGIN`
 - Android への通知: `FCM_SERVICE_ACCOUNT_FILE`・`FCM_ANDROID_APP_ID`・`FCM_API_KEY`・`FCM_SENDER_ID`
-- デスクトップ: `DESKTOP_TOKEN_TTL_DAYS`・`DESKTOP_DEVICE_CODE_TTL_SEC`・`DESKTOP_MAX_UPLOAD_MB`・`DESKTOP_DOWNLOAD_DIR`（環境変数のみ）
+- デスクトップ（開発中）: `DESKTOP_TOKEN_TTL_DAYS`・`DESKTOP_DEVICE_CODE_TTL_SEC`・`DESKTOP_MAX_UPLOAD_MB`・`DESKTOP_DOWNLOAD_DIR`（環境変数のみ）
 - 環境変数のみ: `YUUKA_INIT_DB`・`YUUKA_RUST_CRON`・`YUUKA_RUST_DISCORD`・`YUUKA_BROWSER_MAX_PROCESSES`・`YUUKA_BROWSER_NO_SANDBOX`・`YUUKA_CHART_FONT`・`LLM_PROVIDER`・`LLM_MODEL`
 
 ### 新機能
@@ -60,7 +60,7 @@
 - ソースからビルドしなくても使える配布物（Linux x86_64 の実行ファイルと画面の一式）を、リリースに添付するようにしました。
 - `yuuka --version` と `GET /api/status` で、動いている版とリビジョンが分かります。
 - スマートフォン向けの PWA を追加しました。チャット・ToDo・カレンダー・家計・タイムラインと、音声での会話が使えます。
-- Android・Wear OS・デスクトップのクライアントを追加しました。配布物には含みません。使う人が各自でビルドします。
+- Android・Wear OS のクライアントを追加しました。配布物には含みません。使う人が各自でビルドします。デスクトップのクライアントは開発中です。
 - Discord のアカウントが無くても使えるようにしました。通知は Web の通知一覧に届きます。
 - PWA を閉じていても、リマインド・予定・定期報告などのお知らせが端末に届くプッシュ通知（Web Push）を追加しました。PWA の設定画面で端末ごとに登録します。Discord を連携している人は既定でオフです。設定キーの追加はありませんが、`BASE_URL` を https の URL にしておく必要があります（[手順](docs/guide/setup.md#pwa-のプッシュ通知web-push)）。
 - 会話の記憶を評価して必要なものだけ残し、利用者が一覧で見て消せるようにしました。
