@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -59,12 +60,26 @@ internal fun ChatScreen(mode: ChatMode) {
     val phase = vm.phase
     val shown = if (mode == ChatMode.Conversation) vm.turns.toList() else vm.turns.takeLast(1)
     val listState = rememberScalingLazyListState()
-    LaunchedEffect(shown.size, phase) {
+    // 話しかける相手（スマホで切り替えると変わる）。
+    val phone by WatchBus.phone.collectAsState()
+    val agentName = phone?.agentName
+    val headerCount = if (agentName != null) 1 else 0
+    LaunchedEffect(shown.size, phase, headerCount) {
         // 最新の発言と状態が見えるところまで送る。
-        listState.animateScrollToItem(shown.size)
+        listState.animateScrollToItem(headerCount + shown.size)
     }
 
     ListScreen(listState) {
+        if (agentName != null) {
+            item {
+                Text(
+                    agentName,
+                    style = MaterialTheme.typography.caption2,
+                    color = MaterialTheme.colors.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
         if (shown.isEmpty()) {
             item {
                 Text(

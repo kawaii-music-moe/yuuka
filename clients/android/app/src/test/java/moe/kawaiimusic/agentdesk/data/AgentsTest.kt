@@ -34,6 +34,21 @@ class AgentsTest {
     }
 
     @Test
+    fun currentFollowsTheSelection() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"bots":[{"id":"b1","name":"秘書"},{"id":"b2","name":"家計"}]}"""))
+        val store = AgentStore(FakeContext())
+        assertEquals(null, store.current.value)
+        runTest { store.refresh(ApiClient(server.url("/").toString(), tokenProvider = { "tok" })) }
+        assertEquals("秘書", store.current.value?.name)
+        store.select("b2")
+        assertEquals("家計", store.current.value?.name)
+        store.clear()
+        assertEquals(null, store.current.value)
+        server.shutdown()
+    }
+
+    @Test
     fun botIdIsAppendedToClientPaths() {
         assertEquals("/api/client/todos?botId=b1", withAgent("/api/client/todos", "b1"))
         assertEquals("/api/client/finance/summary?month=2026-09&botId=a%26b", withAgent("/api/client/finance/summary?month=2026-09", "a&b"))
