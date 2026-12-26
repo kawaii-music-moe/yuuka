@@ -7,6 +7,7 @@
 //! エラーは [`crate::error::ToolError`]（`PluginError` 別名）を用いる。
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::ToolError;
@@ -217,6 +218,13 @@ impl ToolOutcome {
             parts: Vec::new(),
         }
     }
+
+    /// 登録・変更した記録を添える（チャット画面の参照カードになる）。
+    #[must_use]
+    pub fn with_record(mut self, record: RecordPart) -> Self {
+        self.parts.push(ResponsePart::Record(record));
+        self
+    }
 }
 
 /// マルチモーダル応答パート（画像等）。Phase 1 で具体バリアントを拡張する。
@@ -228,6 +236,73 @@ pub enum ResponsePart {
     /// リッチ返信の埋め込みカード（Node `ctx.embeds`・`showRichContent`/`sendChart` 相当）。
     /// reply 層（Discord = twilight `Embed` / desktop = APIEmbed JSON）で描画される。
     Embed(EmbedPart),
+    /// ツールが登録・変更した記録。PWA / Android のチャットで参照カードになる（Discord では使わない）。
+    Record(RecordPart),
+}
+
+/// [`RecordPart`] の種類（開く画面が決まる）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordKind {
+    Calendar,
+    Finance,
+    Todo,
+    Note,
+}
+
+/// [`RecordPart`] に何をしたか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordAction {
+    Added,
+    Updated,
+    Completed,
+}
+
+/// ツールが登録・変更した記録 1 件（その時点の内容の控え）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordPart {
+    pub kind: RecordKind,
+    pub action: RecordAction,
+    /// 記録の行 ID。同じターンで同じ記録を 2 度触ったときにまとめるためだけに使い、保存しない
+    /// （Bot の復元で行 ID が変わるので、残すと後で別の記録を指しうる）。
+    #[serde(skip)]
+    pub id: i64,
+    pub title: String,
+    /// 予定の開始・収支の日時・ToDo の期限（ローカル暦の `YYYY-MM-DD`、時刻があれば ` HH:MM:SS` が続く）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<String>,
+    /// 予定の終了（[`Self::starts_at`] と同じ形）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
+    /// 収支のカテゴリ。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// 収支の金額（円）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i64>,
+    /// 収支が収入か（支出と、収支でない記録は `false`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub income: bool,
+}
+
+impl RecordPart {
+    /// 種類・操作・タイトルだけの記録を作る（日時や金額は呼び出し側が足す）。
+    #[must_use]
+    pub fn new(kind: RecordKind, action: RecordAction, id: i64, title: impl Into<String>) -> Self {
+        Self {
+            kind,
+            action,
+            id,
+            title: title.into(),
+            starts_at: None,
+            ends_at: None,
+            category: None,
+            amount: None,
+            income: false,
+        }
+    }
 }
 
 /// リッチ返信の埋め込みカード（provider 中立）。Node `buildRichContentEmbed` の出力に対応する。

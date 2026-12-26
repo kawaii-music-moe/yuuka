@@ -17,8 +17,8 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use secrecy::SecretString;
 use yuuka_core::{
-    ActionRecorder, BotId, CapabilitySet, DbError, GeminiError, GuildId, MetricsSink, ResponsePart,
-    ToolContext, TurnMode, UserId,
+    ActionRecorder, BotId, CapabilitySet, DbError, GeminiError, GuildId, MetricsSink, RecordAction,
+    RecordPart, ResponsePart, ToolContext, TurnMode, UserId,
 };
 use yuuka_crypto::SystemCrypto;
 use yuuka_discord::{
@@ -725,12 +725,27 @@ impl ChatEngine {
                     .map_err(db_fail)?
             }
         };
-        // R08: 返信元チェーン（Discord から取得した分 + 会話ログから復元した分）。PWA は返信先を持たない。
+        // R08: 返信元チェーン（Discord は取得した分 + 会話ログから復元した分、PWA は会話ログだけ）。
         let reply_chain = match source {
             MessageSource::Discord => {
                 collect_reply_chain(&self.db, &msg, uid, bid, None, false).await
             }
-            MessageSource::Pwa => Vec::new(),
+            MessageSource::Pwa => {
+                match message_log::pwa_reply_chain(
+                    &self.db,
+                    uid,
+                    bid,
+                    msg.reply_to_msg_id.as_deref(),
+                )
+                .await
+                {
+                    Ok(chain) => chain.into_iter().map(|e| e.text).collect(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "PWA の返信元を会話ログから読めませんでした（返信元なしで続行）");
+                        Vec::new()
+                    }
+                }
+            }
         };
         let mut contents = build_contents(&history, &msg);
         if let (Some(context), Some(current)) = (receipt_context, contents.last_mut()) {
@@ -881,6 +896,11 @@ impl ChatEngine {
                     .then(|| serde_json::to_string(&embeds))
                     .transpose()
                     .map_err(|e| db_fail(DbError::Operation(format!("embeds json: {e}"))))?;
+                let records = rich_parts_to_records(&result.rich_parts);
+                let records_json = (!records.is_empty())
+                    .then(|| serde_json::to_string(&records))
+                    .transpose()
+                    .map_err(|e| db_fail(DbError::Operation(format!("records json: {e}"))))?;
                 let attachment_inputs: Vec<message_log::PwaAttachmentInput> = files
                     .iter()
                     .map(|f| message_log::PwaAttachmentInput {
@@ -889,12 +909,13 @@ impl ChatEngine {
                         bytes: f.bytes.clone(),
                     })
                     .collect();
-                message_log::add_pwa_assistant_reply(
+                message_log::add_pwa_assistant_reply_with_records(
                     &self.db,
                     uid,
                     bid,
                     &reply_text,
                     embeds_json.as_deref(),
+                    records_json.as_deref(),
                     &attachment_inputs,
                 )
                 .await
@@ -1730,6 +1751,33 @@ fn rich_parts_to_embeds(parts: &[ResponsePart]) -> Vec<RichEmbed> {
         .collect()
 }
 
+/// 1 つの応答に付ける参照カードの上限（まとめて登録したときに、カードで画面が埋まらないように）。
+const MAX_REPLY_RECORDS: usize = 10;
+
+/// ツールが登録・変更した記録を、参照カード用に取り出す。同じ記録を続けて触ったら最後の内容だけを残す
+/// （登録してから直したものは「登録」のまま）。
+fn rich_parts_to_records(parts: &[ResponsePart]) -> Vec<RecordPart> {
+    let mut records: Vec<RecordPart> = Vec::new();
+    for part in parts {
+        let ResponsePart::Record(record) = part else {
+            continue;
+        };
+        let mut record = record.clone();
+        let same = records
+            .iter()
+            .position(|r| r.kind == record.kind && r.id == record.id);
+        if let Some(index) = same {
+            let previous = records.remove(index);
+            if previous.action == RecordAction::Added && record.action == RecordAction::Updated {
+                record.action = RecordAction::Added;
+            }
+        }
+        records.push(record);
+    }
+    records.truncate(MAX_REPLY_RECORDS);
+    records
+}
+
 /// [`FileAttachment::name`] の拡張子から MIME タイプを推定する（issue #41 PR #75 レビュー・P2）。
 /// `rich_parts_to_files` が付ける拡張子（png/jpg/bin）の逆写像で、PWA 永続化（`message_attachments`）
 /// 用に `Content-Type` を復元する。`FileAttachment` 自体は MIME を保持しないため名前から推定する。
@@ -2237,6 +2285,31 @@ mod tests {
                 None
             );
         }
+    }
+
+    /// 同じ記録を続けて触ったら 1 件にまとめ、登録してから直したものは「登録」のまま最後の内容にする。
+    #[test]
+    fn rich_parts_to_records_merges_the_same_record() {
+        use yuuka_core::RecordKind::{Finance, Todo};
+        let record = |kind, action, id, title: &str| {
+            ResponsePart::Record(RecordPart::new(kind, action, id, title))
+        };
+        let records = rich_parts_to_records(&[
+            record(Finance, RecordAction::Added, 1, "昼"),
+            record(Todo, RecordAction::Added, 1, "買い物"),
+            record(Finance, RecordAction::Updated, 1, "昼食"),
+        ]);
+        let got: Vec<_> = records
+            .iter()
+            .map(|r| (r.kind, r.action, r.title.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Todo, RecordAction::Added, "買い物"),
+                (Finance, RecordAction::Added, "昼食"),
+            ]
+        );
     }
 
     /// `ResponsePart::Embed`（showRichContent）→ discord 中立 `RichEmbed` の写像を凍結する。

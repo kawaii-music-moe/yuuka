@@ -291,10 +291,11 @@ function buildReply(content: string): Omit<ChatMessage, "id" | "createdAt"> {
 			references: [
 				{
 					type: "finance",
-					title: "今月の家計",
-					description: "支出 ¥5,780 / 収入 ¥320,000",
+					title: "食費 ¥1,200",
+					description: "8月13日(木) 12:30・ランチ",
 					href: "/finance",
-					meta: "家計",
+					meta: "支出を記録",
+					date: "2026-08-13",
 				},
 			],
 		};
@@ -313,10 +314,11 @@ function buildReply(content: string): Omit<ChatMessage, "id" | "createdAt"> {
 			references: [
 				{
 					type: "calendar",
-					title: "今週の予定",
-					description: "予定をカレンダーで確認",
+					title: "歯医者",
+					description: "8月20日(木) 14:00〜15:00",
 					href: "/calendar",
-					meta: "カレンダー",
+					meta: "予定を登録",
+					date: "2026-08-20",
 				},
 			],
 		};
@@ -766,7 +768,11 @@ createServer(async (req, res) => {
 	if (apiPath === "/api/chat/messages") {
 		if (req.method === "POST") {
 			// 本番と同じ契約: 本文が空でも添付（{ name, mimeType, dataBase64 }）があれば受け付け、添付は履歴の files に載せる。
-			const { content = "", attachments: sent = [] } = await read(req);
+			const {
+				content = "",
+				attachments: sent = [],
+				replyToId,
+			} = await read(req);
 			const text = typeof content === "string" ? content.trim() : "";
 			if (!text && !sent.length)
 				return json(res, { message: "content is required" }, 400);
@@ -779,7 +785,15 @@ createServer(async (req, res) => {
 					},
 					409,
 				);
+			const target = chatMessages.find(({ id }) => id === replyToId);
+			if (replyToId && !target)
+				return json(
+					res,
+					{ message: "返信先のメッセージが見つかりません。" },
+					400,
+				);
 			const sinceId = String(chatSeq);
+			const messageId = nextChatId();
 			const files = (sent as ChatAttachment[]).map((file) => {
 				const id = String(Object.keys(attachments).length + 1);
 				attachments[id] = {
@@ -795,11 +809,16 @@ createServer(async (req, res) => {
 				};
 			});
 			chatMessages.push({
-				id: nextChatId(),
+				id: messageId,
 				role: "user",
 				content: text,
 				createdAt: new Date().toISOString(),
 				files,
+				replyTo: target && {
+					id: target.id,
+					role: target.role,
+					content: target.content.slice(0, 160),
+				},
 			});
 			turnInFlight = true;
 			const prompt = text || `添付ファイル ${files.length} 件`;
@@ -811,7 +830,7 @@ createServer(async (req, res) => {
 				});
 				turnInFlight = false;
 			}, chatDelayMs);
-			return json(res, { status: "pending", sinceId }, 202);
+			return json(res, { status: "pending", sinceId, messageId }, 202);
 		}
 		// 本番と同じく、既定は今日（ローカル暦日）の分・?date= でその日の分・?sinceId= で応答待ちの差分。
 		const since = url.searchParams.get("sinceId");

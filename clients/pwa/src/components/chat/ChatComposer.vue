@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import type { ChatReplyTo } from "@/api";
 import type { IconName } from "@/icons";
 import {
 	CHAT_ATTACHMENT_ACCEPT,
@@ -20,6 +21,7 @@ import {
 } from "@/voice/handsFree";
 import { listenOnce, speechInputAvailable } from "@/voice/speechInput";
 import AppIcon from "../AppIcon.vue";
+import ChatQuote from "./ChatQuote.vue";
 
 // Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
 // 送信が同期的に拒否されたときは、親が `restore` で本文と添付を戻す。
@@ -32,10 +34,13 @@ const props = defineProps<{
 	busy?: boolean;
 	stopping?: boolean;
 	latestReply?: { id: string; role: "user" | "agent"; content: string };
+	/** 返信先（入力欄の上に出す・× で `cancelReply`）。 */
+	replyTo?: ChatReplyTo;
 }>();
 const emit = defineEmits<{
 	send: [payload: { content: string; files: PickedFile[] }];
 	stop: [];
+	cancelReply: [];
 }>();
 
 type Pending = { id: number; file: PickedFile; previewUrl?: string };
@@ -329,6 +334,10 @@ function submit() {
 	emit("send", payload);
 }
 function handleKeydown(event: KeyboardEvent) {
+	if (event.key === "Escape" && props.replyTo && !event.isComposing) {
+		emit("cancelReply");
+		return;
+	}
 	if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
 		event.preventDefault();
 		submit();
@@ -336,6 +345,10 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 defineExpose({
+	/** 返信先を選んだら、そのまま書き始められるようにする。 */
+	focus() {
+		input.value?.focus();
+	},
 	restore(content: string, files: PickedFile[]) {
 		draft.value = content;
 		pending.value = files.map(toPending);
@@ -356,6 +369,10 @@ onBeforeUnmount(() => {
 
 <template>
   <form class="composer" @submit.prevent="submit">
+    <div v-if="replyTo" class="replying">
+      <ChatQuote :quote="replyTo" />
+      <button type="button" class="cancel-reply" aria-label="返信をやめる" title="返信をやめる" @click="emit('cancelReply')"><AppIcon name="close" /></button>
+    </div>
     <ul v-if="pending.length" class="pending">
       <li v-for="item in pending" :key="item.id" :title="item.file.original.name">
         <img v-if="item.previewUrl" :src="item.previewUrl" :alt="item.file.original.name" />
@@ -409,6 +426,11 @@ onBeforeUnmount(() => {
   .mic.listening { animation: none; }
 }
 .file-input { display: none; }
+.replying { display: flex; align-items: center; gap: 8px; padding: 12px 10px 2px 16px; }
+.replying .chat-quote { flex: 1; }
+.cancel-reply { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--text-medium); }
+.cancel-reply:hover { color: var(--text-high); background: rgba(255,255,255,.06); }
+.cancel-reply .material-symbols-outlined { font-size: 18px; }
 .pending { display: flex; gap: 8px; overflow-x: auto; margin: 0; padding: 12px 16px 4px; list-style: none; }
 .pending li { position: relative; flex: none; width: 88px; height: 88px; border-radius: 12px; overflow: hidden; background: #1d1d1d; border: 1px solid var(--line); }
 .pending img { width: 100%; height: 100%; object-fit: cover; }

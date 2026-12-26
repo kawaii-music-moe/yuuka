@@ -176,6 +176,9 @@ pub struct ChatSendInput {
     /// 添付（画像・音声・動画・PDF 等）。本文が空でも添付があれば送信できる。
     #[serde(default)]
     pub attachments: Vec<ChatAttachmentInput>,
+    /// 返信先の発言の id（[`ChatMessageView::id`]）。返信でなければ省く。
+    #[serde(default, rename = "replyToId")]
+    pub reply_to_id: Option<String>,
 }
 
 /// チャット送信の添付 1 件（base64）。
@@ -204,6 +207,8 @@ pub struct ChatSendAccepted {
     /// この送信より前の直近 `message_logs.id`（文字列化・`ChatMessageView::id` と型を揃える）。
     /// ポーリングはこの値より大きい `id` を持つ `role:"agent"` の出現を待つ。
     pub since_id: String,
+    /// 保存したこの発言の id（クライアントが送信中の仮の id と置き換え、すぐ返信先に選べるようにする）。
+    pub message_id: String,
 }
 
 /// `GET /api/client/chat/activity`（応答待ちの間に「〇〇が入力中...」「〇〇が△△を呼び出し中...」を出す）。
@@ -246,6 +251,19 @@ pub struct ChatMessageView {
     /// ないので、応答待ちの完了とみなさない。お知らせでなければ省略（旧クライアント互換）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notification: bool,
+    /// 返信先の発言（引用表示用）。返信でない・返信先がもう無いときは省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ChatReplyToView>,
+}
+
+/// [`ChatMessageView::reply_to`]。
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatReplyToView {
+    pub id: String,
+    /// `"user" | "agent"`。
+    pub role: &'static str,
+    /// 本文の先頭（長いものは途中まで）。
+    pub content: String,
 }
 
 /// [`ChatMessageView::embeds`] の 1 件（`yuuka_discord::RichEmbed` の wire 表現・camelCase）。
@@ -290,10 +308,15 @@ pub struct ChatFileView {
 pub struct ChatReferenceView {
     #[serde(rename = "type")]
     pub kind: &'static str,
-    pub title: &'static str,
-    pub description: &'static str,
+    pub title: String,
+    pub description: String,
     pub href: &'static str,
-    pub meta: &'static str,
+    /// 何をした記録か（「予定を登録」等）。画面を開くだけのカードでは省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<&'static str>,
+    /// 記録の日付（`YYYY-MM-DD`・ローカル暦日）。開いた画面をその日に合わせるのに使う。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
 }
 
 /// 汎用エラー応答（Node `sendJson(res, code, { message })` パリティ）。

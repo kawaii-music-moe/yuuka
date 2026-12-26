@@ -39,9 +39,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -60,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import moe.kawaiimusic.agentdesk.ui.components.ChatQuote
 import moe.kawaiimusic.agentdesk.ui.components.MICROPHONE_DENIED_MESSAGE
 import moe.kawaiimusic.agentdesk.ui.components.rememberWithMicrophone
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
@@ -85,8 +90,14 @@ private val KeyEvent.isFromHardwareKeyboard: Boolean
  * どちらも無いときは送信の代わりにマイクを出す（話すと文字起こしして、そのまま送る）。
  */
 @Composable
-internal fun ChatComposer(viewModel: ChatViewModel) {
+internal fun ChatComposer(viewModel: ChatViewModel, agentName: String?) {
     val context = LocalContext.current
+    // 返信先を選んだら、そのまま書き始められるようにする（画面に戻っただけではキーボードを出さない）。
+    val inputFocus = remember { FocusRequester() }
+    val openedSignal = remember(viewModel) { viewModel.replySignal }
+    LaunchedEffect(viewModel, viewModel.replySignal) {
+        if (viewModel.replySignal != openedSignal) inputFocus.requestFocus()
+    }
     val withMicrophone = rememberWithMicrophone { viewModel.onMicDenied(MICROPHONE_DENIED_MESSAGE) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         viewModel.addFiles(uris.map { describeLocalFile(context.contentResolver, it) })
@@ -99,6 +110,14 @@ internal fun ChatComposer(viewModel: ChatViewModel) {
             .border(1.dp, AgentColors.Line, RoundedCornerShape(28.dp))
             .padding(6.dp),
     ) {
+        viewModel.replyTo?.let { quote ->
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
+                ChatQuote(quote, agentName, Modifier.weight(1f))
+                IconButton(onClick = viewModel::cancelReply) {
+                    Icon(Icons.Outlined.Close, contentDescription = "返信をやめる", tint = AgentColors.TextMedium, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
         if (viewModel.pendingFiles.isNotEmpty() || viewModel.attaching) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(6.dp)) {
                 items(viewModel.pendingFiles.size) { index ->
@@ -143,6 +162,7 @@ internal fun ChatComposer(viewModel: ChatViewModel) {
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp, max = 200.dp)
+                    .focusRequester(inputFocus)
                     .onPreviewKeyEvent { event ->
                         // ハードウェアキーボード: Enter で送信、Shift + Enter で改行（PWA と同じ操作）。
                         // 画面上のキーボードの Enter は改行にする（送信はボタンで行う）。

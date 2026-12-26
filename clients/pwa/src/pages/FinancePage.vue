@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
 import {
 	agentGateway,
 	type FinanceSummary,
@@ -19,10 +20,13 @@ import {
 	emptyTransactionForm,
 	transactionFormErrors,
 } from "@/utils/finance";
-import { localDateKey, localMonthKey } from "@/utils/format";
+import { dayFromQuery, localDateKey, localMonthKey } from "@/utils/format";
 
 // `toISOString()` は UTC 基準のため、JST の 00:00〜08:59 は前日・前月になってしまう（issue #43）。
-const month = ref(localMonthKey(new Date()));
+// チャットのカードから開いたときは、その収支の月に合わせる。
+const month = ref(
+	localMonthKey(dayFromQuery(useRoute().query.date) ?? new Date()),
+);
 const summary = ref<FinanceSummary>();
 const transactions = ref<Transaction[]>([]);
 const { loading, error, run } = useAsyncState();

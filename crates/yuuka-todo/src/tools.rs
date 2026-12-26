@@ -22,7 +22,9 @@ use serde_json::{json, Value};
 use yuuka_core::cron_util;
 use yuuka_core::tool::FunctionDeclaration;
 use yuuka_core::tool_args::{arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of};
-use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
+use yuuka_core::{
+    RecordAction, RecordKind, RecordPart, Tool, ToolContext, ToolError, ToolName, ToolOutcome,
+};
 use yuuka_web::Db;
 
 use crate::dto::{normalize_priority, NewTodo, PriorityUpdate, Todo, TodoUpdate};
@@ -172,6 +174,19 @@ fn priority_label(priority: Option<&str>) -> &'static str {
     }
 }
 
+/// チャットの参照カードに出す ToDo の内容。更新の結果で完了になったものは「完了」にする。
+fn todo_record(todo: &Todo, action: RecordAction) -> RecordPart {
+    let action = if action == RecordAction::Updated && todo.status == "done" {
+        RecordAction::Completed
+    } else {
+        action
+    };
+    RecordPart {
+        starts_at: todo.due_date.clone().filter(|due| !due.trim().is_empty()),
+        ..RecordPart::new(RecordKind::Todo, action, todo.id, todo.title.clone())
+    }
+}
+
 // ─── addTodo ─────────────────────────────────────────────────────────────────
 
 struct AddTodoTool {
@@ -263,10 +278,10 @@ impl Tool for AddTodoTool {
             todo.id,
             priority_label(todo.priority.as_deref()),
         );
-        Ok(ToolOutcome::from_payload(ok_payload(
-            message,
-            json!({ "todo": todo }),
-        )))
+        Ok(
+            ToolOutcome::from_payload(ok_payload(message, json!({ "todo": todo })))
+                .with_record(todo_record(&todo, RecordAction::Added)),
+        )
     }
 }
 
@@ -372,7 +387,8 @@ impl Tool for CompleteTodoTool {
             Some(todo) => Ok(ToolOutcome::from_payload(ok_payload(
                 format!("ToDo「{}」(#{}) を完了にしました✅", todo.title, todo.id),
                 json!({ "todo": todo }),
-            ))),
+            ))
+            .with_record(todo_record(&todo, RecordAction::Completed))),
             None => Ok(fail_payload(format!("ToDo #{id} が見つかりません。"))),
         }
     }
@@ -508,7 +524,8 @@ impl Tool for AddSubtaskTool {
         Ok(ToolOutcome::from_payload(ok_payload(
             message,
             json!({ "subtask": subtask, "parent_todo_id": effective_parent }),
-        )))
+        ))
+        .with_record(todo_record(&subtask, RecordAction::Added)))
     }
 }
 
@@ -597,10 +614,10 @@ impl Tool for UpdateTodoTool {
         {
             Some(todo) => {
                 let message = format!("ToDo「{}」(#{}) を更新しました📝", todo.title, todo.id);
-                Ok(ToolOutcome::from_payload(ok_payload(
-                    message,
-                    json!({ "todo": todo }),
-                )))
+                Ok(
+                    ToolOutcome::from_payload(ok_payload(message, json!({ "todo": todo })))
+                        .with_record(todo_record(&todo, RecordAction::Updated)),
+                )
             }
             None => Ok(fail_payload(format!("ToDo #{todo_id} が見つかりません。"))),
         }
@@ -674,10 +691,10 @@ impl Tool for UpdateTaskProgressTool {
                     "タスク「{}」(#{}) の進捗を {}% に更新しました📊{note_suffix}{done_suffix}",
                     updated.title, updated.id, updated.progress,
                 );
-                Ok(ToolOutcome::from_payload(ok_payload(
-                    message,
-                    json!({ "todo": updated }),
-                )))
+                Ok(
+                    ToolOutcome::from_payload(ok_payload(message, json!({ "todo": updated })))
+                        .with_record(todo_record(&updated, RecordAction::Updated)),
+                )
             }
         }
     }

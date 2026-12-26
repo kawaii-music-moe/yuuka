@@ -13,6 +13,7 @@ import moe.kawaiimusic.agentdesk.data.AgentGateway
 import moe.kawaiimusic.agentdesk.data.ApiClient
 import moe.kawaiimusic.agentdesk.data.ApiException
 import moe.kawaiimusic.agentdesk.data.ChatActivityListener
+import moe.kawaiimusic.agentdesk.data.ChatAttachment
 import moe.kawaiimusic.agentdesk.data.ChatMessage
 import moe.kawaiimusic.agentdesk.data.ChatPollTick
 import moe.kawaiimusic.agentdesk.data.ChatRole
@@ -22,6 +23,7 @@ import moe.kawaiimusic.agentdesk.voice.ChatReplySpeaker
 import moe.kawaiimusic.agentdesk.voice.SpeechInput
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -120,6 +122,45 @@ class ChatViewModelTest {
         assertEquals(listOf("A への質問", "A の返事"), a.contents())
         assertEquals(listOf("B への質問", "B の返事"), b.contents())
     }
+
+    /** 送信は添付の読み込みで IO スレッドを通るので、条件を満たすまで回す。 */
+    private fun runUntil(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (!condition()) {
+            assertTrue("時間内に終わらなかった", System.nanoTime() < deadline)
+            Thread.sleep(5)
+            main.scheduler.runCurrent()
+        }
+    }
+
+    @Test
+    fun `返信は返信先を付けて送り、受け付けられたら保存された id になる`() {
+        val gateway = FakeGateway(message("1", ChatRole.Agent, "おはよう"))
+        val chat = open("a", gateway)
+        chat.startReply(chat.messages.first())
+        chat.draft = "ありがとう"
+        chat.send()
+        runUntil { chat.messages.last().id == "2" }
+
+        assertEquals("1", gateway.sentReplyTo)
+        assertNull(chat.replyTo)
+        assertEquals("おはよう", chat.messages.last().replyTo?.content)
+    }
+
+    @Test
+    fun `送信を拒否されたら、本文と一緒に返信先も入力欄へ戻す`() {
+        val gateway = FakeGateway(message("1", ChatRole.Agent, "おはよう"))
+        gateway.rejection = ApiException("busy", status = 409)
+        val chat = open("a", gateway)
+        chat.startReply(chat.messages.first())
+        chat.draft = "ありがとう"
+        chat.send()
+        runUntil { chat.draft.isNotEmpty() }
+
+        assertEquals("ありがとう", chat.draft)
+        assertEquals("1", chat.replyTo?.id)
+        assertEquals(listOf("おはよう"), chat.contents())
+    }
 }
 
 private fun message(id: String, role: ChatRole, content: String) = ChatMessage(id, role, content, "2026-12-24T00:00:00Z")
@@ -134,6 +175,24 @@ private class FakeGateway(first: ChatMessage) : AgentGateway by unexpected {
     var today = listOf(first)
     var offline = false
     val reply = CompletableDeferred<ChatMessage>()
+
+    /** 送信を拒否するときの例外と、送信で受け取った返信先。 */
+    var rejection: ApiException? = null
+    var sentReplyTo: String? = null
+
+    override suspend fun sendChatMessage(
+        content: String,
+        attachments: List<ChatAttachment>,
+        onTick: ChatPollTick?,
+        onActivity: ChatActivityListener?,
+        replyToId: String?,
+        onAccepted: ((String) -> Unit)?,
+    ): ChatMessage {
+        rejection?.let { throw it }
+        sentReplyTo = replyToId
+        onAccepted?.invoke("2")
+        return reply.await()
+    }
 
     override suspend fun listChatMessages(date: String?): List<ChatMessage> =
         if (offline) throw ApiException("Network error") else today

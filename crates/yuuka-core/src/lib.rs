@@ -38,8 +38,9 @@ pub use limits::{LimitedItem, Limits};
 pub use metrics::MetricsSink;
 pub use scope::{CronScan, CrossUserAccess, ScopedRepo, UserScope};
 pub use tool::{
-    CapabilitySet, EmbedFieldPart, EmbedPart, FunctionDeclaration, ResponsePart, Tool, ToolContext,
-    ToolExposure, ToolName, ToolOutcome, ToolProvider, TurnMode,
+    CapabilitySet, EmbedFieldPart, EmbedPart, FunctionDeclaration, RecordAction, RecordKind,
+    RecordPart, ResponsePart, Tool, ToolContext, ToolExposure, ToolName, ToolOutcome, ToolProvider,
+    TurnMode,
 };
 
 #[cfg(test)]
