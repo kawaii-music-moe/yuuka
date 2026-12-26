@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import moe.kawaiimusic.agentdesk.wear.WatchChatMode
 import moe.kawaiimusic.agentdesk.wear.WatchChatReply
 import moe.kawaiimusic.agentdesk.wear.WatchChatRequest
 import moe.kawaiimusic.agentdesk.wear.WatchChatStatus
@@ -22,18 +23,19 @@ import java.util.UUID
 
 /**
  * 時計のチャット。音声で聞き取った指示をスマホへ送り（[WearPaths.CHAT_SEND]）、
- * スマホが選択中のエージェントのチャットへ送って返事を待つ。
+ * スマホが選択中のエージェントのチャットへ送って返事を待つ。返事は時計に表示し、
+ * [WatchSettings.readAloud] がオンなら読み上げる。
  */
-class WatchChatViewModel(private val app: Application, private val mode: ChatMode) : AndroidViewModel(app) {
+class WatchChatViewModel(private val app: Application) : AndroidViewModel(app) {
     var phase by mutableStateOf<Phase>(Phase.Idle)
         private set
 
     private val _turns = mutableStateListOf<Turn>()
 
-    /** この画面で話したこと（会話モードの表示用。スマホのチャットにも同じものが残る）。 */
+    /** この画面で話したこと（スマホのチャットにも同じものが残る）。 */
     val turns: List<Turn> get() = _turns
 
-    /** 会話モードで、読み上げのあと続けて聞き取るか。 */
+    /** 読み上げのあと、続けて聞き取るか。 */
     var autoListen by mutableStateOf(true)
         private set
 
@@ -42,7 +44,7 @@ class WatchChatViewModel(private val app: Application, private val mode: ChatMod
     /** 聞き取りを始めてほしい合図（画面が音声入力を開く）。 */
     val listenRequests: SharedFlow<Unit> = listen.asSharedFlow()
 
-    /** 読み上げ。TextToSpeech のバインドは重いので、会話モードで初めて要るときに作る（通知モードでは作らない）。 */
+    /** 読み上げ。TextToSpeech のバインドは重いので、初めて要るときに作る（読み上げがオフなら作らない）。 */
     private var speaker: WatchSpeaker? = null
 
     /** 応答を待っている指示の `requestId`。 */
@@ -54,6 +56,8 @@ class WatchChatViewModel(private val app: Application, private val mode: ChatMod
 
     init {
         viewModelScope.launch { WatchBus.chatIncoming.collect(::onIncoming) }
+        // 読み上げの途中でオフにしたら、すぐ止める。
+        viewModelScope.launch { WatchSettings.readAloud.collect { on -> if (!on) stopSpeaking() } }
     }
 
     /** 音声入力の結果。空（取り消し・聞き取れない）なら何もしない。 */
@@ -81,8 +85,8 @@ class WatchChatViewModel(private val app: Application, private val mode: ChatMod
         stopSpeaking()
         forgetPending()
         // 返事を待つ間にエンジンの初期化を済ませておく（最初の読み上げが遅れないように）。
-        if (mode == ChatMode.Conversation) speakerOrCreate()
-        val request = WatchChatRequest(UUID.randomUUID().toString(), text, mode.wire)
+        if (WatchSettings.readAloud.value) speakerOrCreate()
+        val request = WatchChatRequest(UUID.randomUUID().toString(), text, WatchChatMode.CONVERSATION)
         pendingId = request.requestId
         WatchBus.startAwaiting(request.requestId)
         _turns += Turn(fromUser = true, text = text)
@@ -111,26 +115,23 @@ class WatchChatViewModel(private val app: Application, private val mode: ChatMod
             fail(status.requestId, status.failureMessage)
             return
         }
-        when (mode) {
-            ChatMode.Notify -> {
-                // 返事はスマホに通知される（時計にも転送される）。この画面ではもう待たない。
-                forgetPending()
-                phase = Phase.Sent("送りました。返事はスマホに通知します。")
-            }
-            ChatMode.Conversation -> {
-                phase = Phase.Waiting
-                watchdog?.cancel()
-                watchdog = viewModelScope.launch {
-                    delay(REPLY_TIMEOUT_MS)
-                    fail(status.requestId, "時間内に返事が届きませんでした。スマホのチャットで確認してください。")
-                }
-            }
+        phase = Phase.Waiting
+        watchdog?.cancel()
+        watchdog = viewModelScope.launch {
+            delay(REPLY_TIMEOUT_MS)
+            fail(status.requestId, "時間内に返事が届きませんでした。スマホのチャットで確認してください。")
         }
     }
 
     private fun onReply(reply: WatchChatReply) {
         forgetPending()
         _turns += Turn(fromUser = false, text = reply.text, speaker = reply.agentName)
+        if (!WatchSettings.readAloud.value) {
+            phase = Phase.Idle
+            // 声で知らせないので、画面が消えていたら通知で気づけるようにする。
+            if (!WatchBus.uiVisible) WatchNotifications.reply(app, reply)
+            return
+        }
         phase = Phase.Speaking
         speaking = viewModelScope.launch {
             speakerOrCreate().speak(reply.speech)

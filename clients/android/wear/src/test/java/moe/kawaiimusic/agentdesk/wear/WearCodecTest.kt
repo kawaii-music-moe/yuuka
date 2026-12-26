@@ -21,6 +21,11 @@ class WearCodecTest {
     @Test
     fun keepsWireFormat() {
         assertEquals(
+            """{"requestId":"r1","text":"予定は","mode":"conversation"}""",
+            WearCodec.encodeText(WatchChatRequest.serializer(), WatchChatRequest("r1", "予定は", WatchChatMode.CONVERSATION)),
+        )
+        // 前の版の時計が送る。
+        assertEquals(
             """{"requestId":"r1","text":"予定は","mode":"notify"}""",
             WearCodec.encodeText(WatchChatRequest.serializer(), WatchChatRequest("r1", "予定は", WatchChatMode.NOTIFY)),
         )

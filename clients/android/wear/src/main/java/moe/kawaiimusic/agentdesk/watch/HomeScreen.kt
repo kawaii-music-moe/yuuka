@@ -3,7 +3,6 @@ package moe.kawaiimusic.agentdesk.watch
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -14,7 +13,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.Lifecycle
@@ -22,12 +20,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.Chip
-import androidx.wear.compose.material.ChipColors
 import androidx.wear.compose.material.ChipDefaults
 import androidx.wear.compose.material.CompactChip
 import androidx.wear.compose.material.Icon
 import androidx.wear.compose.material.MaterialTheme
+import androidx.wear.compose.material.Switch
 import androidx.wear.compose.material.Text
+import androidx.wear.compose.material.ToggleChip
 import kotlinx.coroutines.delay
 import moe.kawaiimusic.agentdesk.wear.PhoneStatus
 import moe.kawaiimusic.agentdesk.wear.WearPaths
@@ -35,9 +34,9 @@ import moe.kawaiimusic.agentdesk.wear.WearPaths
 /** 状態の問い合わせに、スマホからの返事を待つ時間（スマホは 8 秒以内に答える）。 */
 private const val PHONE_REPLY_WAIT_MS = 10_000L
 
-/** ホーム。スマホの状態を出し、モードを選ぶ。 */
+/** ホーム。スマホの状態を出し、話しかける画面を開く。返事を読み上げるかもここで選べる。 */
 @Composable
-internal fun HomeScreen(onOpen: (ChatMode) -> Unit) {
+internal fun HomeScreen(onTalk: () -> Unit) {
     val context = LocalContext.current
     val phone by WatchBus.phone.collectAsState()
     var check by remember { mutableStateOf(PhoneCheck.Asking) }
@@ -83,15 +82,14 @@ internal fun HomeScreen(onOpen: (ChatMode) -> Unit) {
             }
         }
         item {
-            ModeChip("話しかける", "返事はスマホに通知", Icons.Filled.Mic, ChipDefaults.primaryChipColors()) {
-                onOpen(ChatMode.Notify)
-            }
+            Chip(
+                onClick = onTalk,
+                label = { Text("話しかける") },
+                icon = { Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(ChipDefaults.IconSize)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-        item {
-            ModeChip("会話する", "時計で返事を読み上げ", Icons.Filled.Forum, ChipDefaults.secondaryChipColors()) {
-                onOpen(ChatMode.Conversation)
-            }
-        }
+        item { ReadAloudToggle() }
     }
 }
 
@@ -121,14 +119,17 @@ internal fun phoneSummary(phone: PhoneStatus?, check: PhoneCheck): PhoneSummary 
     else -> PhoneSummary(phone.agentName, canRetry = false)
 }
 
+/** 「読み上げ」のオン・オフ（ホームと話しかける画面で同じ設定を切り替える）。 */
 @Composable
-private fun ModeChip(label: String, secondaryLabel: String, icon: ImageVector, colors: ChipColors, onClick: () -> Unit) {
-    Chip(
-        onClick = onClick,
-        label = { Text(label) },
-        secondaryLabel = { Text(secondaryLabel) },
-        icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(ChipDefaults.IconSize)) },
-        colors = colors,
+internal fun ReadAloudToggle() {
+    val context = LocalContext.current
+    val on by WatchSettings.readAloud.collectAsState()
+    ToggleChip(
+        checked = on,
+        onCheckedChange = { WatchSettings.setReadAloud(context, it) },
+        label = { Text("読み上げ") },
+        secondaryLabel = { Text(if (on) "返事を声で聞く" else "画面に出すだけ") },
+        toggleControl = { Switch(checked = on) },
         modifier = Modifier.fillMaxWidth(),
     )
 }

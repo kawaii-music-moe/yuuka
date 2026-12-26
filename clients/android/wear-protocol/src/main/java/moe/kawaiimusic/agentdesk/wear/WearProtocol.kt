@@ -19,7 +19,7 @@ object WearPaths {
     /** スマホ → 時計: 受け付けた・失敗した（[WatchChatStatus]）。 */
     const val CHAT_STATUS = "/yuuka/chat/status"
 
-    /** スマホ → 時計: 会話モードの返事（[WatchChatReply]）。通知モードはスマホに通知を出すだけで、時計へは送らない。 */
+    /** スマホ → 時計: 返事（[WatchChatReply]）。前の版の時計が [WatchChatMode.NOTIFY] で頼んだものは、スマホに通知するだけで送らない。 */
     const val CHAT_REPLY = "/yuuka/chat/reply"
 
     /** 時計 → スマホ: ログイン状態と選択中のエージェントを尋ねる（本文なし）。 */
@@ -47,12 +47,12 @@ const val CAPABILITY_PHONE = "yuuka_phone"
 /** 時計のアプリが名乗る機能名（wear/src/main/res/values/wear.xml）。 */
 const val CAPABILITY_WATCH = "yuuka_watch"
 
-/** 時計の 2 つのモード。 */
+/** 返事の受け取り方。今の時計はいつも [CONVERSATION] で送る（読み上げるかどうかは時計だけで決め、スマホには伝えない）。 */
 object WatchChatMode {
-    /** 指示を送るだけ。返事はスマホに通知し、スマホで読む（通知は時計にも転送される）。 */
+    /** 前の版の時計の「話しかける」。返事はスマホに通知し、スマホで読む（通知は時計にも転送される）。 */
     const val NOTIFY = "notify"
 
-    /** 会話。返事を時計に返し、時計が表示して読み上げる。 */
+    /** 返事を時計に返し、時計が表示する（設定がオンなら読み上げる）。 */
     const val CONVERSATION = "conversation"
 }
 
