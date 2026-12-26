@@ -1,5 +1,6 @@
 package moe.kawaiimusic.agentdesk.ui.screens
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
@@ -73,6 +75,10 @@ import moe.kawaiimusic.agentdesk.voice.HandsFreePhase
  * ボタンを持ち上げて 1 行の入力欄と中心を揃える（複数行では下端に揃ったまま）。
  */
 private val ButtonLift = 4.dp
+
+/** 画面上のキーボード（IME）も改行を Enter のキーイベントで送ることがあるので、送信元で見分ける。 */
+private val KeyEvent.isFromHardwareKeyboard: Boolean
+    get() = nativeKeyEvent.deviceId >= 0 && (nativeKeyEvent.flags and AndroidKeyEvent.FLAG_SOFT_KEYBOARD) == 0
 
 /**
  * Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
@@ -139,7 +145,8 @@ internal fun ChatComposer(viewModel: ChatViewModel) {
                     .heightIn(min = 48.dp, max = 200.dp)
                     .onPreviewKeyEvent { event ->
                         // ハードウェアキーボード: Enter で送信、Shift + Enter で改行（PWA と同じ操作）。
-                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && !event.isShiftPressed) {
+                        // 画面上のキーボードの Enter は改行にする（送信はボタンで行う）。
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && !event.isShiftPressed && event.isFromHardwareKeyboard) {
                             viewModel.send()
                             true
                         } else {
