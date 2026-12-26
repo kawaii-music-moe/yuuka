@@ -4170,7 +4170,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "getrandom 0.2.17",
  "rusqlite",
@@ -4212,7 +4212,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-admin"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4234,7 +4234,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-auth"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4262,7 +4262,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-botassistant"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "rusqlite",
@@ -4277,7 +4277,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-briefing"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4301,7 +4301,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-browser"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "chromiumoxide",
@@ -4320,7 +4320,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-chart"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -4333,7 +4333,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-client-api"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4372,7 +4372,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-conversation"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "rusqlite",
@@ -4386,7 +4386,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-core"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4405,7 +4405,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-credential"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4428,7 +4428,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-crypto"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -4445,7 +4445,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-db"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "refinery",
  "rusqlite",
@@ -4457,7 +4457,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-device"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4482,7 +4482,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-discord"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4504,7 +4504,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-finance"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4525,7 +4525,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-gemini"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "backon",
@@ -4542,7 +4542,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-google"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4566,7 +4566,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-integrated"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4587,7 +4587,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-mail"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4608,7 +4608,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-mcp"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4639,7 +4639,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-orchestrator"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4671,7 +4671,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-outbound"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "reqwest 0.12.28",
  "tokio",
@@ -4680,7 +4680,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-persona"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4700,7 +4700,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-personal"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4719,7 +4719,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-playbook"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4739,7 +4739,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-reminder"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4760,7 +4760,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-richcontent"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "serde_json",
@@ -4770,7 +4770,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-schedule"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4793,7 +4793,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-services"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "jiff",
@@ -4818,7 +4818,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-settings"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4845,7 +4845,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-supervisor"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4907,7 +4907,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-synapse"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
  "rusqlite",
@@ -4918,7 +4918,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-test-support"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4934,7 +4934,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-timeline"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4956,7 +4956,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-todo"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4976,7 +4976,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-tools"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "serde_json",
@@ -4987,7 +4987,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-types"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4997,7 +4997,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-web"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5017,7 +5017,7 @@ dependencies = [
 
 [[package]]
 name = "yuuka-webhook"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "axum",

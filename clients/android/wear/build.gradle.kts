@@ -28,7 +28,7 @@ android {
         minSdk = 30
         targetSdk = 35
         versionCode = appVersionCode
-        versionName = "2.0.0"
+        versionName = "3.0.0"
     }
 
     // スマホとのメッセージの形と JSON の変換。スマホのアプリ（:app）と同じソースを使う。
