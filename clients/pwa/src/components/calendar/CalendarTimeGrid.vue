@@ -1,17 +1,25 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { CalendarEvent } from "@/api";
-import { layoutDayEvents, weekdayLabel } from "@/utils/calendar";
+import {
+	clockLabel,
+	layoutDayEvents,
+	minutesOfDay,
+	nowLabelTop,
+	weekdayLabel,
+} from "@/utils/calendar";
 import { localDateKey, time } from "@/utils/format";
 
 // 週・日表示の時間軸グリッド。列＝日、縦＝0〜24 時。空き枠をクリックすると、その日時で予定追加を依頼する。
 // スクロールはページ側の 1 本だけにする（グリッド内では縦スクロールしない）。
 // 日表示では日付がページ上部の表示と重なるので、見出し行を出さない（`showHeader`）。
+// 今日の列には現在時刻の線を引き、左の時刻の欄にその時刻を出す（Android と同じ）。
 const props = withDefaults(
 	defineProps<{
 		days: Date[];
 		events: CalendarEvent[];
 		today: Date;
+		now: Date;
 		showHeader?: boolean;
 	}>(),
 	{ showHeader: true },
@@ -19,7 +27,21 @@ const props = withDefaults(
 const emit = defineEmits<{ add: [dateTime: string]; selectDay: [day: Date] }>();
 
 const HOUR_HEIGHT = 48;
+const NOW_LABEL_HEIGHT = 18;
 const hours = Array.from({ length: 24 }, (_, hour) => hour);
+
+/** 現在時刻の線と札の位置。今日が表示に無ければ出さない。 */
+const nowMark = computed(() => {
+	const key = localDateKey(props.now);
+	if (!props.days.some((day) => localDateKey(day) === key)) return;
+	const minutes = minutesOfDay(props.now);
+	return {
+		key,
+		label: clockLabel(props.now),
+		lineTop: `${(minutes / 60) * HOUR_HEIGHT}px`,
+		labelTop: `${nowLabelTop(minutes, HOUR_HEIGHT, NOW_LABEL_HEIGHT)}px`,
+	};
+});
 
 const columns = computed(() =>
 	props.days.map((day) => ({
@@ -66,6 +88,7 @@ function handleColumnClick(day: Date, event: MouseEvent) {
     <div class="grid-body">
       <div class="hour-labels">
         <span v-for="hour in hours" :key="hour">{{ hour === 0 ? '' : `${hour}:00` }}</span>
+        <time v-if="nowMark" class="now-label" :style="{ top: nowMark.labelTop }" aria-label="現在時刻">{{ nowMark.label }}</time>
       </div>
       <div
         v-for="column in columns"
@@ -85,6 +108,7 @@ function handleColumnClick(day: Date, event: MouseEvent) {
           <strong>{{ placed.event.title }}</strong>
           <span>{{ time(placed.event.startsAt) }}〜{{ time(placed.event.endsAt) }}</span>
         </div>
+        <div v-if="nowMark?.key === column.key" class="now-line" :style="{ top: nowMark.lineTop }" aria-hidden="true"></div>
       </div>
     </div>
   </div>
@@ -105,9 +129,14 @@ function handleColumnClick(day: Date, event: MouseEvent) {
 .grid-event { position: absolute; display: grid; align-content: start; gap: 1px; overflow: hidden; padding: 3px 6px; border-left: 3px solid; border-radius: 3px; background: var(--primary-soft); font-size: 11px; cursor: default; }
 .grid-event strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grid-event span { color: var(--text-medium); white-space: nowrap; }
+/* 現在時刻の線と札は予定の上に重ね、クリックは下の予定や空き枠に通す。 */
+.hour-labels { position: relative; }
+.now-label { position: absolute; left: 2px; right: 4px; height: 18px; display: grid; place-items: center; border-radius: 4px; background: #cf6679; color: #000; font-size: 11px; font-weight: 700; line-height: 1; pointer-events: none; }
+.now-line { position: absolute; left: 0; right: 0; height: 2px; margin-top: -1px; background: #cf6679; pointer-events: none; z-index: 1; }
 @media (max-width: 640px) {
   .grid-header { top: 54px; }
   .grid-header, .grid-body { grid-template-columns: 36px repeat(var(--days), minmax(0, 1fr)); }
   .hour-labels span { font-size: 10px; padding-right: 4px; }
+  .now-label { right: 2px; font-size: 10px; }
 }
 </style>

@@ -94,6 +94,18 @@ fun localDateKey(date: LocalDate): String = date.toString()
 /** ローカル基準の `YYYY-MM`。 */
 fun localMonthKey(month: YearMonth): String = month.toString()
 
+private val DATE_KEY = Regex("""\d{4}-\d{2}-\d{2}""")
+
+/** 画面を開くときに渡す `YYYY-MM-DD`（チャットのカードの日付）。形が違う・実在しない日は null（PWA の `dayFromQuery` と同じ）。 */
+fun dayFromKey(value: String?): LocalDate? {
+    if (value == null || !DATE_KEY.matches(value)) return null
+    return try {
+        LocalDate.parse(value)
+    } catch (_: DateTimeException) {
+        null
+    }
+}
+
 /** `2026年9月`。 */
 fun monthLabel(month: YearMonth): String = "${month.year}年${month.monthValue}月"
 

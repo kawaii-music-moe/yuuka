@@ -119,13 +119,14 @@ export const eventTimeLabel = (event: CalendarEvent, day: Date) =>
 export type AgendaDay = { day: Date; events: CalendarEvent[] };
 
 /**
- * スマホ向けの日ごとの一覧。週表示は予定の無い日も含めて 7 日分、月表示は基準日の月で予定のある日だけ。
- * 日表示は時間軸で見せるので使わない。
+ * スマホ向けの日ごとの一覧。週表示は予定の無い日も含めて 7 日分、月表示は基準日の月で予定のある日と今日
+ * （予定が無くても出す）。日表示は時間軸で見せるので使わない。
  */
 export function agendaDays(
 	view: CalendarView,
 	anchor: Date,
 	events: CalendarEvent[],
+	today: Date,
 ): AgendaDay[] {
 	if (view === "week")
 		return weekDays(anchor).map((day) => ({
@@ -140,7 +141,34 @@ export function agendaDays(
 	).getDate();
 	return range(first, length)
 		.map((day) => ({ day, events: eventsOn(events, day) }))
-		.filter((group) => group.events.length > 0);
+		.filter(
+			(group) =>
+				group.events.length > 0 ||
+				localDateKey(group.day) === localDateKey(today),
+		);
+}
+
+/** 時刻をその日の 0 時からの分にする（現在時刻の線の高さに使う）。 */
+export const minutesOfDay = (date: Date) =>
+	date.getHours() * 60 + date.getMinutes();
+
+/** 現在時刻の札の表示（`9:05`。時間軸の目盛りの `9:00` と同じ書き方）。 */
+export const clockLabel = (date: Date) =>
+	`${date.getHours()}:${String(date.getMinutes()).padStart(2, "0")}`;
+
+/**
+ * 現在時刻の札の上端（px）。線の高さに札の中心を合わせ、0 時と 24 時の近くでは時間軸からはみ出さないようにする。
+ */
+export function nowLabelTop(
+	minutes: number,
+	hourHeight: number,
+	labelHeight: number,
+): number {
+	const line = (minutes / 60) * hourHeight;
+	return Math.min(
+		Math.max(line - labelHeight / 2, 0),
+		hourHeight * 24 - labelHeight,
+	);
 }
 
 /**

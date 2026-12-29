@@ -2,7 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import type { ChatReplyTo } from "@/api";
 import type { IconName } from "@/icons";
-import { cameraCaptureAvailable } from "@/utils/camera";
 import {
 	CHAT_ATTACHMENT_ACCEPT,
 	chatAttachmentError,
@@ -12,6 +11,7 @@ import {
 	type PickedFile,
 	pickFile,
 } from "@/utils/chatAttachments";
+import { isTouchPrimary } from "@/utils/touch";
 import { ChatReplySpeaker } from "@/voice/chatSpeaker";
 import {
 	type HandsFreeEvent,
@@ -59,9 +59,11 @@ const pending = ref<Pending[]>([]);
 const error = ref("");
 const input = ref<HTMLTextAreaElement>();
 const picker = ref<HTMLInputElement>();
-/** 写真を撮って添付する（スマホ・タブレットだけ。撮った写真は選んだファイルと同じように扱う）。 */
+/** スマホ・タブレットか。写真を撮るボタンを出し、Enter は改行にする。 */
+const touchPrimary = isTouchPrimary();
+/** 写真を撮って添付する（撮った写真は選んだファイルと同じように扱う）。 */
 const camera = ref<HTMLInputElement>();
-const canCapture = cameraCaptureAvailable();
+const canCapture = touchPrimary;
 const canSend = computed(
 	() => draft.value.trim() !== "" || pending.value.length > 0,
 );
@@ -342,7 +344,14 @@ function handleKeydown(event: KeyboardEvent) {
 		emit("cancelReply");
 		return;
 	}
-	if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+	// パソコン: Enter で送信、Shift + Enter で改行。スマホ・タブレットの画面上のキーボードでは Enter で改行し、
+	// 送信はボタンで行う（Android と同じ。改行を入れたくても送信されてしまうため）。
+	if (
+		event.key === "Enter" &&
+		!event.shiftKey &&
+		!event.isComposing &&
+		!touchPrimary
+	) {
 		event.preventDefault();
 		submit();
 	}

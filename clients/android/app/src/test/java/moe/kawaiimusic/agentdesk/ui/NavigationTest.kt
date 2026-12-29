@@ -6,6 +6,7 @@ import moe.kawaiimusic.agentdesk.ui.screens.ChatViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.time.LocalDate
 
 class NavigationTest {
     @Test
@@ -20,6 +21,14 @@ class NavigationTest {
     @Test
     fun routesRoundTrip() {
         Screen.entries.forEach { assertEquals(it, Screen.fromRoute(it.pattern)) }
+    }
+
+    @Test
+    fun destinationsCarryChatAndCardDate() {
+        assertEquals("calendar", Screen.Calendar.destination())
+        assertEquals("calendar?from=chat", Screen.Calendar.destination(fromChat = true))
+        assertEquals("finance?from=chat&date=2026-12-30", Screen.Finance.destination(fromChat = true, date = LocalDate.of(2026, 12, 30)))
+        assertEquals(Screen.Finance, Screen.fromRoute(Screen.Finance.destination(fromChat = true, date = LocalDate.of(2026, 12, 30))))
     }
 
     @Test

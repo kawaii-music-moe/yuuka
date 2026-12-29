@@ -1,6 +1,7 @@
 package moe.kawaiimusic.agentdesk.util
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.time.LocalDate
@@ -86,5 +87,13 @@ class FormatTest {
         assertEquals("2026-12-03", defaultArchiveDay(listOf("2026-12-03"), "2026-12-03"))
         assertEquals(null, defaultArchiveDay(emptyList(), "2026-12-03"))
         assertEquals("2026-12-02", epochMillisToDay(dayToEpochMillis("2026-12-02")))
+    }
+
+    @Test
+    fun `カードの日付は YYYY-MM-DD の実在する日だけを受け取る`() {
+        assertEquals(LocalDate.of(2026, 12, 30), dayFromKey("2026-12-30"))
+        listOf(null, "", "2026-12", "2026-12-30T09:00", "2026-1-5", "2026-02-30", "abcd-ef-gh").forEach {
+            assertNull(it, dayFromKey(it))
+        }
     }
 }
