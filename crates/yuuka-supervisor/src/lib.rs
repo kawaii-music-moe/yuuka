@@ -24,6 +24,7 @@ pub mod services;
 pub mod supervisor;
 pub mod tenants;
 pub mod tool_registry;
+pub mod upgrade_check;
 pub mod webhook;
 pub mod ws;
 

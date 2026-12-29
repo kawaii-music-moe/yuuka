@@ -116,8 +116,37 @@ systemctl --user daemon-reload
 
 ## リリースから更新する
 
+新しい版の配布物に入っている `deploy/prod/update.sh` で、聞かれたことに答えながら更新します。今の版に
+`update.sh` が無くても使えます。新しい版を展開したディレクトリから、今のインストール先を指定して実行します。
+
+```bash
+cd /path/to/download                                    # 新しい版をダウンロードした場所
+sha256sum -c yuuka-<版>-linux-x86_64.tar.gz.sha256
+mkdir yuuka-new && tar -xzf yuuka-<版>-linux-x86_64.tar.gz -C yuuka-new --strip-components=1
+yuuka-new/deploy/prod/update.sh --root ~/yuuka
+```
+
+`update.sh` は次の順に進め、止める前に一度、了承を求めます。
+
+1. 今の版と新しい版を比べる（新しい版の方が古ければ止める）。
+2. CHANGELOG のうち、今の版より新しいすべての版の「更新時の注意」を見せる。
+3. 新しい版のマイグレーションを DB の**コピー**に当て、消える表・行が減る表・消える列を数える（`yuuka upgrade-check`。
+   サービスを止めず、本物の DB には書かない）。消えるデータがあれば、表と件数を見せて、「消えてよい」と入力しない限り先へ進まない。
+4. サービスを止め、DB のバックアップを `data/before-update/` に取り、今の版の実行ファイルと画面を `previous/` に残す。
+5. 新しい版を置いて起動し、応答とマイグレーションを確かめる。起動を確かめられなければ、その場で前の版へ戻すかを聞く。
+6. 設定の雛形とユニットの例のうち、変わったものの差分を見せる。
+
+- `update.sh` を持つ版からは、`~/yuuka/deploy/prod/update.sh <tar.gz>` と配布物を渡しても更新できます（チェックサムの照合と
+  展開もします）。
+- 止めずに確かめるだけなら `update.sh check --root ~/yuuka` です。
+- `config.yaml`・`secret.key`・`data/` は配布物に入っていないので、そのまま残ります。
+
+### 手で更新する
+
 先に [CHANGELOG.md](https://github.com/kawaii-music-moe/yuuka/blob/main/CHANGELOG.md) かリリースのページで、今の版（`deploy/prod/bin/yuuka --version`）より
 新しいすべての版の「更新時の注意」を読みます。マイグレーションは前方専用で、起動時に自動で当たります。
+新しい版の実行ファイルで、消えるデータが無いかを先に確かめられます。新しい版を別の場所に展開し、`~/yuuka` で
+`<展開先>/deploy/prod/bin/yuuka upgrade-check` を実行します（終了コード 0 なら消えるデータなし、10 なら消えるデータあり、11 なら DB の方が新しい）。
 
 新しい版をダウンロードしたディレクトリで `sha256sum -c` まで済ませ、`ARCHIVE` に tar.gz の絶対パスを入れて実行します。
 
@@ -140,6 +169,9 @@ curl -s -o /dev/null -w '%{http_code}\n' --retry 10 --retry-connrefused http://1
 ### 前の版へ戻す
 
 マイグレーションが当たった DB は、前の版では開けません。DB も更新前に戻すので、**更新した後の書き込みは消えます。**
+
+`update.sh` で更新したときは `deploy/prod/update.sh rollback --root ~/yuuka` で戻せます。今の DB は `data/after-update/` に残ります。
+手で戻すときは次のとおりです。
 
 ```bash
 cd ~/yuuka
@@ -215,6 +247,8 @@ pnpm run deploy:logs                  # journal を追う
 
 - 止めている数秒の間にバイナリ・画面・DB・設定を `deploy/prod/backups/` へ退避します（直近 3 件を残す）。
 - DB マイグレーションは起動時に自動で当たります。前方専用なので、古い版へ戻すときは DB ごと戻ります（`rollback`）。
+- 止める前に、新しいバイナリのマイグレーションを DB のコピーに当てて、消えるデータが無いかを確かめます（`yuuka upgrade-check`）。
+  消えるデータがあれば、「消えてよい」と入力しない限り止まります（端末でなければ `YUUKA_ALLOW_DATA_LOSS=1` が要ります）。
 - 入れ替えの間は数秒止まり、Bot は自動で再ログインします。
 
 > `pnpm deploy`（`run` 無し）は pnpm 組込みコマンドと衝突するため、必ず `pnpm run deploy` を使います。

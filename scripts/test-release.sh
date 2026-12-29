@@ -94,11 +94,34 @@ cp "$(find data/before-update -name 'yuuka-*.db' | sort | tail -1)" data/yuuka.d
 systemctl --user start yuuka.service
 verify_running
 
+echo '== deploy/prod/update.sh で更新する（同じ版の入れ直し）'
+# update.sh は対話で進める（端末が要る）ので script で包み、答えを順に渡す:
+# 同じ版を入れ直す → 更新時の注意を読んだ → 始める。
+unpacked="$(mktemp -d)"
+tar -xzf "$archive" -C "$unpacked" --strip-components=1
+before="$(sha256sum deploy/prod/config.yaml deploy/prod/secret.key)"
+mode="$(stat -c %a "$HOME/yuuka")"
+printf 'y\ny\ny\n' | script -qec "$unpacked/deploy/prod/update.sh --root $HOME/yuuka" /dev/null \
+  || fail 'update.sh での更新に失敗しました'
+verify_running
+[[ "$before" == "$(sha256sum deploy/prod/config.yaml deploy/prod/secret.key)" ]] || fail '設定か鍵が変わりました'
+[[ -f previous/update.env && -x previous/yuuka ]] || fail 'update.sh が前の版を previous/ に残していません'
+[[ "$mode" == "$(stat -c %a "$HOME/yuuka")" ]] || fail "update.sh がインストール先の権限を変えました（$mode → $(stat -c %a "$HOME/yuuka")）"
+[[ -z "$(find data -maxdepth 1 -name '.upgrade-check-*')" ]] || fail 'upgrade-check の作業用コピーが残っています'
+
+echo '== deploy/prod/update.sh で戻す'
+printf '戻す\n' | script -qec "deploy/prod/update.sh rollback --root $HOME/yuuka" /dev/null \
+  || fail 'update.sh での巻き戻しに失敗しました'
+verify_running
+[[ -n "$(find data/after-update -name yuuka.db)" ]] || fail '戻す前の DB が data/after-update に残っていません'
+
 echo '== 隔離を外さないユニット（Ubuntu 以外の手順）'
 sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
 rm -r "$units"/yuuka{,-redis,-backup}.service.d
 systemctl --user daemon-reload
-systemctl --user restart yuuka-redis.service yuuka.service
+# ここまでに何度も起動し直しているので、起動の回数の上限（既定 10 秒で 5 回・start-limit-hit）を数え直す。
+systemctl --user reset-failed yuuka.service yuuka-redis.service
+systemctl --user restart yuuka-redis.service yuuka.service || fail '隔離を外さないユニットで起動できません'
 verify_running
 
 echo '✅ 配布物だけで、新規の起動・更新・戻す手順が通りました'

@@ -22,6 +22,7 @@ deploy/
     secret.key                  暗号化シークレット（YUUKA_ENCRYPTION_SECRET）※git 管理外
     run-yuuka.sh                yuuka.service の ExecStart。secret.key を環境変数にして bin/yuuka を起動する
     deploy-develop.sh           develop の最新版を本番へ出す・戻す・確かめる
+    update.sh                   リリースの配布物で立てた環境を対話で更新する・戻す（配布物に入る）
     redis.conf                  yuuka-redis.service の設定
     bin/yuuka                   本番のバイナリ ※git 管理外（deploy-develop.sh が置く）
     backups/                    デプロイ時の退避（直近 3 件）※git 管理外
@@ -54,6 +55,9 @@ pnpm run deploy:logs                  # 本番の journal を追う
 - 確認に失敗しても自動では戻さない（マイグレーション後に古いバイナリへ戻すには DB も戻す必要があり、デプロイ後の
   書き込みが消えるため）。表示される `rollback` コマンドで戻すかを判断する。退避も消さない。
 - DB マイグレーションは起動時に自動で当たる。前方専用なので、戻すときは DB ごと戻す（rollback がそうする）。
+- 止める前に、新しいバイナリのマイグレーションを DB のコピーに当てて、消えるデータが無いかを確かめる（`yuuka upgrade-check`）。
+  消えるデータがあれば表と件数を出し、端末なら「消えてよい」の入力を求める。端末でなければ止まるので、確かめてから
+  `YUUKA_ALLOW_DATA_LOSS=1` を付けて実行し直す。
 
 ## 暗号化シークレットのローテーション
 
