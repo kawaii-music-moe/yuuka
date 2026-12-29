@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import type { ChatReplyTo } from "@/api";
 import type { IconName } from "@/icons";
+import { cameraCaptureAvailable } from "@/utils/camera";
 import {
 	CHAT_ATTACHMENT_ACCEPT,
 	chatAttachmentError,
@@ -23,7 +24,7 @@ import { listenOnce, speechInputAvailable } from "@/voice/speechInput";
 import AppIcon from "../AppIcon.vue";
 import ChatQuote from "./ChatQuote.vue";
 
-// Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
+// Discord 風の入力バー（＋で添付、カメラで撮って添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
 // 送信が同期的に拒否されたときは、親が `restore` で本文と添付を戻す。
 // 本文も添付も無いときは送信の代わりにマイクを出す。話すと文字起こしして、そのままチャットとして送る。
 // マイクを長押しするとハンズフリーモード（聞き取り → 送信 → 返事を読み上げる → また聞き取り、を止めるまで繰り返す）。
@@ -58,6 +59,9 @@ const pending = ref<Pending[]>([]);
 const error = ref("");
 const input = ref<HTMLTextAreaElement>();
 const picker = ref<HTMLInputElement>();
+/** 写真を撮って添付する（スマホ・タブレットだけ。撮った写真は選んだファイルと同じように扱う）。 */
+const camera = ref<HTMLInputElement>();
+const canCapture = cameraCaptureAvailable();
 const canSend = computed(
 	() => draft.value.trim() !== "" || pending.value.length > 0,
 );
@@ -389,6 +393,10 @@ onBeforeUnmount(() => {
     <div class="bar">
       <button type="button" class="icon-button attach" :disabled="disabled" aria-label="ファイルを添付" title="ファイルを添付" @click="picker?.click()"><AppIcon name="add_circle" /></button>
       <input ref="picker" class="file-input" type="file" multiple :accept="CHAT_ATTACHMENT_ACCEPT" @change="handlePick" />
+      <template v-if="canCapture">
+        <button type="button" class="icon-button attach" :disabled="disabled" aria-label="写真を撮って添付" title="写真を撮って添付" @click="camera?.click()"><AppIcon name="photo_camera" /></button>
+        <input ref="camera" class="file-input" type="file" accept="image/*" capture="environment" @change="handlePick" />
+      </template>
       <textarea ref="input" v-model="draft" rows="1" :disabled="disabled" :readonly="listening" :placeholder="listening ? '聞いています…' : 'メッセージを入力'" aria-label="メッセージ" @keydown="handleKeydown" @paste="handlePaste" />
       <button v-if="busy && !listening" type="button" class="icon-button stop" :disabled="stopping" aria-label="送信を取り消す" title="送信を取り消す" @click="emit('stop')"><AppIcon name="stop" /></button>
       <button v-else-if="listening || (canListen && !canSend)" type="button" class="icon-button mic" :class="{ listening: listening || longPressed }" :disabled="disabled && !listening" :aria-pressed="listening" :aria-label="listening ? '話し終えて送信' : '音声で入力（長押しでハンズフリー）'" :title="listening ? '話し終えて送信' : '音声で入力（長押しでハンズフリー）'" @click="onMicClick" @pointerdown="pressStart" @pointerup="pressEnd" @pointerleave="pressCancel" @pointercancel="pressCancel" @contextmenu.prevent><AppIcon :name="listening ? 'stop' : 'mic'" /></button>

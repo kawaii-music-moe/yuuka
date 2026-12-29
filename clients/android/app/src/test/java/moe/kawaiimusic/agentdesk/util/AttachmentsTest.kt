@@ -1,5 +1,7 @@
 package moe.kawaiimusic.agentdesk.util
 
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -41,5 +43,21 @@ class AttachmentsTest {
         assertEquals(MediaKind.Audio, mediaKind("audio/mpeg"))
         assertEquals(MediaKind.Video, mediaKind("video/mp4"))
         assertEquals(MediaKind.File, mediaKind("application/pdf"))
+    }
+
+    @Test
+    fun `撮った写真は、残しておく時間を過ぎたものだけ消す`() {
+        val dir = Files.createTempDirectory("photos").toFile()
+        try {
+            val now = 10 * CAMERA_PHOTO_KEEP_MILLIS
+            val old = File(dir, "old.jpg").apply { writeText("x"); setLastModified(now - CAMERA_PHOTO_KEEP_MILLIS) }
+            val recent = File(dir, "recent.jpg").apply { writeText("x"); setLastModified(now - CAMERA_PHOTO_KEEP_MILLIS + 1000) }
+            deleteOldFiles(dir, now)
+            assertFalse(old.exists())
+            assertTrue(recent.exists())
+            deleteOldFiles(File(dir, "missing"), now)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

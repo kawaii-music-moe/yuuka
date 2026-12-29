@@ -121,7 +121,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- レシートの撮影先（カメラアプリへ渡す一時ファイル）。 -->
+        <!-- アプリ内で撮る写真の保存先（カメラアプリへ渡す一時ファイル）と、アプリの更新ファイル。 -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"
