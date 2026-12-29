@@ -119,6 +119,8 @@ echo '== 隔離を外さないユニット（Ubuntu 以外の手順）'
 sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
 rm -r "$units"/yuuka{,-redis,-backup}.service.d
 systemctl --user daemon-reload
+# ここまでに何度も起動し直しているので、起動の回数の上限（既定 10 秒で 5 回・start-limit-hit）を数え直す。
+systemctl --user reset-failed yuuka.service yuuka-redis.service
 systemctl --user restart yuuka-redis.service yuuka.service || fail '隔離を外さないユニットで起動できません'
 verify_running
 
