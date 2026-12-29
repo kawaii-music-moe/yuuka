@@ -29,9 +29,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import moe.kawaiimusic.agentdesk.data.CalendarEvent
@@ -46,10 +50,12 @@ import moe.kawaiimusic.agentdesk.util.monthGridDays
 import moe.kawaiimusic.agentdesk.util.time
 import moe.kawaiimusic.agentdesk.util.weekdayLabel
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 private val WEEKDAYS = listOf("日", "月", "火", "水", "木", "金", "土")
 private val HOUR_HEIGHT = 48.dp
 private val HOUR_LABEL_WIDTH = 44.dp
+private val NOW_LABEL_HEIGHT = 18.dp
 
 /** `#rrggbb` → Color（解釈できなければ primary）。 */
 private fun parseCssColor(value: String, fallback: Color): Color = runCatching {
@@ -130,17 +136,20 @@ private fun EventChip(event: CalendarEvent, label: String) {
 /**
  * 週・日表示の時間軸グリッド。列＝日、縦＝0〜24 時。空き枠をタップすると、その日時で予定追加を依頼する。
  * 日表示では日付が上の見出しと重なるので、見出し行を出さない（`showHeader`）。
+ * 今日の列には現在時刻の線を引き、左の時刻の欄にその時刻を出す。
  */
 @Composable
 internal fun TimeGrid(
     days: List<LocalDate>,
     events: List<CalendarEvent>,
-    today: LocalDate,
+    now: LocalDateTime,
     showHeader: Boolean,
     onAdd: (String) -> Unit,
     onSelectDay: (LocalDate) -> Unit,
 ) {
     val primary = MaterialTheme.colorScheme.primary
+    val today = now.toLocalDate()
+    val nowOffset = HOUR_HEIGHT * ((now.hour * 60 + now.minute) / 60f)
     val hourPx = with(LocalDensity.current) { HOUR_HEIGHT.toPx() }
     // 日ごとの予定の配置（日時の解析を含む）は、日付か予定が変わったときだけ計算し直す。
     val layouts = remember(days, events) { days.map { layoutDayEvents(events, it) } }
@@ -166,10 +175,13 @@ internal fun TimeGrid(
             }
         }
         Row(Modifier.height(HOUR_HEIGHT * 24)) {
-            Column(Modifier.width(HOUR_LABEL_WIDTH)) {
-                repeat(24) { hour ->
-                    Text(if (hour == 0) "" else "$hour:00", fontSize = 10.sp, color = AgentColors.TextMedium, modifier = Modifier.height(HOUR_HEIGHT).padding(start = 4.dp))
+            Box(Modifier.width(HOUR_LABEL_WIDTH)) {
+                Column {
+                    repeat(24) { hour ->
+                        Text(if (hour == 0) "" else "$hour:00", fontSize = 10.sp, color = AgentColors.TextMedium, modifier = Modifier.height(HOUR_HEIGHT).padding(start = 4.dp))
+                    }
                 }
+                if (today in days) NowLabel(now, nowOffset)
             }
             days.forEachIndexed { index, day ->
                 BoxWithConstraints(
@@ -205,10 +217,33 @@ internal fun TimeGrid(
                             }
                         }
                     }
+                    if (day == today) NowLine(nowOffset)
                 }
             }
         }
     }
+}
+
+/** 現在時刻の札（時刻の欄）。線の高さに中心を合わせ、0 時と 24 時の近くでは枠からはみ出さないようにする。 */
+@Composable
+private fun NowLabel(now: LocalDateTime, y: Dp) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .offset(y = (y - NOW_LABEL_HEIGHT / 2).coerceIn(0.dp, HOUR_HEIGHT * 24 - NOW_LABEL_HEIGHT))
+            .fillMaxWidth()
+            .height(NOW_LABEL_HEIGHT)
+            .background(AgentColors.Error, RoundedCornerShape(4.dp))
+            .semantics(mergeDescendants = true) { contentDescription = "現在時刻" },
+    ) {
+        Text("%d:%02d".format(now.hour, now.minute), fontSize = 11.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold, color = Color.Black, maxLines = 1)
+    }
+}
+
+/** 今日の列に引く現在時刻の線。予定の上に重ねる（タップは下の予定や空き枠に通す）。 */
+@Composable
+private fun NowLine(y: Dp) {
+    Box(Modifier.offset(y = y - 1.dp).fillMaxWidth().height(2.dp).background(AgentColors.Error))
 }
 
 /** スマホ向けの日ごとの予定一覧（月・週表示）。予定の無い日（週表示）からはその日の予定追加を依頼できる。 */
@@ -233,12 +268,18 @@ internal fun Agenda(days: List<AgendaDay>, today: LocalDate, onAdd: (LocalDate) 
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                         color = when {
-                            isToday -> primary
+                            isToday -> Color.Black
                             past -> AgentColors.TextMedium
                             else -> AgentColors.TextHigh
                         },
+                        modifier = if (isToday) Modifier.background(primary, RoundedCornerShape(14.dp)).padding(horizontal = 8.dp) else Modifier,
                     )
-                    Text(weekdayLabel(group.day), fontSize = 11.sp, color = AgentColors.TextMedium)
+                    Text(
+                        if (isToday) "今日(${weekdayLabel(group.day)})" else weekdayLabel(group.day),
+                        fontSize = 11.sp,
+                        color = if (isToday) primary else AgentColors.TextMedium,
+                        textAlign = TextAlign.Center,
+                    )
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     group.events.forEach { event ->

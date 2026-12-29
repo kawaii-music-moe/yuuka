@@ -69,8 +69,9 @@ import moe.kawaiimusic.agentdesk.util.yen
 private fun kindLabel(kind: TransactionKind) = if (kind == TransactionKind.Income) "収入" else "支出"
 
 @Composable
-fun FinanceScreen(gateway: AgentGateway) {
-    var month by rememberSaveable { mutableStateOf(YearMonth.now()) }
+fun FinanceScreen(gateway: AgentGateway, initialDate: LocalDate? = null) {
+    // チャットのカードから開いたときは、その収支の月に合わせる。
+    var month by rememberSaveable { mutableStateOf(initialDate?.let { YearMonth.from(it) } ?: YearMonth.now()) }
     var summary by remember { mutableStateOf<FinanceSummary?>(null) }
     var transactions by remember { mutableStateOf<List<Transaction>>(emptyList()) }
     val page = remember { PageLoad() }

@@ -18,7 +18,7 @@ import type {
 	Transaction,
 	Voice,
 } from "./contracts";
-import type { AgentGateway, ChatWaitOptions } from "./gateway";
+import type { AgentGateway, ChatSendOptions, ChatWaitOptions } from "./gateway";
 import { request, requestBytes } from "./http";
 
 // `/api/client/*` は選択中エージェント（Bot）のデータを読み書きする（`?botId=`・`agents.ts`）。
@@ -111,16 +111,17 @@ export const httpAgentGateway: AgentGateway = {
 	sendChatMessage: async (
 		content: string,
 		attachments: ChatAttachment[],
-		options?: ChatWaitOptions,
+		{ replyToId, onAccepted, ...options }: ChatSendOptions = {},
 	) => {
 		const accepted = await clientRequest<ChatSendAccepted>(
 			"/api/client/chat/messages",
 			{
 				method: "POST",
-				body: JSON.stringify({ content, attachments }),
-				signal: options?.signal,
+				body: JSON.stringify({ content, attachments, replyToId }),
+				signal: options.signal,
 			},
 		);
+		if (accepted.messageId) onAccepted?.(accepted.messageId);
 		return pollReply(accepted.sinceId, options);
 	},
 	cancelChatTurn: async () =>

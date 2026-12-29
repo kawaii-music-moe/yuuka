@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
 import { agentGateway, type CalendarEvent } from "@/api";
 import CalendarAgenda from "@/components/calendar/CalendarAgenda.vue";
 import CalendarEventModal from "@/components/calendar/CalendarEventModal.vue";
@@ -9,6 +10,7 @@ import CalendarViewMenu from "@/components/calendar/CalendarViewMenu.vue";
 import PageState from "@/components/PageState.vue";
 import UiButton from "@/components/UiButton.vue";
 import { useAsyncState } from "@/composables/useAsyncState";
+import { useCurrentMinute } from "@/composables/useCurrentMinute";
 import {
 	agendaDays,
 	CALENDAR_VIEWS,
@@ -20,7 +22,7 @@ import {
 	startOfMonth,
 	visibleDays,
 } from "@/utils/calendar";
-import { localDateKey } from "@/utils/format";
+import { dayFromQuery, localDateKey } from "@/utils/format";
 import { readStorage, writeStorage } from "@/utils/storage";
 
 const VIEW_STORAGE_KEY = "yuuka.pwa.calendarView";
@@ -30,20 +32,23 @@ function loadStoredView(): CalendarView {
 	return stored && CALENDAR_VIEWS.includes(stored) ? stored : "month";
 }
 
-const today = new Date();
+// 今の日時（分ごとに進む）。日・週表示の現在時刻の線と、「今日」の判定に使う。
+const now = useCurrentMinute();
+const today = computed(() => startOfDay(now.value));
 const view = ref<CalendarView>(loadStoredView());
 // 表示の基準日。月表示はこの日を含む月、週表示はこの日を含む週（日曜始まり）、日表示はこの日。
-const anchor = ref(startOfDay(today));
+// チャットのカードから開いたときは、その予定の日に合わせる。
+const anchor = ref(dayFromQuery(useRoute().query.date) ?? today.value);
 const events = ref<CalendarEvent[]>([]);
 const { loading, error, run } = useAsyncState();
 
 const days = computed(() => visibleDays(view.value, anchor.value));
 const label = computed(() => periodLabel(view.value, anchor.value));
 const isCurrentPeriod = computed(() =>
-	containsToday(view.value, anchor.value, today),
+	containsToday(view.value, anchor.value, today.value),
 );
 const agenda = computed(() =>
-	agendaDays(view.value, anchor.value, events.value),
+	agendaDays(view.value, anchor.value, events.value, today.value),
 );
 
 // 素早く期間を移動したときは、最新の読み込みだけが反映される（useAsyncState）。
@@ -72,7 +77,7 @@ function move(amount: number) {
 	load();
 }
 function goToday() {
-	anchor.value = startOfDay(today);
+	anchor.value = today.value;
 	load();
 }
 function showDay(day: Date) {
@@ -89,7 +94,7 @@ function openAdd(target?: Date | string) {
 		return;
 	}
 	const fallback = isCurrentPeriod.value
-		? today
+		? today.value
 		: view.value === "month"
 			? startOfMonth(anchor.value)
 			: anchor.value;
@@ -123,6 +128,7 @@ onMounted(load);
         :days="days"
         :events="events"
         :today="today"
+        :now="now"
         :show-header="view === 'week'"
         @add="openAdd"
         @select-day="showDay"

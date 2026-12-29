@@ -1,5 +1,6 @@
 package moe.kawaiimusic.agentdesk.ui.screens
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -38,12 +40,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
@@ -58,7 +65,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import moe.kawaiimusic.agentdesk.ui.components.ChatQuote
 import moe.kawaiimusic.agentdesk.ui.components.MICROPHONE_DENIED_MESSAGE
+import moe.kawaiimusic.agentdesk.ui.components.rememberTakePhoto
 import moe.kawaiimusic.agentdesk.ui.components.rememberWithMicrophone
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 import moe.kawaiimusic.agentdesk.util.CHAT_ATTACHMENT_MIME_TYPES
@@ -74,16 +83,29 @@ import moe.kawaiimusic.agentdesk.voice.HandsFreePhase
  */
 private val ButtonLift = 4.dp
 
+/** 画面上のキーボード（IME）も改行を Enter のキーイベントで送ることがあるので、送信元で見分ける。 */
+private val KeyEvent.isFromHardwareKeyboard: Boolean
+    get() = nativeKeyEvent.deviceId >= 0 && (nativeKeyEvent.flags and AndroidKeyEvent.FLAG_SOFT_KEYBOARD) == 0
+
 /**
- * Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
+ * Discord 風の入力バー（＋で添付、カメラで撮って添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
  * どちらも無いときは送信の代わりにマイクを出す（話すと文字起こしして、そのまま送る）。
  */
 @Composable
-internal fun ChatComposer(viewModel: ChatViewModel) {
+internal fun ChatComposer(viewModel: ChatViewModel, agentName: String?) {
     val context = LocalContext.current
+    // 返信先を選んだら、そのまま書き始められるようにする（画面に戻っただけではキーボードを出さない）。
+    val inputFocus = remember { FocusRequester() }
+    val openedSignal = remember(viewModel) { viewModel.replySignal }
+    LaunchedEffect(viewModel, viewModel.replySignal) {
+        if (viewModel.replySignal != openedSignal) inputFocus.requestFocus()
+    }
     val withMicrophone = rememberWithMicrophone { viewModel.onMicDenied(MICROPHONE_DENIED_MESSAGE) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         viewModel.addFiles(uris.map { describeLocalFile(context.contentResolver, it) })
+    }
+    val takePhoto = rememberTakePhoto("chat", onError = viewModel::onCameraError) { uri ->
+        viewModel.addFiles(listOf(describeLocalFile(context.contentResolver, uri)))
     }
     Column(
         Modifier
@@ -93,6 +115,14 @@ internal fun ChatComposer(viewModel: ChatViewModel) {
             .border(1.dp, AgentColors.Line, RoundedCornerShape(28.dp))
             .padding(6.dp),
     ) {
+        viewModel.replyTo?.let { quote ->
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
+                ChatQuote(quote, agentName, Modifier.weight(1f))
+                IconButton(onClick = viewModel::cancelReply) {
+                    Icon(Icons.Outlined.Close, contentDescription = "返信をやめる", tint = AgentColors.TextMedium, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
         if (viewModel.pendingFiles.isNotEmpty() || viewModel.attaching) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(6.dp)) {
                 items(viewModel.pendingFiles.size) { index ->
@@ -120,6 +150,13 @@ internal fun ChatComposer(viewModel: ChatViewModel) {
             ) {
                 Icon(Icons.Outlined.AddCircle, contentDescription = "ファイルを添付", tint = AgentColors.TextMedium)
             }
+            IconButton(
+                onClick = takePhoto,
+                enabled = !viewModel.sending && !viewModel.attaching,
+                modifier = Modifier.padding(bottom = ButtonLift),
+            ) {
+                Icon(Icons.Outlined.PhotoCamera, contentDescription = "写真を撮って添付", tint = AgentColors.TextMedium)
+            }
             TextField(
                 value = viewModel.draft,
                 onValueChange = { viewModel.draft = it },
@@ -137,9 +174,11 @@ internal fun ChatComposer(viewModel: ChatViewModel) {
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp, max = 200.dp)
+                    .focusRequester(inputFocus)
                     .onPreviewKeyEvent { event ->
                         // ハードウェアキーボード: Enter で送信、Shift + Enter で改行（PWA と同じ操作）。
-                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && !event.isShiftPressed) {
+                        // 画面上のキーボードの Enter は改行にする（送信はボタンで行う）。
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && !event.isShiftPressed && event.isFromHardwareKeyboard) {
                             viewModel.send()
                             true
                         } else {

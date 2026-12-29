@@ -26,6 +26,12 @@ export type ChatWaitOptions = Pick<
 	"onTick" | "onActivity" | "signal"
 >;
 
+/** 送信の指定。`replyToId` は返信先の発言の id、`onAccepted` は保存した自分の発言の id を受け取る。 */
+export type ChatSendOptions = ChatWaitOptions & {
+	replyToId?: string;
+	onAccepted?: (messageId: string) => void;
+};
+
 /** UI が依存する唯一の API 契約。バックエンド仕様変更時は adapter だけを変更する。 */
 export interface AgentGateway {
 	getHealth(): Promise<HealthStatus>;
@@ -64,7 +70,7 @@ export interface AgentGateway {
 	sendChatMessage(
 		content: string,
 		attachments: ChatAttachment[],
-		options?: ChatWaitOptions,
+		options?: ChatSendOptions,
 	): Promise<ChatMessage>;
 	/**
 	 * 応答待ちのターンを取り消す（間違えて送ったとき）。サーバーはターンを止め、取り消した旨の通知を履歴に残す

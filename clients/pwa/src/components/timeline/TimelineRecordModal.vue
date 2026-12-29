@@ -2,9 +2,11 @@
 import { ref, watch } from "vue";
 import type { TimelineRecordType } from "@/api";
 import { EXPENSE_CATEGORIES, RECORD_TYPES } from "@/utils/timeline";
+import { isTouchPrimary } from "@/utils/touch";
 import AlertModal from "../AlertModal.vue";
 import FormDialog from "../FormDialog.vue";
 import FormField from "../FormField.vue";
+import UiButton from "../UiButton.vue";
 import TypeChips from "./TypeChips.vue";
 
 /** 記録の入力内容。写真・動画（`media`）はファイルを渡し、親が読み込んで送る。 */
@@ -31,6 +33,9 @@ const amount = ref<number | null>(null);
 const category = ref(EXPENSE_CATEGORIES[0]);
 const file = ref<File | null>(null);
 const fileInput = ref<HTMLInputElement>();
+/** 写真を撮る（スマホ・タブレットだけ）。 */
+const cameraInput = ref<HTMLInputElement>();
+const canCapture = isTouchPrimary();
 const validationError = ref("");
 
 // 開くたびに空にする。
@@ -45,12 +50,15 @@ watch(
 		amount.value = null;
 		category.value = EXPENSE_CATEGORIES[0];
 		file.value = null;
-		if (fileInput.value) fileInput.value.value = "";
 	},
 );
 
+/** 選んだ（撮った）ファイルにする。選ばずに閉じたときは、前に選んだものを残す。 */
 function pickFile(event: Event) {
-	file.value = (event.target as HTMLInputElement).files?.[0] ?? null;
+	const target = event.target as HTMLInputElement;
+	const picked = target.files?.[0];
+	target.value = ""; // 同じファイルを選び直しても change が発火するようにする
+	if (picked) file.value = picked;
 }
 
 function save() {
@@ -96,9 +104,12 @@ function save() {
 <template>
   <FormDialog :open="open" title="記録を追加" submit-label="追加" :saving="saving" :error="error" @close="emit('close')" @submit="save">
     <TypeChips v-model="type" :options="RECORD_TYPES" />
-    <FormField v-if="type === 'media'" label="写真・動画">
-      <input ref="fileInput" type="file" accept="image/*,video/*" @change="pickFile" />
-    </FormField>
+    <div v-if="type === 'media'" class="media-pick">
+      <UiButton variant="secondary" icon="photo_library" @click="fileInput?.click()"><span class="file-name">{{ file?.name ?? '写真・動画を選ぶ' }}</span></UiButton>
+      <UiButton v-if="canCapture" variant="secondary" icon="photo_camera" @click="cameraInput?.click()">写真を撮る</UiButton>
+      <input ref="fileInput" class="file-input" type="file" accept="image/*,video/*" @change="pickFile" />
+      <input v-if="canCapture" ref="cameraInput" class="file-input" type="file" accept="image/*" capture="environment" @change="pickFile" />
+    </div>
     <div v-if="type === 'expense'" class="field-grid">
       <FormField label="金額（円）"><input v-model.number="amount" type="number" min="1" inputmode="numeric" /></FormField>
       <FormField label="分類">
@@ -114,4 +125,8 @@ function save() {
 
 <style scoped>
 .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.media-pick { display: grid; gap: 8px; }
+.media-pick > * { min-width: 0; }
+.file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.file-input { display: none; }
 </style>

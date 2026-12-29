@@ -2,6 +2,7 @@ package moe.kawaiimusic.agentdesk.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,10 +33,13 @@ import moe.kawaiimusic.agentdesk.data.ChatMessage
 import moe.kawaiimusic.agentdesk.data.ChatReference
 import moe.kawaiimusic.agentdesk.data.ChatRole
 import moe.kawaiimusic.agentdesk.ui.components.AgentAvatar
+import moe.kawaiimusic.agentdesk.ui.components.ChatQuote
 import moe.kawaiimusic.agentdesk.ui.components.ChatRichContent
 import moe.kawaiimusic.agentdesk.ui.components.MarkdownContent
 import moe.kawaiimusic.agentdesk.ui.components.ReferenceCard
+import moe.kawaiimusic.agentdesk.ui.components.SwipeToReply
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
+import moe.kawaiimusic.agentdesk.util.canReplyTo
 import moe.kawaiimusic.agentdesk.util.time
 
 /**
@@ -44,6 +48,9 @@ import moe.kawaiimusic.agentdesk.util.time
  * 最新の発言を下端に固定する（`reverseLayout`・index 0 が最新）。上から順に並べて最後の発言へスクロール
  * していた頃は、Markdown や画像の高さが後から決まるたびに見ている位置がずれ、キーボードの開閉でも跳ねていた。
  * 下端を基準にすると、高さが変わるのは見ている位置より上（画面外）の発言だけになる。
+ *
+ * [onReply] を渡すと、発言を左へスワイプして返信できる（過去の会話では渡さない）。[onQuote] は引用を押したとき
+ * （返信先の id）。
  */
 @Composable
 internal fun ChatMessageList(
@@ -54,6 +61,8 @@ internal fun ChatMessageList(
     resolveUrl: (String) -> String,
     token: () -> String?,
     modifier: Modifier = Modifier,
+    onReply: ((ChatMessage) -> Unit)? = null,
+    onQuote: ((String) -> Unit)? = null,
     bottom: (@Composable () -> Unit)? = null,
 ) {
     LazyColumn(
@@ -65,7 +74,9 @@ internal fun ChatMessageList(
     ) {
         if (bottom != null) item(key = "typing") { bottom() }
         items(messages.asReversed(), key = { it.id }) { message ->
-            MessageRow(message, agent, openReference, resolveUrl, token)
+            SwipeToReply(onReply = if (onReply != null && canReplyTo(message)) ({ onReply(message) }) else null) {
+                MessageRow(message, agent, openReference, resolveUrl, token, onQuote)
+            }
         }
     }
 }
@@ -77,6 +88,7 @@ private fun MessageRow(
     openReference: (ChatReference) -> Unit,
     resolveUrl: (String) -> String,
     token: () -> String?,
+    onQuote: ((String) -> Unit)?,
 ) {
     val isAgent = message.role == ChatRole.Agent
     Row(
@@ -116,6 +128,15 @@ private fun MessageRow(
                     .background(if (isAgent) AgentColors.Surface2 else AgentColors.PrimarySoft),
             ) {
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, top = if (isAgent) 10.dp else 9.dp, bottom = if (isAgent) 12.dp else 9.dp)) {
+                    message.replyTo?.let { quote ->
+                        ChatQuote(
+                            quote,
+                            agent?.name,
+                            Modifier
+                                .then(if (onQuote != null) Modifier.clickable(onClickLabel = "返信先へ移動") { onQuote(quote.id) } else Modifier)
+                                .padding(bottom = 6.dp),
+                        )
+                    }
                     MarkdownContent(message.content)
                     ChatRichContent(message.embeds, message.files, resolveUrl, token)
                     message.references?.forEach { ReferenceCard(it, openReference) }

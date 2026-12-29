@@ -20,9 +20,8 @@ import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 
 /**
- * 時計の入口。[HomeScreen] で 2 つのモードを選び、[ChatScreen] を開く:
- * - 話しかける（通知モード）: 音声で指示を送り、返事はスマホに通知する（スマホで読む）
- * - 会話する（会話モード）: 返事を時計に表示して読み上げ、続けて聞き取る
+ * 時計の入口。[HomeScreen] から [ChatScreen] を開いて音声で話しかける。返事は時計に表示し、
+ * 「読み上げ」がオンなら（[WatchSettings.readAloud]）声でも聞ける。
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,16 +35,15 @@ class MainActivity : ComponentActivity() {
 }
 
 private const val ROUTE_HOME = "home"
+private const val ROUTE_CHAT = "chat"
 
 @Composable
 private fun WatchApp() {
     NotificationPermission()
     val nav = rememberSwipeDismissableNavController()
     SwipeDismissableNavHost(navController = nav, startDestination = ROUTE_HOME) {
-        composable(ROUTE_HOME) { HomeScreen(onOpen = { nav.navigate(it.name) }) }
-        ChatMode.entries.forEach { mode ->
-            composable(mode.name) { ChatScreen(mode) }
-        }
+        composable(ROUTE_HOME) { HomeScreen(onTalk = { nav.navigate(ROUTE_CHAT) }) }
+        composable(ROUTE_CHAT) { ChatScreen() }
     }
 }
 

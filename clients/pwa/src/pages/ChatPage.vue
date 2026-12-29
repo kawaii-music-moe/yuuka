@@ -12,6 +12,7 @@ import {
 	agentGateway,
 	type ChatActivity,
 	type ChatMessage,
+	type ChatReplyTo,
 } from "@/api";
 import { selectedAgent, selectedAgentId } from "@/api/agents";
 import ChatComposer from "@/components/chat/ChatComposer.vue";
@@ -19,6 +20,7 @@ import ChatMessageItem from "@/components/chat/ChatMessageItem.vue";
 import PageState from "@/components/PageState.vue";
 import { useAsyncState } from "@/composables/useAsyncState";
 import { encodeChatAttachment, type PickedFile } from "@/utils/chatAttachments";
+import { canReplyTo, quoteOf } from "@/utils/chatQuote";
 import {
 	describeChatActivity,
 	describeChatError,
@@ -42,7 +44,15 @@ const slow = ref(false);
 // 停止ボタンを押してから、取り消しが届くまで。
 const stopping = ref(false);
 // 直前に送った本文と添付（取り消したら入力欄へ戻して、直して送り直せるようにする）。
-let lastSent: { content: string; files: PickedFile[] } | undefined;
+let lastSent:
+	| { content: string; files: PickedFile[]; replyTo?: ChatReplyTo }
+	| undefined;
+// 返信先（発言を左へスワイプするか、返信ボタンで選ぶ）。
+const replyTo = ref<ChatReplyTo>();
+function startReply(message: ChatMessage) {
+	replyTo.value = quoteOf(message);
+	composer.value?.focus();
+}
 // 応答待ちの進行状況（「〇〇が入力中...」「〇〇が△△を呼び出し中...」）。
 const activity = ref<ChatActivity>();
 const typingLabel = computed(() =>
@@ -72,6 +82,16 @@ async function scrollToMessage(id: string) {
 		el.getBoundingClientRect().top -
 		padding;
 	el.scrollTo({ top, behavior: "auto" });
+}
+/** 引用を押したら、返信先の発言を見せて少しの間目立たせる（前の日の発言は今日のチャット欄に無いので何もしない）。 */
+function jumpToMessage(id: string) {
+	const target = thread.value?.querySelector<HTMLElement>(
+		`[data-message-id="${CSS.escape(id)}"]`,
+	);
+	if (!target) return;
+	target.scrollIntoView({ block: "center", behavior: "smooth" });
+	target.classList.add("highlight");
+	setTimeout(() => target.classList.remove("highlight"), 1500);
 }
 /** 下端まで画面に出た発言を読んだことにする（画面を見ている間だけ）。 */
 function markRead() {
@@ -203,8 +223,10 @@ function revokeLocalUrls(urls: Iterable<string> = localUrls) {
 async function send(payload: { content: string; files: PickedFile[] }) {
 	if (sending.value) return;
 	error.value = "";
-	lastSent = payload;
 	const { content, files } = payload;
+	const quote = replyTo.value;
+	replyTo.value = undefined;
+	lastSent = { content, files, replyTo: quote };
 	// 送信中の自分の発言は、添付をこの端末のファイルのまま（object URL で）表示しておく。
 	const localFiles = files.map(({ original }, index) => {
 		const url = URL.createObjectURL(original);
@@ -222,13 +244,22 @@ async function send(payload: { content: string; files: PickedFile[] }) {
 		content,
 		createdAt: new Date().toISOString(),
 		files: localFiles,
+		replyTo: quote,
 	};
 	messages.value.push(local);
 	await scrollToLatest();
 	try {
 		const attachments = await Promise.all(files.map(encodeChatAttachment));
 		await awaitReply((options) =>
-			agentGateway.sendChatMessage(content, attachments, options),
+			agentGateway.sendChatMessage(content, attachments, {
+				...options,
+				replyToId: quote?.id,
+				// 仮の id を保存された id に置き換え、自分の発言にもすぐ返信できるようにする。
+				onAccepted: (messageId) => {
+					const sent = messages.value.find(({ id }) => id === local.id);
+					if (sent) sent.id = messageId;
+				},
+			}),
 		);
 	} catch (cause) {
 		// 同期的に拒否された（サーバーに保存されていない）発言は取り消して入力欄へ戻し、そのまま再送できるようにする。
@@ -236,9 +267,10 @@ async function send(payload: { content: string; files: PickedFile[] }) {
 			!(cause instanceof ApiError) ||
 			[400, 409, 413, 429].includes(cause.status ?? 0)
 		) {
-			messages.value = messages.value.filter((message) => message !== local);
+			messages.value = messages.value.filter(({ id }) => id !== local.id);
 			revokeLocalUrls(localFiles.map((file) => file.url));
 			composer.value?.restore(content, files);
+			replyTo.value = quote;
 			if (!(cause instanceof ApiError))
 				error.value = "添付ファイルを読み込めませんでした。";
 			else if (cause.status === 413)
@@ -259,7 +291,10 @@ async function stop() {
 		for (let attempt = 0; attempt < 5 && sending.value; attempt++) {
 			if (await agentGateway.cancelChatTurn()) {
 				// 送った内容を入力欄へ戻す（リロード後に再開した応答待ちは、戻すものが無い）。
-				if (sent) composer.value?.restore(sent.content, sent.files);
+				if (sent) {
+					composer.value?.restore(sent.content, sent.files);
+					replyTo.value = sent.replyTo;
+				}
 				lastSent = undefined;
 				return;
 			}
@@ -290,17 +325,17 @@ onBeforeUnmount(() => {
     <div class="chat-intro"><RouterLink to="/notes?from=chat" class="text-link">共有ノート</RouterLink></div>
     <PageState :loading="loading" :error="error"/>
     <div v-if="!loading" ref="thread" class="thread" @scroll.passive="markReadOnScroll">
-      <ChatMessageItem v-for="message in messages" :key="message.id" :message="message" :data-message-id="message.id" />
+      <ChatMessageItem v-for="message in messages" :key="message.id" :message="message" :data-message-id="message.id" :replyable="canReplyTo(message)" @reply="startReply(message)" @jump="jumpToMessage" />
       <div v-if="sending" class="typing" role="status"><span></span><span></span><span></span> {{ typingLabel }}<em v-if="slow">（時間がかかっています。しばらくお待ちください）</em></div>
     </div>
-    <ChatComposer ref="composer" :disabled="sending" :latest-reply="messages.at(-1)" :busy="sending" :stopping="stopping" @send="send" @stop="stop" />
+    <ChatComposer ref="composer" :disabled="sending" :latest-reply="messages.at(-1)" :busy="sending" :stopping="stopping" :reply-to="replyTo" @send="send" @stop="stop" @cancel-reply="replyTo = undefined" />
   </section>
 </template>
 <style scoped>
 .chat-page { max-width: 820px; margin: 0 auto; }
 .chat-intro { display: flex; justify-content: flex-end; align-items: end; border-bottom: 1px solid var(--line); padding-bottom: 15px; }
 .text-link { font-size: 13px; color: var(--primary); white-space: nowrap; }
-.thread { min-height: calc(100dvh - 194px); max-height: calc(100dvh - 194px); overflow-y: auto; padding: 18px 2px; }
+.thread { min-height: calc(100dvh - 194px); max-height: calc(100dvh - 194px); overflow-x: hidden; overflow-y: auto; padding: 18px 2px; }
 .typing { font-size: 12px; color: var(--text-medium); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 /* 「時間がかかっています」は入力中表示の下の行に出す（同じ行に詰めると細かく折り返される）。 */
 .typing em { font-style: normal; flex-basis: 100%; }

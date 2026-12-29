@@ -45,7 +45,7 @@ object WatchBus {
     /** 画面が返事を待っている指示の `requestId`。 */
     private val awaiting: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
-    /** アプリの画面が見えているか（会話モードで、読み上げのあと続けて聞き取るかの判断に使う）。 */
+    /** アプリの画面が見えているか（返事を通知でも知らせるか、読み上げのあと続けて聞き取るかの判断に使う）。 */
     @Volatile
     var uiVisible = false
 

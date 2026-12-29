@@ -16,7 +16,7 @@ import moe.kawaiimusic.agentdesk.wear.WatchChatReply
 
 /** 時計のアプリが出す通知。 */
 object WatchNotifications {
-    /** 会話モードで、画面を閉じたあとに届いた返事・送れなかった知らせ。 */
+    /** 画面が見えていないときに届いた返事・送れなかった知らせ。 */
     private const val CHANNEL_CHAT = "chat"
 
     /** スマホで鳴っているアラーム（振動は [AlarmVibrator] が行うので、チャンネル自体は控えめな振動）。 */
@@ -52,7 +52,7 @@ object WatchNotifications {
     fun hasPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    /** 返事を待っていた画面が閉じられたあとに届いた返事。 */
+    /** 返事を待っていた画面が閉じられたあとや、読み上げがオフで画面が消えているときに届いた返事。 */
     fun reply(context: Context, reply: WatchChatReply) {
         post(context, ID_REPLY, chatNotification(context, reply.agentName, reply.text))
     }

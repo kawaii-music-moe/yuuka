@@ -4,11 +4,14 @@ import { describe, it } from "node:test";
 import type { CalendarEvent } from "../api/contracts";
 import {
 	agendaDays,
+	clockLabel,
 	containsToday,
 	eventsOn,
 	eventTimeLabel,
 	layoutDayEvents,
+	minutesOfDay,
 	monthGridDays,
+	nowLabelTop,
 	periodLabel,
 	shiftAnchor,
 	visibleDays,
@@ -32,6 +35,8 @@ const event = (
 
 // 2026-10-06 は火曜日。
 const anchor = new Date(2026, 9, 6);
+/** 表示している月の外の「今日」（今日を足さない一覧を確かめるとき）。 */
+const elsewhere = new Date(2026, 0, 1);
 
 describe("visibleDays", () => {
 	it("returns the Sunday-start week and the single day", () => {
@@ -101,7 +106,7 @@ describe("agendaDays", () => {
 	];
 
 	it("lists all 7 days for the week view, including empty days", () => {
-		const days = agendaDays("week", anchor, events);
+		const days = agendaDays("week", anchor, events, elsewhere);
 		assert.equal(days.length, 7);
 		assert.deepEqual(
 			days[2].events.map((e) => e.id),
@@ -111,11 +116,37 @@ describe("agendaDays", () => {
 	});
 
 	it("lists only days with events in the anchor month for the month view", () => {
-		const days = agendaDays("month", anchor, events);
+		const days = agendaDays("month", anchor, events, elsewhere);
 		assert.deepEqual(
 			days.map((d) => localDateKey(d.day)),
 			["2026-10-06"],
 		);
+	});
+
+	it("keeps today in the month view even without events", () => {
+		const days = agendaDays("month", anchor, events, new Date(2026, 9, 20, 15));
+		assert.deepEqual(
+			days.map((d) => [localDateKey(d.day), d.events.length]),
+			[
+				["2026-10-06", 2],
+				["2026-10-20", 0],
+			],
+		);
+	});
+});
+
+describe("current time", () => {
+	it("measures minutes from midnight and labels the time like the hour scale", () => {
+		const now = new Date(2026, 9, 6, 9, 5);
+		assert.equal(minutesOfDay(now), 545);
+		assert.equal(clockLabel(now), "9:05");
+		assert.equal(clockLabel(new Date(2026, 9, 6, 0, 0)), "0:00");
+	});
+
+	it("centres the label on the line but keeps it inside the grid", () => {
+		assert.equal(nowLabelTop(9 * 60, 48, 18), 9 * 48 - 9);
+		assert.equal(nowLabelTop(2, 48, 18), 0);
+		assert.equal(nowLabelTop(24 * 60 - 1, 48, 18), 24 * 48 - 18);
 	});
 });
 
@@ -178,7 +209,7 @@ describe("events spanning midnight", () => {
 	});
 
 	it("lists both days in the month agenda", () => {
-		const days = agendaDays("month", anchor, events);
+		const days = agendaDays("month", anchor, events, elsewhere);
 		assert.deepEqual(
 			days.map((d) => [localDateKey(d.day), d.events.map((e) => e.id)]),
 			[

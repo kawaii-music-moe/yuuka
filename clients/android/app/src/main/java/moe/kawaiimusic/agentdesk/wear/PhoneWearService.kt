@@ -2,10 +2,13 @@ package moe.kawaiimusic.agentdesk.wear
 
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.WearableListenerService
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.kawaiimusic.agentdesk.alarm.AlarmRingService
 import moe.kawaiimusic.agentdesk.appContainer
+import moe.kawaiimusic.agentdesk.data.Agent
 import moe.kawaiimusic.agentdesk.util.ignoringFailure
 
 /**
@@ -75,4 +78,12 @@ private const val AGENT_WAIT_MS = 6_000L
 internal suspend fun agentStatus(selectedName: () -> String?, refresh: suspend () -> Unit): PhoneStatus {
     val known = selectedName() != null || withTimeoutOrNull(AGENT_WAIT_MS) { ignoringFailure { refresh() } } != null
     return PhoneStatus(loggedIn = true, agentName = selectedName(), agentUnknown = if (known) null else true)
+}
+
+/**
+ * 選択中のエージェントが変わるたびに [send] へ渡す（スマホで切り替えたら、時計の表示もすぐ変わるように）。
+ * 起動した直後の「まだ分からない」は知らせない（時計が覚えている名前を消さないため）。
+ */
+internal suspend fun announceAgentChanges(current: Flow<Agent?>, status: suspend (Agent?) -> PhoneStatus, send: suspend (PhoneStatus) -> Unit) {
+    current.dropWhile { it == null }.collect { send(status(it)) }
 }

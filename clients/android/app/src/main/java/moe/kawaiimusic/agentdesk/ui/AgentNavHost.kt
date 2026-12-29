@@ -12,6 +12,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import java.time.LocalDate
 import moe.kawaiimusic.agentdesk.AppContainer
 import moe.kawaiimusic.agentdesk.data.AgentStore
 import moe.kawaiimusic.agentdesk.ui.screens.AlarmScreen
@@ -27,16 +28,18 @@ import moe.kawaiimusic.agentdesk.ui.screens.TodoScreen
 import moe.kawaiimusic.agentdesk.ui.screens.VoiceScreen
 import moe.kawaiimusic.agentdesk.ui.screens.VoiceViewModel
 import moe.kawaiimusic.agentdesk.util.ChatReadStore
+import moe.kawaiimusic.agentdesk.util.dayFromKey
 import moe.kawaiimusic.agentdesk.voice.ChatReplySpeaker
 import moe.kawaiimusic.agentdesk.voice.SpeechInput
 
-internal fun NavHostController.go(screen: Screen, fromChat: Boolean = false) {
+/** 画面を開く。[date] はチャットのカードの日付（カレンダーはその日、家計はその月を開く）。 */
+internal fun NavHostController.go(screen: Screen, fromChat: Boolean = false, date: LocalDate? = null) {
     if (fromChat) {
         // チャットの参照カードから開くときはチャットの上に積む（「チャットに戻る」で応答待ちごと戻れる）。
-        navigate(screen.destination(fromChat = true)) { launchSingleTop = true }
+        navigate(screen.destination(fromChat = true, date = date)) { launchSingleTop = true }
         return
     }
-    navigate(screen.destination()) {
+    navigate(screen.destination(date = date)) {
         // メニューからの移動は、各画面をスタックに積まず切り替える（戻るでチャットへ・状態は保存）。
         popUpTo(graph.findStartDestination().id) { saveState = true }
         launchSingleTop = true
@@ -77,24 +80,25 @@ internal fun AgentNavHost(
         Screen.entries.forEach { screen ->
             composable(
                 screen.pattern,
-                arguments = listOf(navArgument("from") { type = NavType.StringType; nullable = true; defaultValue = null }),
+                arguments = listOf("from", "date").map { name -> navArgument(name) { type = NavType.StringType; nullable = true; defaultValue = null } },
             ) { entry ->
                 val openedFromChat = entry.arguments?.getString("from") == "chat"
+                val openedDate = dayFromKey(entry.arguments?.getString("date"))
                 // エージェントを切り替えたら画面を作り直し、新しいエージェントのデータを読み直す（PWA と同じ）。
                 val agentId = agents.selectedId
                 key(agentId) {
                     val gateway = remember { container.gatewayFor(agentId) }
                     when (screen) {
                         Screen.Todo -> TodoScreen(gateway)
-                        Screen.Calendar -> CalendarScreen(gateway)
-                        Screen.Finance -> FinanceScreen(gateway)
+                        Screen.Calendar -> CalendarScreen(gateway, initialDate = openedDate)
+                        Screen.Finance -> FinanceScreen(gateway, initialDate = openedDate)
                         Screen.Timeline -> TimelineScreen(gateway, resolveUrl, container.tokenStore::get)
                         // 保存したら開いた元へ戻る（設定・チャットの「共有ノート」から開いたときはその上に積んであるので戻るだけ）。
                         Screen.Notes -> NotesScreen(gateway, onSaved = { nav.backFromNotes() })
                         Screen.Archive -> ChatArchiveScreen(
                             gateway = gateway,
                             agent = agents.selected,
-                            navigate = { target -> nav.go(target, fromChat = openedFromChat) },
+                            navigate = { target, date -> nav.go(target, fromChat = openedFromChat, date = date) },
                             resolveUrl = resolveUrl,
                             token = container.tokenStore::get,
                         )
@@ -112,7 +116,7 @@ internal fun AgentNavHost(
                                 )
                             },
                             agent = agents.selected,
-                            navigate = { target, fromChatRef -> nav.go(target, fromChatRef) },
+                            navigate = { target, fromChatRef, date -> nav.go(target, fromChatRef, date) },
                             resolveUrl = resolveUrl,
                             token = container.tokenStore::get,
                         )

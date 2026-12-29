@@ -9,8 +9,9 @@ class WatchApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        WatchSettings.load(this)
         WatchNotifications.ensureChannels(this)
-        // 画面が見えているか（会話モードで、読み上げのあと続けて聞き取るかの判断）。
+        // 画面が見えているか（返事を通知でも知らせるか、読み上げのあと続けて聞き取るかの判断）。
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
                 if (activity is MainActivity) WatchBus.uiVisible = ++started > 0

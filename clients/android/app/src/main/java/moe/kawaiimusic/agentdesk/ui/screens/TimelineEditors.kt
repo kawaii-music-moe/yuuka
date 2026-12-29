@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -41,6 +42,7 @@ import moe.kawaiimusic.agentdesk.ui.components.AlertModal
 import moe.kawaiimusic.agentdesk.ui.components.ErrorText
 import moe.kawaiimusic.agentdesk.ui.components.SelectField
 import moe.kawaiimusic.agentdesk.ui.components.TimeField
+import moe.kawaiimusic.agentdesk.ui.components.rememberTakePhoto
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 import moe.kawaiimusic.agentdesk.util.LocalFile
 import moe.kawaiimusic.agentdesk.util.describeLocalFile
@@ -165,6 +167,9 @@ internal fun TimelineRecordEditor(saving: Boolean, error: String, onDismiss: () 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) file = describeLocalFile(context.contentResolver, uri)
     }
+    val takePhoto = rememberTakePhoto("record", onError = { validation = it }) { uri ->
+        file = describeLocalFile(context.contentResolver, uri)
+    }
 
     fun submit() {
         val yen = amount.toDoubleOrNull()
@@ -197,8 +202,12 @@ internal fun TimelineRecordEditor(saving: Boolean, error: String, onDismiss: () 
         }
         if (type == TimelineRecordType.Media) {
             OutlinedButton(onClick = { picker.launch(arrayOf("image/*", "video/*")) }, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                 Text(file?.name ?: "写真・動画を選ぶ", modifier = Modifier.padding(start = 6.dp), maxLines = 1)
+            }
+            OutlinedButton(onClick = takePhoto, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("写真を撮る", modifier = Modifier.padding(start = 6.dp))
             }
         }
         if (type == TimelineRecordType.Expense) {

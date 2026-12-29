@@ -72,7 +72,7 @@ VITE_API_TARGET=http://localhost:8787 VITE_PWA_DEV_SERVER=http://localhost:5173 
 
 ## チャットと Markdown
 
-チャットは `ChatMessage` と `ChatReference` を契約に持ちます。`references` を返すことで、メッセージから TODO、カレンダー、家計、共有ノートを参照カードとして開けます。実エージェントは関連レコードを生成・検索した後、対応する `href` を返してください。
+チャットは `ChatMessage` と `ChatReference` を契約に持ちます。`references` を返すことで、メッセージから TODO、カレンダー、家計、共有ノートを参照カードとして開けます。登録・変更した記録のカードには、`meta`（「予定を登録」など）・`title`・`description`（日時や金額）と、開く日付の `date`（`YYYY-MM-DD`）が入ります。返信は `replyToId` で返信先の発言を指定し、履歴では `replyTo` に引用が入ります。
 
 表示は CommonMark / GFM の見出し、表、タスクリスト、リンク、打消し、脚注、コードブロックとシンタックスハイライトに対応しています。HTML は無効化し、レンダリング結果もサニタイズしています。シンタックスハイライト（highlight.js）は、言語付きのコードブロックが出てきたときに読み込みます。
 

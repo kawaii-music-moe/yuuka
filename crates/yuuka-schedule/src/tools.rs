@@ -28,7 +28,9 @@ use serde_json::{json, Value};
 use yuuka_core::datetime::input_to_db_local;
 use yuuka_core::tool::FunctionDeclaration;
 use yuuka_core::tool_args::{arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of};
-use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
+use yuuka_core::{
+    RecordAction, RecordKind, RecordPart, Tool, ToolContext, ToolError, ToolName, ToolOutcome,
+};
 use yuuka_web::Db;
 
 use yuuka_google::CalendarEventsPort;
@@ -163,10 +165,21 @@ impl Tool for AddScheduleTool {
             "予定「{}」を登録しました ({}{remind_label})。{sync_note}",
             schedule.title, schedule.start_at,
         );
+        let record = RecordPart {
+            starts_at: Some(schedule.start_at.clone()),
+            ends_at: schedule.end_at.clone(),
+            ..RecordPart::new(
+                RecordKind::Calendar,
+                RecordAction::Added,
+                schedule.id,
+                schedule.title.clone(),
+            )
+        };
         Ok(ToolOutcome::from_payload(ok_payload(
             message,
             json!({ "schedule": schedule, "google_sync": sync.as_str() }),
-        )))
+        ))
+        .with_record(record))
     }
 }
 
@@ -440,6 +453,19 @@ mod tests {
         assert_eq!(out.payload["success"], true);
         assert_eq!(out.payload["schedule"]["start_at"], "2026-05-28 10:00:00");
         assert_eq!(out.payload["schedule"]["end_at"], "2026-05-28 11:00:00");
+        // チャットの参照カードに出す内容（登録した予定の日時とタイトル）。
+        let record = out
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                yuuka_core::ResponsePart::Record(record) => Some(record),
+                _ => None,
+            })
+            .expect("予定の記録が付く");
+        assert_eq!(record.kind, RecordKind::Calendar);
+        assert_eq!(record.title, "歯医者");
+        assert_eq!(record.starts_at.as_deref(), Some("2026-05-28 10:00:00"));
+        assert_eq!(record.ends_at.as_deref(), Some("2026-05-28 11:00:00"));
 
         // 解釈できない日時は保存せずに fail（エージェントに書式を直させる）。
         let out = add

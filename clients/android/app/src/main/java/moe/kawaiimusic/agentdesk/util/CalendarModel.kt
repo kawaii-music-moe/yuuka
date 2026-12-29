@@ -101,14 +101,15 @@ fun eventTimeLabel(event: CalendarEvent, day: LocalDate, zone: ZoneId = ZoneId.s
 data class AgendaDay(val day: LocalDate, val events: List<CalendarEvent>)
 
 /**
- * スマホ向けの日ごとの一覧。週表示は予定の無い日も含めて 7 日分、月表示は基準日の月で予定のある日だけ。
+ * スマホ向けの日ごとの一覧。週表示は予定の無い日も含めて 7 日分、月表示は基準日の月で予定のある日と今日だけ
+ * （今日の位置が分かるよう、予定が無くても今日は出す）。
  * 日表示は時間軸で見せるので使わない。
  */
-fun agendaDays(view: CalendarView, anchor: LocalDate, events: List<CalendarEvent>, zone: ZoneId = ZoneId.systemDefault()): List<AgendaDay> {
+fun agendaDays(view: CalendarView, anchor: LocalDate, events: List<CalendarEvent>, today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): List<AgendaDay> {
     if (view == CalendarView.Week) return weekDays(anchor).map { AgendaDay(it, eventsOn(events, it, zone)) }
     return range(startOfMonth(anchor), anchor.lengthOfMonth())
         .map { AgendaDay(it, eventsOn(events, it, zone)) }
-        .filter { it.events.isNotEmpty() }
+        .filter { it.events.isNotEmpty() || it.day == today }
 }
 
 /** 予定に表示するカレンダー名。人間可読の `calendarName` を優先し、生の Google カレンダー ID しか無ければ出さない。 */

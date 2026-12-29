@@ -22,6 +22,7 @@ import moe.kawaiimusic.agentdesk.data.ChatFile
 import moe.kawaiimusic.agentdesk.data.ChatMessage
 import moe.kawaiimusic.agentdesk.data.ChatPollTick
 import moe.kawaiimusic.agentdesk.data.ChatReplyTimeoutException
+import moe.kawaiimusic.agentdesk.data.ChatReplyTo
 import moe.kawaiimusic.agentdesk.data.ChatRole
 import moe.kawaiimusic.agentdesk.device.ChatSignals
 import moe.kawaiimusic.agentdesk.util.ChatReadStore
@@ -32,6 +33,7 @@ import moe.kawaiimusic.agentdesk.util.firstUnreadMessage
 import moe.kawaiimusic.agentdesk.util.chatAttachmentError
 import moe.kawaiimusic.agentdesk.util.chatAttachmentSizeError
 import moe.kawaiimusic.agentdesk.util.prepareChatUpload
+import moe.kawaiimusic.agentdesk.util.quoteOf
 import moe.kawaiimusic.agentdesk.util.toChatAttachment
 import moe.kawaiimusic.agentdesk.voice.ChatReplySpeaker
 import moe.kawaiimusic.agentdesk.voice.HandsFreeEvent
@@ -94,8 +96,18 @@ class ChatViewModel(
     var stopping by mutableStateOf(false)
         private set
 
-    /** 直前に送った本文と添付（取り消したら入力欄へ戻し、直して送り直せるようにする）。 */
-    private var lastSent: Pair<String, List<ChatUpload>>? = null
+    /** 直前に送った内容（取り消したら入力欄へ戻し、直して送り直せるようにする）。 */
+    private class Sent(val content: String, val files: List<ChatUpload>, val replyTo: ChatReplyTo?)
+
+    private var lastSent: Sent? = null
+
+    /** 返信先（発言を左へスワイプして選ぶ）。入力欄の上に出す。 */
+    var replyTo by mutableStateOf<ChatReplyTo?>(null)
+        private set
+
+    /** 返信先を選んだ合図（値が変わるたびに UI が入力欄へフォーカスする）。 */
+    var replySignal by mutableIntStateOf(0)
+        private set
 
     /** 応答待ちの進行状況（「〇〇が入力中...」「〇〇が△△を呼び出し中...」）。まだ取れていなければ null。 */
     var activity by mutableStateOf<ChatActivity?>(null)
@@ -233,6 +245,15 @@ class ChatViewModel(
         }
     }
 
+    fun startReply(message: ChatMessage) {
+        replyTo = quoteOf(message)
+        replySignal++
+    }
+
+    fun cancelReply() {
+        replyTo = null
+    }
+
     /** 未読の先頭へ合わせ終えた。 */
     fun unreadShown() {
         unreadAnchorId = null
@@ -341,6 +362,11 @@ class ChatViewModel(
         composerError = message
     }
 
+    /** 写真を撮れなかったとき（カメラのアプリが無いなど）。 */
+    fun onCameraError(message: String) {
+        composerError = message
+    }
+
     /** マイクの長押しで入るハンズフリーモード（ChatHandsFree.kt）。 */
     val handsFree = ChatHandsFree(
         scope = viewModelScope,
@@ -399,7 +425,9 @@ class ChatViewModel(
         pendingFiles.clear()
         composerError = ""
         error = ""
-        lastSent = content to files
+        val quote = replyTo
+        replyTo = null
+        lastSent = Sent(content, files, quote)
         // 送信中の自分の発言は、添付をこの端末のファイルのまま表示しておく。
         val local = ChatMessage(
             id = "local-${System.currentTimeMillis()}",
@@ -409,6 +437,7 @@ class ChatViewModel(
             files = files.mapIndexed { index, upload ->
                 ChatFile("local-$index", upload.file.name, upload.file.mimeType, upload.file.uri.toString())
             },
+            replyTo = quote,
         )
         messages.add(local)
         scrollSignal++
@@ -416,7 +445,13 @@ class ChatViewModel(
         pending = viewModelScope.launch {
             try {
                 val attachments = withContext(Dispatchers.IO) { files.map { toChatAttachment(resolver, it) } }
-                awaitReply { tick, onActivity -> gateway.sendChatMessage(content, attachments, tick, onActivity) }
+                awaitReply { tick, onActivity ->
+                    gateway.sendChatMessage(content, attachments, tick, onActivity, replyToId = quote?.id) { messageId ->
+                        // 仮の id を保存された id に置き換え、自分の発言にもすぐ返信できるようにする。
+                        val index = messages.indexOfFirst { it.id == local.id }
+                        if (index >= 0) messages[index] = local.copy(id = messageId)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -428,6 +463,7 @@ class ChatViewModel(
                     draft = content
                     pendingFiles.clear()
                     pendingFiles.addAll(files)
+                    replyTo = quote
                     if (unreadable) {
                         error = "添付ファイルを読み込めませんでした。"
                     } else if (e is ApiException && e.status == 413) {
@@ -454,8 +490,9 @@ class ChatViewModel(
                     if (gateway.cancelChatTurn()) {
                         // 送った内容を入力欄へ戻す（開き直して再開した応答待ちは、戻すものが無い）。
                         if (sent != null && draft.isEmpty() && pendingFiles.isEmpty()) {
-                            draft = sent.first
-                            pendingFiles.addAll(sent.second)
+                            draft = sent.content
+                            pendingFiles.addAll(sent.files)
+                            replyTo = sent.replyTo
                         }
                         lastSent = null
                         return@launch

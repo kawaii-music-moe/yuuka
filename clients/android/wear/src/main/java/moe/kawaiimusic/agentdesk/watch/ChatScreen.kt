@@ -18,13 +18,13 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -40,11 +40,11 @@ import androidx.wear.compose.material.Icon
 import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Text
 
-/** 音声で話しかける画面。会話モードではこれまでの発言を並べ、通知モードでは最後の指示だけを出す。 */
+/** 音声で話しかける画面。これまでの発言と返事を並べる。 */
 @Composable
-internal fun ChatScreen(mode: ChatMode) {
+internal fun ChatScreen() {
     val app = LocalContext.current.applicationContext as Application
-    val vm: WatchChatViewModel = viewModel(key = mode.name) { WatchChatViewModel(app, mode) }
+    val vm: WatchChatViewModel = viewModel { WatchChatViewModel(app) }
     val startListening = rememberSpeechInput(vm)
     // 開いたらすぐ聞き取る（時計では手早く話せるように）。戻ってきたとき・回転では繰り返さない。
     var opened by rememberSaveable { mutableStateOf(false) }
@@ -57,18 +57,33 @@ internal fun ChatScreen(mode: ChatMode) {
     LaunchedEffect(vm) { vm.listenRequests.collect { startListening() } }
 
     val phase = vm.phase
-    val shown = if (mode == ChatMode.Conversation) vm.turns.toList() else vm.turns.takeLast(1)
+    val shown = vm.turns.toList()
+    val readAloud by WatchSettings.readAloud.collectAsState()
     val listState = rememberScalingLazyListState()
-    LaunchedEffect(shown.size, phase) {
+    // 話しかける相手（スマホで切り替えると変わる）。
+    val phone by WatchBus.phone.collectAsState()
+    val agentName = phone?.agentName
+    val headerCount = if (agentName != null) 1 else 0
+    LaunchedEffect(shown.size, phase, headerCount) {
         // 最新の発言と状態が見えるところまで送る。
-        listState.animateScrollToItem(shown.size)
+        listState.animateScrollToItem(headerCount + shown.size)
     }
 
     ListScreen(listState) {
+        if (agentName != null) {
+            item {
+                Text(
+                    agentName,
+                    style = MaterialTheme.typography.caption2,
+                    color = MaterialTheme.colors.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
         if (shown.isEmpty()) {
             item {
                 Text(
-                    if (mode == ChatMode.Notify) "話しかけた指示をスマホのエージェントへ送ります" else "時計でエージェントと会話します",
+                    "話しかけると、スマホで選んでいるエージェントが返事をします",
                     style = MaterialTheme.typography.caption2,
                     textAlign = TextAlign.Center,
                 )
@@ -83,7 +98,9 @@ internal fun ChatScreen(mode: ChatMode) {
                 modifier = Modifier.size(ButtonDefaults.DefaultButtonSize),
             ) { Icon(Icons.Filled.Mic, contentDescription = "話す") }
         }
-        if (mode == ChatMode.Conversation) {
+        item { ReadAloudToggle() }
+        // 続けて聞き取るのは、読み上げが終わったとき。
+        if (readAloud) {
             item {
                 CompactChip(
                     onClick = vm::toggleAutoListen,
@@ -150,14 +167,13 @@ private fun PhaseRow(phase: Phase, onStopSpeaking: () -> Unit) {
             icon = { Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(ChipDefaults.SmallIconSize)) },
             colors = ChipDefaults.secondaryChipColors(),
         )
-        is Phase.Sent -> PhaseMessage(phase.message)
-        is Phase.Failed -> PhaseMessage(phase.message, color = MaterialTheme.colors.error)
+        is Phase.Failed -> Text(
+            phase.message,
+            style = MaterialTheme.typography.caption1,
+            color = MaterialTheme.colors.error,
+            textAlign = TextAlign.Center,
+        )
     }
-}
-
-@Composable
-private fun PhaseMessage(message: String, color: Color = Color.Unspecified) {
-    Text(message, style = MaterialTheme.typography.caption1, color = color, textAlign = TextAlign.Center)
 }
 
 @Composable

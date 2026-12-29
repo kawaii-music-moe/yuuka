@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import type { ChatReplyTo } from "@/api";
 import type { IconName } from "@/icons";
 import {
 	CHAT_ATTACHMENT_ACCEPT,
@@ -10,6 +11,7 @@ import {
 	type PickedFile,
 	pickFile,
 } from "@/utils/chatAttachments";
+import { isTouchPrimary } from "@/utils/touch";
 import { ChatReplySpeaker } from "@/voice/chatSpeaker";
 import {
 	type HandsFreeEvent,
@@ -20,8 +22,9 @@ import {
 } from "@/voice/handsFree";
 import { listenOnce, speechInputAvailable } from "@/voice/speechInput";
 import AppIcon from "../AppIcon.vue";
+import ChatQuote from "./ChatQuote.vue";
 
-// Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
+// Discord 風の入力バー（＋で添付、カメラで撮って添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
 // 送信が同期的に拒否されたときは、親が `restore` で本文と添付を戻す。
 // 本文も添付も無いときは送信の代わりにマイクを出す。話すと文字起こしして、そのままチャットとして送る。
 // マイクを長押しするとハンズフリーモード（聞き取り → 送信 → 返事を読み上げる → また聞き取り、を止めるまで繰り返す）。
@@ -32,10 +35,13 @@ const props = defineProps<{
 	busy?: boolean;
 	stopping?: boolean;
 	latestReply?: { id: string; role: "user" | "agent"; content: string };
+	/** 返信先（入力欄の上に出す・× で `cancelReply`）。 */
+	replyTo?: ChatReplyTo;
 }>();
 const emit = defineEmits<{
 	send: [payload: { content: string; files: PickedFile[] }];
 	stop: [];
+	cancelReply: [];
 }>();
 
 type Pending = { id: number; file: PickedFile; previewUrl?: string };
@@ -53,6 +59,11 @@ const pending = ref<Pending[]>([]);
 const error = ref("");
 const input = ref<HTMLTextAreaElement>();
 const picker = ref<HTMLInputElement>();
+/** スマホ・タブレットか。写真を撮るボタンを出し、Enter は改行にする。 */
+const touchPrimary = isTouchPrimary();
+/** 写真を撮って添付する（撮った写真は選んだファイルと同じように扱う）。 */
+const camera = ref<HTMLInputElement>();
+const canCapture = touchPrimary;
 const canSend = computed(
 	() => draft.value.trim() !== "" || pending.value.length > 0,
 );
@@ -329,13 +340,28 @@ function submit() {
 	emit("send", payload);
 }
 function handleKeydown(event: KeyboardEvent) {
-	if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+	if (event.key === "Escape" && props.replyTo && !event.isComposing) {
+		emit("cancelReply");
+		return;
+	}
+	// パソコン: Enter で送信、Shift + Enter で改行。スマホ・タブレットの画面上のキーボードでは Enter で改行し、
+	// 送信はボタンで行う（Android と同じ。改行を入れたくても送信されてしまうため）。
+	if (
+		event.key === "Enter" &&
+		!event.shiftKey &&
+		!event.isComposing &&
+		!touchPrimary
+	) {
 		event.preventDefault();
 		submit();
 	}
 }
 
 defineExpose({
+	/** 返信先を選んだら、そのまま書き始められるようにする。 */
+	focus() {
+		input.value?.focus();
+	},
 	restore(content: string, files: PickedFile[]) {
 		draft.value = content;
 		pending.value = files.map(toPending);
@@ -356,6 +382,10 @@ onBeforeUnmount(() => {
 
 <template>
   <form class="composer" @submit.prevent="submit">
+    <div v-if="replyTo" class="replying">
+      <ChatQuote :quote="replyTo" />
+      <button type="button" class="cancel-reply" aria-label="返信をやめる" title="返信をやめる" @click="emit('cancelReply')"><AppIcon name="close" /></button>
+    </div>
     <ul v-if="pending.length" class="pending">
       <li v-for="item in pending" :key="item.id" :title="item.file.original.name">
         <img v-if="item.previewUrl" :src="item.previewUrl" :alt="item.file.original.name" />
@@ -372,6 +402,10 @@ onBeforeUnmount(() => {
     <div class="bar">
       <button type="button" class="icon-button attach" :disabled="disabled" aria-label="ファイルを添付" title="ファイルを添付" @click="picker?.click()"><AppIcon name="add_circle" /></button>
       <input ref="picker" class="file-input" type="file" multiple :accept="CHAT_ATTACHMENT_ACCEPT" @change="handlePick" />
+      <template v-if="canCapture">
+        <button type="button" class="icon-button attach" :disabled="disabled" aria-label="写真を撮って添付" title="写真を撮って添付" @click="camera?.click()"><AppIcon name="photo_camera" /></button>
+        <input ref="camera" class="file-input" type="file" accept="image/*" capture="environment" @change="handlePick" />
+      </template>
       <textarea ref="input" v-model="draft" rows="1" :disabled="disabled" :readonly="listening" :placeholder="listening ? '聞いています…' : 'メッセージを入力'" aria-label="メッセージ" @keydown="handleKeydown" @paste="handlePaste" />
       <button v-if="busy && !listening" type="button" class="icon-button stop" :disabled="stopping" aria-label="送信を取り消す" title="送信を取り消す" @click="emit('stop')"><AppIcon name="stop" /></button>
       <button v-else-if="listening || (canListen && !canSend)" type="button" class="icon-button mic" :class="{ listening: listening || longPressed }" :disabled="disabled && !listening" :aria-pressed="listening" :aria-label="listening ? '話し終えて送信' : '音声で入力（長押しでハンズフリー）'" :title="listening ? '話し終えて送信' : '音声で入力（長押しでハンズフリー）'" @click="onMicClick" @pointerdown="pressStart" @pointerup="pressEnd" @pointerleave="pressCancel" @pointercancel="pressCancel" @contextmenu.prevent><AppIcon :name="listening ? 'stop' : 'mic'" /></button>
@@ -409,6 +443,11 @@ onBeforeUnmount(() => {
   .mic.listening { animation: none; }
 }
 .file-input { display: none; }
+.replying { display: flex; align-items: center; gap: 8px; padding: 12px 10px 2px 16px; }
+.replying .chat-quote { flex: 1; }
+.cancel-reply { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--text-medium); }
+.cancel-reply:hover { color: var(--text-high); background: rgba(255,255,255,.06); }
+.cancel-reply .material-symbols-outlined { font-size: 18px; }
 .pending { display: flex; gap: 8px; overflow-x: auto; margin: 0; padding: 12px 16px 4px; list-style: none; }
 .pending li { position: relative; flex: none; width: 88px; height: 88px; border-radius: 12px; overflow: hidden; background: #1d1d1d; border: 1px solid var(--line); }
 .pending img { width: 100%; height: 100%; object-fit: cover; }

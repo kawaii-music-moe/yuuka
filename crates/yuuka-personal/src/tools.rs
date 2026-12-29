@@ -24,7 +24,9 @@ use yuuka_core::tool::FunctionDeclaration;
 use yuuka_core::tool_args::{
     arg_f64, arg_i64, arg_str, exec_err, fail_payload, ok_payload, scope_of,
 };
-use yuuka_core::{Tool, ToolContext, ToolError, ToolName, ToolOutcome};
+use yuuka_core::{
+    RecordAction, RecordKind, RecordPart, Tool, ToolContext, ToolError, ToolName, ToolOutcome,
+};
 use yuuka_web::{Db, DomainError};
 
 use crate::dto::{NewContact, CONTEXT_NOTE_MAX_LENGTH};
@@ -602,9 +604,18 @@ impl Tool for SetContextNoteTool {
             "success": true,
             "message": "コンテキストノートを更新しました📝",
             "total_length": length,
-        })))
+        }))
+        .with_record(RecordPart::new(
+            RecordKind::Note,
+            RecordAction::Updated,
+            NOTE_RECORD_ID,
+            "共有ノート",
+        )))
     }
 }
+
+/// ノートは利用者と Bot の組に 1 つなので、記録の ID は固定にする。
+const NOTE_RECORD_ID: i64 = 0;
 
 // ─── appendContextNote ───────────────────────────────────────────────────────
 
@@ -645,6 +656,12 @@ impl Tool for AppendContextNoteTool {
         let scope = scope_of(ctx);
         let service = ContextNoteService::new(&self.db);
         let (current, _updated) = service.get(&scope).await.map_err(exec_err)?;
+        let record = RecordPart::new(
+            RecordKind::Note,
+            RecordAction::Added,
+            NOTE_RECORD_ID,
+            trimmed.clone(),
+        );
         // Node parity: 現在が空でなければ改行で連結。
         let next = if current.is_empty() {
             trimmed
@@ -668,7 +685,8 @@ impl Tool for AppendContextNoteTool {
             "message": "コンテキストノートに追記しました📝",
             "total_length": next_len,
             "max_length": CONTEXT_NOTE_MAX_LENGTH,
-        })))
+        }))
+        .with_record(record))
     }
 }
 

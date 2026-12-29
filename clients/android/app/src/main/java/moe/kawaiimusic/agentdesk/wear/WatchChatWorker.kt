@@ -28,8 +28,8 @@ import moe.kawaiimusic.agentdesk.voice.speechSentences
  * 時計から頼まれた指示を、選択中のエージェントのチャットへ送り、返事を待つ（数十秒〜数分かかる）。
  *
  * - 受け付けたら時計へ [WatchChatStatus.ACCEPTED]、送れなければ [WatchChatStatus.ERROR]（案内文つき）を返す。
- * - 通知モード: 返事が届いたらスマホに通知する（Wear OS がその通知を時計にも転送する）。
- * - 会話モード: 返事を時計へ返す（時計が表示して読み上げる）。
+ * - 返事は時計へ返す（時計が表示し、設定がオンなら読み上げる）。
+ * - 前の版の時計が [WatchChatMode.NOTIFY] で頼んだものは、スマホに通知する（Wear OS がその通知を時計にも転送する）。
  *
  * 同じ返事はサーバーのイベントとしても届くので、二重に知らせないよう [WatchReplies] に受け持ちを伝える。
  *
@@ -99,8 +99,8 @@ class WatchChatWorker(context: Context, params: WorkerParameters) : CoroutineWor
     }
 
     /**
-     * 返事を知らせる。会話モードでは時計へ返し（時計が表示して読み上げる）、スマホには通知しない。
-     * 通知モードでは、利用者が時計から頼んだ返事なので、設定の「返信を通知」がオフでも、アプリを開いていてもスマホに通知する。
+     * 返事を知らせる。時計へ返し（時計が表示し、設定がオンなら読み上げる）、スマホには通知しない。
+     * 前の版の時計の [WatchChatMode.NOTIFY] では、利用者が時計から頼んだ返事なので、設定の「返信を通知」がオフでも、アプリを開いていてもスマホに通知する。
      */
     private suspend fun announce(nodeId: String, request: WatchChatRequest, agentId: String, agentName: String, content: String) {
         if (request.mode == WatchChatMode.CONVERSATION) {
