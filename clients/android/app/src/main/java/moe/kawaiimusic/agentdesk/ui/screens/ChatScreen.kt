@@ -33,6 +33,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import java.time.LocalDate
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -43,13 +44,14 @@ import moe.kawaiimusic.agentdesk.ui.Screen
 import moe.kawaiimusic.agentdesk.ui.components.Divider
 import moe.kawaiimusic.agentdesk.ui.components.PageState
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
+import moe.kawaiimusic.agentdesk.util.dayFromKey
 import moe.kawaiimusic.agentdesk.voice.HandsFreeEvent
 
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
     agent: Agent?,
-    navigate: (Screen, Boolean) -> Unit,
+    navigate: (Screen, Boolean, LocalDate?) -> Unit,
     resolveUrl: (String) -> String,
     token: () -> String?,
 ) {
@@ -85,7 +87,8 @@ fun ChatScreen(
         // アプリを離れたらハンズフリーを止める。
         onPauseOrDispose { viewModel.handsFree.stop(HandsFreeEvent.Leave) }
     }
-    val openReference: (ChatReference) -> Unit = { ref -> Screen.fromHref(ref.href)?.let { navigate(it, true) } }
+    // 予定・収支のカードは、その日（その月）を開く。
+    val openReference: (ChatReference) -> Unit = { ref -> Screen.fromHref(ref.href)?.let { navigate(it, true, dayFromKey(ref.date)) } }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -97,7 +100,7 @@ fun ChatScreen(
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.primary,
                 // チャットから開いたノートは、保存するとチャットへ戻る。
-                modifier = Modifier.clickable { navigate(Screen.Notes, true) },
+                modifier = Modifier.clickable { navigate(Screen.Notes, true, null) },
             )
         }
         Divider()

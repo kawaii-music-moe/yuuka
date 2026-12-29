@@ -9,6 +9,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.ui.graphics.vector.ImageVector
+import java.time.LocalDate
 
 /** PWA のルート（clients/pwa/src/router.ts）と 1 対 1（ホームは置かず、`/` はチャット）。`path` は PWA の URL パス（参照カードの href 解決に使う）。 */
 enum class Screen(val route: String, val path: String, val title: String) {
@@ -31,10 +32,16 @@ enum class Screen(val route: String, val path: String, val title: String) {
     Settings("settings", "/settings", "設定"),
     ;
 
-    /** NavHost に登録するパターン（`from=chat` で「チャットに戻る」を出す）。 */
-    val pattern: String get() = "$route?from={from}"
+    /**
+     * NavHost に登録するパターン（`from=chat` で「チャットに戻る」を出す）。
+     * `date`（`YYYY-MM-DD`）はチャットのカードの日付で、カレンダーはその日、家計はその月を開く（PWA の `?date=` と同じ）。
+     */
+    val pattern: String get() = "$route?from={from}&date={date}"
 
-    fun destination(fromChat: Boolean = false): String = if (fromChat) "$route?from=chat" else route
+    fun destination(fromChat: Boolean = false, date: LocalDate? = null): String {
+        val query = listOfNotNull("from=chat".takeIf { fromChat }, date?.let { "date=$it" })
+        return if (query.isEmpty()) route else "$route?${query.joinToString("&")}"
+    }
 
     companion object {
         fun fromRoute(route: String?): Screen? = entries.firstOrNull { route?.substringBefore('?') == it.route }

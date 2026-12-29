@@ -42,6 +42,7 @@ import moe.kawaiimusic.agentdesk.ui.components.PageState
 import moe.kawaiimusic.agentdesk.ui.components.StateText
 import moe.kawaiimusic.agentdesk.util.archiveDayLabel
 import moe.kawaiimusic.agentdesk.util.attempt
+import moe.kawaiimusic.agentdesk.util.dayFromKey
 import moe.kawaiimusic.agentdesk.util.defaultArchiveDay
 import moe.kawaiimusic.agentdesk.util.epochMillisToDay
 import moe.kawaiimusic.agentdesk.util.dayToEpochMillis
@@ -56,7 +57,7 @@ import java.time.LocalDate
 fun ChatArchiveScreen(
     gateway: AgentGateway,
     agent: Agent?,
-    navigate: (Screen) -> Unit,
+    navigate: (Screen, LocalDate?) -> Unit,
     resolveUrl: (String) -> String,
     token: () -> String?,
 ) {
@@ -101,7 +102,7 @@ fun ChatArchiveScreen(
     // days は新しい順なので、前の日は index + 1、次の日は index - 1。
     val older = days.getOrNull(index + 1)
     val newer = if (index > 0) days[index - 1] else null
-    val openReference: (ChatReference) -> Unit = { ref -> Screen.fromHref(ref.href)?.let(navigate) }
+    val openReference: (ChatReference) -> Unit = { ref -> Screen.fromHref(ref.href)?.let { navigate(it, dayFromKey(ref.date)) } }
 
     Column(Modifier.fillMaxSize()) {
         Row(

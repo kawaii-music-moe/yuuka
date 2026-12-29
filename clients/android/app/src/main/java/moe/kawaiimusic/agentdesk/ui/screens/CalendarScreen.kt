@@ -58,7 +58,7 @@ import java.time.LocalDateTime
 private val WIDE_LAYOUT = 640.dp
 
 @Composable
-fun CalendarScreen(gateway: AgentGateway) {
+fun CalendarScreen(gateway: AgentGateway, initialDate: LocalDate? = null) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("calendar", Context.MODE_PRIVATE) }
     val now = rememberCurrentMinute()
@@ -66,7 +66,8 @@ fun CalendarScreen(gateway: AgentGateway) {
     var viewKey by rememberSaveable { mutableStateOf(CalendarView.fromKey(prefs.getString("view", null)).key) }
     val view = CalendarView.fromKey(viewKey)
     // 表示の基準日。月表示はこの日を含む月、週表示はこの日を含む週（日曜始まり）、日表示はこの日。
-    var anchor by rememberSaveable { mutableStateOf(today) }
+    // チャットのカードから開いたときは、その予定の日に合わせる。
+    var anchor by rememberSaveable { mutableStateOf(initialDate ?: today) }
     var events by remember { mutableStateOf<List<CalendarEvent>>(emptyList()) }
     val page = remember { PageLoad() }
     // 予定追加フォームを開く日時（空なら閉じている）。日付だけなら 9 時、日時ならその時刻から。
