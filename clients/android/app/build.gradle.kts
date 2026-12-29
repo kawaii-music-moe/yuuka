@@ -36,7 +36,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = appVersionCode
-        versionName = "3.0.0"
+        versionName = "3.1.0"
     }
 
     // 時計とのメッセージの形と JSON の変換。時計のアプリ（:wear）と同じソースを使う。
