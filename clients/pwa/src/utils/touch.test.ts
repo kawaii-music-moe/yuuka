@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { cameraCaptureAvailable } from "./camera";
+import { isTouchPrimary } from "./touch";
 
 const screen = (coarse: boolean) => ({
 	matchMedia: (query: string) =>
 		({ matches: coarse && query === "(pointer: coarse)" }) as MediaQueryList,
 });
 
-it("shows the camera button only on touch devices", () => {
-	assert.equal(cameraCaptureAvailable(screen(true)), true);
-	assert.equal(cameraCaptureAvailable(screen(false)), false);
+it("detects devices whose main input is touch", () => {
+	assert.equal(isTouchPrimary(screen(true)), true);
+	assert.equal(isTouchPrimary(screen(false)), false);
 });
 
-it("hides the camera button outside the browser", () => {
-	assert.equal(cameraCaptureAvailable(undefined), false);
+it("treats anything outside the browser as not touch", () => {
+	assert.equal(isTouchPrimary(undefined), false);
 });

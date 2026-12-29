@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import type { TimelineRecordType } from "@/api";
-import { cameraCaptureAvailable } from "@/utils/camera";
 import { EXPENSE_CATEGORIES, RECORD_TYPES } from "@/utils/timeline";
+import { isTouchPrimary } from "@/utils/touch";
 import AlertModal from "../AlertModal.vue";
 import FormDialog from "../FormDialog.vue";
 import FormField from "../FormField.vue";
@@ -35,7 +35,7 @@ const file = ref<File | null>(null);
 const fileInput = ref<HTMLInputElement>();
 /** 写真を撮る（スマホ・タブレットだけ）。 */
 const cameraInput = ref<HTMLInputElement>();
-const canCapture = cameraCaptureAvailable();
+const canCapture = isTouchPrimary();
 const validationError = ref("");
 
 // 開くたびに空にする。

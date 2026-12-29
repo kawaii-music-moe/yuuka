@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ApiError, agentGateway, type ReceiptDraft } from "@/api";
-import { cameraCaptureAvailable } from "@/utils/camera";
 import { prepareReceiptImage, RECEIPT_MIME_TYPES } from "@/utils/receiptImage";
+import { isTouchPrimary } from "@/utils/touch";
 import UiButton from "../UiButton.vue";
 
 // レシート画像を選ぶ（撮る）と読み取り、下書きを親へ渡す（登録はしない）。`filled` の間は「入力しました」の案内を出す。
@@ -14,7 +14,7 @@ const error = ref("");
 const input = ref<HTMLInputElement>();
 /** 撮影する（スマホ・タブレットだけ）。 */
 const camera = ref<HTMLInputElement>();
-const canCapture = cameraCaptureAvailable();
+const canCapture = isTouchPrimary();
 
 async function handleChange(event: Event) {
 	const target = event.target as HTMLInputElement;
