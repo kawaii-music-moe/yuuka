@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import moe.kawaiimusic.agentdesk.ui.components.ChatQuote
 import moe.kawaiimusic.agentdesk.ui.components.MICROPHONE_DENIED_MESSAGE
+import moe.kawaiimusic.agentdesk.ui.components.rememberTakePhoto
 import moe.kawaiimusic.agentdesk.ui.components.rememberWithMicrophone
 import moe.kawaiimusic.agentdesk.ui.theme.AgentColors
 import moe.kawaiimusic.agentdesk.util.CHAT_ATTACHMENT_MIME_TYPES
@@ -86,7 +88,7 @@ private val KeyEvent.isFromHardwareKeyboard: Boolean
     get() = nativeKeyEvent.deviceId >= 0 && (nativeKeyEvent.flags and AndroidKeyEvent.FLAG_SOFT_KEYBOARD) == 0
 
 /**
- * Discord 風の入力バー（＋で添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
+ * Discord 風の入力バー（＋で添付、カメラで撮って添付・本文・送信）。本文か添付のどちらかがあれば送信できる。
  * どちらも無いときは送信の代わりにマイクを出す（話すと文字起こしして、そのまま送る）。
  */
 @Composable
@@ -101,6 +103,9 @@ internal fun ChatComposer(viewModel: ChatViewModel, agentName: String?) {
     val withMicrophone = rememberWithMicrophone { viewModel.onMicDenied(MICROPHONE_DENIED_MESSAGE) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         viewModel.addFiles(uris.map { describeLocalFile(context.contentResolver, it) })
+    }
+    val takePhoto = rememberTakePhoto("chat", onError = { viewModel.composerError = it }) { uri ->
+        viewModel.addFiles(listOf(describeLocalFile(context.contentResolver, uri)))
     }
     Column(
         Modifier
@@ -144,6 +149,13 @@ internal fun ChatComposer(viewModel: ChatViewModel, agentName: String?) {
                 modifier = Modifier.padding(bottom = ButtonLift),
             ) {
                 Icon(Icons.Outlined.AddCircle, contentDescription = "ファイルを添付", tint = AgentColors.TextMedium)
+            }
+            IconButton(
+                onClick = takePhoto,
+                enabled = !viewModel.sending && !viewModel.attaching,
+                modifier = Modifier.padding(bottom = ButtonLift),
+            ) {
+                Icon(Icons.Outlined.PhotoCamera, contentDescription = "写真を撮って添付", tint = AgentColors.TextMedium)
             }
             TextField(
                 value = viewModel.draft,

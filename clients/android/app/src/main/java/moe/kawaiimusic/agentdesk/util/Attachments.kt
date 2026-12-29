@@ -64,8 +64,19 @@ fun chatAttachmentSizeError(sizes: List<Long>): String? =
 /** 実際に送る大きさ。縮小した画像は縮小した後、縮小しないものは元の大きさ。 */
 fun uploadSize(originalSize: Long, jpeg: ByteArray?): Long = jpeg?.size?.toLong() ?: originalSize
 
-/** 撮影したレシートの置き場（ログアウトのときに消す）。`file_paths.xml` の `receipts/` と同じ場所。 */
-fun receiptPhotoDir(context: Context) = File(context.cacheDir, "receipts")
+/** アプリ内で撮った写真の置き場（ログアウトのときに消す）。`file_paths.xml` の `photos/` と同じ場所。 */
+fun cameraPhotoDir(context: Context) = File(context.cacheDir, "photos")
+
+/** 前の版がレシートの写真を置いていた場所（ログアウトのときに消す）。 */
+fun legacyReceiptPhotoDir(context: Context) = File(context.cacheDir, "receipts")
+
+/** 撮った写真を残しておく時間。送信・登録が済むまでは残し、たまり続けないように次に撮るときに消す。 */
+const val CAMERA_PHOTO_KEEP_MILLIS = 24L * 60 * 60 * 1000
+
+/** [dir] のファイルのうち、[now] より [keepMillis] 以上前に書いたものを消す。 */
+fun deleteOldFiles(dir: File, now: Long, keepMillis: Long = CAMERA_PHOTO_KEEP_MILLIS) {
+    dir.listFiles()?.forEach { if (it.isFile && now - it.lastModified() >= keepMillis) it.delete() }
+}
 
 /** 選んだファイルの名前・形式・大きさを調べる。 */
 fun describeLocalFile(resolver: ContentResolver, uri: Uri): LocalFile {

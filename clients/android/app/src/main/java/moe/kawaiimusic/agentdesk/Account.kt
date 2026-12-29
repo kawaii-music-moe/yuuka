@@ -10,8 +10,9 @@ import moe.kawaiimusic.agentdesk.data.SessionUser
 import moe.kawaiimusic.agentdesk.data.revokeCurrentDevice
 import moe.kawaiimusic.agentdesk.device.PushRegistration
 import moe.kawaiimusic.agentdesk.util.ChatReadStore
+import moe.kawaiimusic.agentdesk.util.cameraPhotoDir
 import moe.kawaiimusic.agentdesk.util.ignoringFailure
-import moe.kawaiimusic.agentdesk.util.receiptPhotoDir
+import moe.kawaiimusic.agentdesk.util.legacyReceiptPhotoDir
 import moe.kawaiimusic.agentdesk.voice.VoiceStore
 
 /** ログイン中の人のトークンと、その人のデータ（`SessionViewModel` が使う。Keystore や FCM の無いテストでは差し替える）。 */
@@ -59,7 +60,8 @@ internal class AppAccount(private val context: Context, private val container: A
         context.imageLoader.memoryCache?.clear()
         withContext(Dispatchers.IO) {
             ignoringFailure { context.imageLoader.diskCache?.clear() }
-            receiptPhotoDir(context).deleteRecursively()
+            cameraPhotoDir(context).deleteRecursively()
+            legacyReceiptPhotoDir(context).deleteRecursively()
             VoiceStore.cacheDir(context).deleteRecursively()
         }
     }
