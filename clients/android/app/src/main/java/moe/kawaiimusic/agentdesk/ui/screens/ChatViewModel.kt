@@ -362,6 +362,11 @@ class ChatViewModel(
         composerError = message
     }
 
+    /** 写真を撮れなかったとき（カメラのアプリが無いなど）。 */
+    fun onCameraError(message: String) {
+        composerError = message
+    }
+
     /** マイクの長押しで入るハンズフリーモード（ChatHandsFree.kt）。 */
     val handsFree = ChatHandsFree(
         scope = viewModelScope,
