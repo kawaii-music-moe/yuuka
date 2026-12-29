@@ -57,14 +57,16 @@ async fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         None => {}
         Some("backup") => return run_backup(args.get(1..).unwrap_or(&[])),
+        Some("upgrade-check") => return run_upgrade_check(args.get(1..).unwrap_or(&[])),
         Some("--version" | "-V" | "version") => {
             println!("yuuka {}", version());
             return ExitCode::SUCCESS;
         }
         Some(other) => {
             eprintln!(
-                "不明な引数: {other}\nusage: yuuka [backup ... | --version]\n{}",
-                yuuka_supervisor::backup::USAGE
+                "不明な引数: {other}\nusage: yuuka [backup ... | upgrade-check ... | --version]\n{}\n{}",
+                yuuka_supervisor::backup::USAGE,
+                yuuka_supervisor::upgrade_check::USAGE
             );
             return ExitCode::FAILURE;
         }
@@ -101,6 +103,35 @@ fn run_backup(args: &[String]) -> ExitCode {
         }
         Err(e) => {
             eprintln!("バックアップに失敗しました: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `yuuka upgrade-check`。この版のマイグレーションを DB のコピーに当て、データが減らないかを報告する。
+/// DB のパスは `--db` か、サーバーと同じ config.yaml / 環境変数から取る。本物の DB には書かない。
+fn run_upgrade_check(args: &[String]) -> ExitCode {
+    use yuuka_supervisor::upgrade_check as uc;
+    let opts = match Config::load_and_validate(Path::new(CONFIG_PATH))
+        .map_err(|e| format!("config load failed: {e}"))
+        .and_then(|cfg| uc::parse_args(args, cfg.db_path))
+    {
+        Ok(opts) => opts,
+        Err(e) => {
+            eprintln!("確かめられませんでした: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match yuuka_db::upgrade_check::check(&opts.db, &opts.work_dir) {
+        Ok(outcome) => {
+            print!("{}", uc::render(&opts, &outcome));
+            ExitCode::from(uc::exit_code(&outcome))
+        }
+        Err(e) => {
+            eprintln!(
+                "確かめられませんでした（DB: {}）: {e}\nマイグレーションが失敗した場合、この版をそのまま起動しても同じように失敗します。",
+                opts.db.display()
+            );
             ExitCode::FAILURE
         }
     }

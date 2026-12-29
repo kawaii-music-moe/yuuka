@@ -21,6 +21,13 @@ mod embedded {
 /// # Errors
 /// マイグレーション実行に失敗した場合 [`DbError::Migration`]。
 pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
+    migrate(conn, None)?;
+    tracing::info!("db migrations applied successfully");
+    Ok(())
+}
+
+/// [`run_migrations`] の本体。`target` は V27 より後のどこで止めるか（テストで古い版の DB を作るため）。
+fn migrate(conn: &mut Connection, target: Option<i32>) -> Result<(), DbError> {
     // PRAGMA foreign_keys cannot change inside a transaction. Refuse callers that
     // would silently leave CASCADE enabled during the V27 table rebuild.
     if !conn.is_autocommit() {
@@ -29,40 +36,63 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
             found: "active transaction".to_owned(),
         });
     }
-    let result = (|| {
-        // V25 relies on ON DELETE CASCADE: keep the original FK mode through V26.
-        embedded::migrations::runner()
-            .set_target(refinery::Target::Version(26))
+    // V25 relies on ON DELETE CASCADE: keep the original FK mode through V26.
+    embedded::migrations::runner()
+        .set_target(refinery::Target::Version(26))
+        .run(conn)
+        .map_err(migration_error)?;
+    let last = embedded::migrations::runner()
+        .get_last_applied_migration(conn)
+        .map_err(migration_error)?;
+    if last.is_some_and(|m| m.version() < 27) {
+        let foreign_keys: bool = conn
+            .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+            .map_err(crate::map_sqlite)?;
+        conn.pragma_update(None, "foreign_keys", false)
+            .map_err(crate::map_sqlite)?;
+        let rebuild = embedded::migrations::runner()
+            .set_target(refinery::Target::Version(27))
             .run(conn)
-            .map_err(migration_error)?;
-        let last = embedded::migrations::runner()
-            .get_last_applied_migration(conn)
-            .map_err(migration_error)?;
-        if last.is_some_and(|m| m.version() < 27) {
-            let foreign_keys: bool = conn
-                .pragma_query_value(None, "foreign_keys", |r| r.get(0))
-                .map_err(crate::map_sqlite)?;
-            conn.pragma_update(None, "foreign_keys", false)
-                .map_err(crate::map_sqlite)?;
-            let rebuild = embedded::migrations::runner()
-                .set_target(refinery::Target::Version(27))
-                .run(conn)
-                .map_err(migration_error);
-            // Restore on both success and failure; V27 checks FK integrity before
-            // refinery commits its DDL, data and schema history transaction.
-            conn.pragma_update(None, "foreign_keys", foreign_keys)
-                .map_err(crate::map_sqlite)?;
-            rebuild?;
-        }
-        // Future migrations must run with normal FK enforcement again.
-        embedded::migrations::runner()
-            .run(conn)
-            .map_err(migration_error)?;
-        Ok(())
-    })();
-    result?;
-    tracing::info!("db migrations applied successfully");
+            .map_err(migration_error);
+        // Restore on both success and failure; V27 checks FK integrity before
+        // refinery commits its DDL, data and schema history transaction.
+        conn.pragma_update(None, "foreign_keys", foreign_keys)
+            .map_err(crate::map_sqlite)?;
+        rebuild?;
+    }
+    // Future migrations must run with normal FK enforcement again.
+    let mut rest = embedded::migrations::runner();
+    if let Some(version) = target {
+        rest = rest.set_target(refinery::Target::Version(version));
+    }
+    rest.run(conn).map_err(migration_error)?;
     Ok(())
+}
+
+/// この版が知っている最新のスキーマの版（埋め込んだマイグレーションの最大の版）。
+#[must_use]
+pub fn latest_version() -> i32 {
+    embedded::migrations::runner()
+        .get_migrations()
+        .iter()
+        .map(refinery::Migration::version)
+        .max()
+        .unwrap_or(0)
+}
+
+/// テスト用: `version` まで当てる（古い版の DB を作るため）。V27 以降は [`run_migrations`] と同じ
+/// 外部キーの扱いで当てる。
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) fn migrate_to(conn: &mut Connection, version: i32) {
+    if version >= 27 {
+        migrate(conn, Some(version)).unwrap();
+    } else {
+        embedded::migrations::runner()
+            .set_target(refinery::Target::Version(version))
+            .run(conn)
+            .unwrap();
+    }
 }
 
 fn migration_error(e: refinery::Error) -> DbError {

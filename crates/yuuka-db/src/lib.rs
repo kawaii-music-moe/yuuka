@@ -16,6 +16,7 @@ pub mod pool;
 pub mod query;
 pub mod schema;
 pub mod snapshot;
+pub mod upgrade_check;
 pub mod writer;
 
 pub use pool::{open_conn, ReadPool};

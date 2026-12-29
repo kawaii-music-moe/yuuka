@@ -17,6 +17,7 @@ on:
       - deploy/prod/config.yaml.example
       - deploy/prod/redis.conf
       - deploy/prod/run-yuuka.sh
+      - deploy/prod/update.sh
       - deploy/systemd/yuuka.service.example
       - deploy/systemd/yuuka-redis.service.example
       - deploy/systemd/yuuka-backup.service.example

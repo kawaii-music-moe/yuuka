@@ -11,7 +11,8 @@
 #   DB data/yuuka.db・音声モデル data/tts-models（手で配置・tools/irodori-onnx/README.md）。
 #
 # 流れ: develop を fast-forward → リリースビルド（Rust・管理画面・PWA）を別の場所に作る →
-#   サービスを止めて、今の状態（バイナリ・画面・DB・設定）を deploy/prod/backups/<時刻>-develop-<sha>/
+#   新しいバイナリのマイグレーションを DB のコピーに当てて、消えるデータが無いかを確かめる（yuuka upgrade-check。
+#   消えるなら了承を求める・YUUKA_ALLOW_DATA_LOSS=1）→ サービスを止めて、今の状態（バイナリ・画面・DB・設定）を deploy/prod/backups/<時刻>-develop-<sha>/
 #   へ退避（直近 3 件だけ残す・KEEP_BACKUPS）→ 入れ替えて起動 → 確認。確認に失敗したら rollback の手順を表示する（自動では戻さない:
 #   マイグレーションを当てた後に古いバイナリへ戻すと DB も戻す必要があり、デプロイ後の書き込みが消えるため）。
 set -euo pipefail
@@ -159,6 +160,29 @@ rollback() {
   wait_healthy && echo "✅ 戻しました（今の状態は $PROD/backups/${ts}-before-rollback に退避）" || die "起動を確認できません: journalctl --user -u $SERVICE --since '$since'"
 }
 
+# 新しいバイナリ（$1/yuuka）で、マイグレーションによって消えるデータが無いかを確かめる（yuuka upgrade-check）。
+# 消えるデータがあれば、端末では「消えてよい」の入力を求め、端末でなければ YUUKA_ALLOW_DATA_LOSS=1 が無い限り止める。
+check_db() {
+  local stage="$1" code=0 answer
+  "$stage/yuuka" upgrade-check | sed 's/^/  /' || code="${PIPESTATUS[0]}"
+  case "$code" in
+    0) ;;
+    10)
+      if [ "${YUUKA_ALLOW_DATA_LOSS:-}" = 1 ]; then
+        echo '⚠️  YUUKA_ALLOW_DATA_LOSS=1 なので、データが消えるまま続けます'
+      elif [ -t 0 ]; then
+        echo '⚠️  上の「!!」のデータが消えます。CHANGELOG の「マイグレーション」と合っているか確かめてください。'
+        read -r -p '続けるなら「消えてよい」と入力（中止は Enter）: ' answer || answer=''
+        [ "$answer" = 消えてよい ] || { rm -rf "$stage"; die '中止しました（本番は変えていません）'; }
+      else
+        rm -rf "$stage"
+        die 'マイグレーションで消えるデータがあります。確かめてから YUUKA_ALLOW_DATA_LOSS=1 で実行し直してください（本番は変えていません）'
+      fi
+      ;;
+    *) rm -rf "$stage"; die "DB を確かめられません（upgrade-check の終了コード $code・本番は変えていません）" ;;
+  esac
+}
+
 deploy() {
   [ "$(git branch --show-current)" = develop ] || die '本体のチェックアウトが develop ではありません'
   git diff --quiet HEAD -- || die '追跡中のファイルに未コミットの変更があります'
@@ -194,6 +218,9 @@ deploy() {
   build_android "$stage/public/pwa/android"
   install -m 755 "${CARGO_TARGET_DIR:-$ROOT/target}/release/yuuka" "$stage/yuuka"
   [ -f "$stage/public/index.html" ] && [ -f "$stage/public/pwa/index.html" ] || die '画面のビルド結果が足りません'
+
+  log 'DB を確かめる（新しいバイナリのマイグレーションを DB のコピーに当てる・本番は止めない）'
+  check_db "$stage"
 
   log '本番を止めて退避・入れ替え'
   local backup="$PROD/backups/${ts}-develop-${short}" since
