@@ -235,9 +235,11 @@ do_update() {
   if [ -d "$root/dist/public" ]; then mv "$root/dist/public" "$prev.new/public"; fi
   rm -rf "$prev" && mv "$prev.new" "$prev"
   # 配布物を上書きで置く（config.yaml・secret.key・data/ は配布物に無いので残る）。
+  # --no-overwrite-dir: 既にあるディレクトリ（インストール先そのものを含む）の権限は変えない。展開元が mktemp -d（700）
+  # などのとき、「.」の権限がインストール先に写ってしまうため。
   (cd "$src" && tar -cf - --exclude=./data --exclude=./previous --exclude=./config.yaml \
      --exclude=./deploy/prod/config.yaml --exclude=./deploy/prod/secret.key --exclude=./deploy/prod/secret.key.new .) \
-    | (cd "$root" && tar -xf -)
+    | (cd "$root" && tar --no-overwrite-dir -xf -)
   info "前の版: $prev（DB のバックアップ: $backup）"
 
   step "$SERVICE を起動して確かめる"
