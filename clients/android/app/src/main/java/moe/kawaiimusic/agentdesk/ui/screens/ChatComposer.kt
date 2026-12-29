@@ -104,7 +104,7 @@ internal fun ChatComposer(viewModel: ChatViewModel, agentName: String?) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         viewModel.addFiles(uris.map { describeLocalFile(context.contentResolver, it) })
     }
-    val takePhoto = rememberTakePhoto("chat", onError = { viewModel.composerError = it }) { uri ->
+    val takePhoto = rememberTakePhoto("chat", onError = viewModel::onCameraError) { uri ->
         viewModel.addFiles(listOf(describeLocalFile(context.contentResolver, uri)))
     }
     Column(
