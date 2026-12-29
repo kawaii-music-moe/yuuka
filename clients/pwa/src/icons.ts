@@ -39,6 +39,7 @@ export const ICON_NAMES = [
 	"payments",
 	"person",
 	"photo_camera",
+	"photo_library",
 	"place",
 	"play_arrow",
 	"receipt_long",
